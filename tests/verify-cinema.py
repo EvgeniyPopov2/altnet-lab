@@ -1,8 +1,12 @@
 """Кинозал на выделенных ВМ. Запуск после media-pulse-library.mjs.
 Вместо поиска пиров тест использует известные адреса tun0. Команды идут через
-закреплённый SSH, ленты и публичный фильм передаются между узлами по Yggdrasil.
+закреплённый SSH. Подписанные карточки, сообщения и медиа передаются через
+тестовые сокеты Yggdrasil или авторизованные временные сервисы Tor.
+Для --travel сначала запустить media-pulse-library.mjs с --travel, для
+feature.webm нужна тестовая запись 720p с аудио длиннее 90 с до 512 КиБ.
 """
 from contextlib import ExitStack, closing
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 import ipaddress
 import json
@@ -50,11 +54,14 @@ def rendezvous(stack, connections, homes, port):
     return hosts
 
 
-def main(out, anon=False):
+def main(out, anon=False, travel=False):
     manifest = json.loads((out/"manifest.json").read_text())
     report = out/("cinema-tor.json" if anon else "cinema-ygg.json")
     assert __debug__ and not report.exists()
     pack = json.loads((out/"screening.json").read_text())
+    albums = json.loads((out/"travel-media.json").read_text()) if travel else None
+    if travel:
+        assert len(albums) == 3 and all(len(a["files"]) == 2 and len(json.dumps(a)) < 1024*1024 for a in albums)
     assert len(pack["files"]) == 2 and len(json.dumps(pack)) < 1024*1024
     with tempfile.TemporaryDirectory(dir=out) as d:
         path = Path(d)
@@ -77,12 +84,14 @@ def main(out, anon=False):
             ips.append(addr)
         assert len(set(ips)) == 3
         prior["prepare_clients"](out, connections, homes, "cinema-codec.mjs")
+        hashes = [run(c, "cd "+h+" && sha256sum codec.cjs").split()[0] for c, h in zip(connections, homes)]
+        assert len(set(hashes)) == 1
         agents = [Agent(stack, c, h) for c, h in zip(connections, homes)]
         host, *guests = agents
         for i, a in enumerate(agents):
             a.send(dict(op="new", i=i, ips=ips, profile="anon" if anon else "fast"))
         group = [a.read() for a in agents]
-        port = host.call("setup", group=group, pack=pack)
+        port = host.call("setup", group=group, pack=pack, albums=albums)
         hosts = rendezvous(stack, connections, homes, port) if anon else [None]*2
         for a, onion in zip(guests, hosts):
             a.send(dict(op="setup", group=group, port=port, onion=onion))
@@ -94,9 +103,23 @@ def main(out, anon=False):
             return [a.read() for a in guests]
 
         print("Three isolated clients ready", flush=True)
+        if travel:
+            catalogue = host.call("catalogue")
+            assert both("catalogue") == [catalogue, catalogue]
+            print("Signed catalogue, search, ranking and three media files verified on three nodes", flush=True)
         decoded = host.call("start")
         assert all(not x["playing"] and x["ms"] == 0 for x in both("read"))
-        assert both("join") == [decoded, decoded]
+        # Как CinemaPlayer, ведущий обновляет часы даже на паузе, пока
+        # зрители получают файл. Проверка срока показа на клиентах остаётся.
+        ticks = 0
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            joining = pool.submit(both, "join")
+            while not wait([joining], timeout=18).done:
+                assert host.call("clock", clock=dict(ms=0, running=False, rate=1))
+                ticks += 1
+            assert joining.result() == [decoded, decoded]
+        if ticks:
+            assert all(x["playing"] and x["ms"] == 0 for x in both("read"))
         print("Verified film and decoded audio and video on all three nodes", flush=True)
         assert both("respond") == [True, True]
         assert host.call("tally")
@@ -119,14 +142,23 @@ def main(out, anon=False):
         assert first["closed"] and second == {"ended": True}
         assert host.call("stop")
         assert both("read") == [{"ended": True}]*2
-    result = dict(audience=3, votes=2, separatePermissions=True, excludedUninvited=True, reactions=2,
+        if travel and not anon:
+            assert host.call("broadcast")
+            assert both("read") == [{"broadcast": "Северный эфир"}]*2
+            assert host.call("stop")
+            assert both("read") == [{"ended": True}]*2
+        retries = both("retries")
+    result = dict(hostTicks=ticks, retries=retries, testBundle=hashes[0], audience=3, votes=2, separatePermissions=True, excludedUninvited=True, reactions=2,
                   package=manifest["package"], transport="Tor / temporary authorized onions" if anon else "Yggdrasil / test sockets", nodes=3,
                   video=decoded, samples=samples, rejectedTamper=True, rejectedReplay=True,
                   rejectedWrongProfile=True, stopped=True)
+    if travel:
+        result.update(catalogue=catalogue, search=True, signed=True, profileIsolation=True,
+                      recommendations=True, blockedFiltered=True, program=True, broadcastListing=not anon)
     report.write_text(json.dumps(result, indent=2))
     print("Cinema ok", decoded["height"], decoded["frames"], decoded["audioFrames"], flush=True)
 
 
 if __name__ == "__main__":
-    assert sys.argv[2:] in ([], ["--tor"])
-    main(Path(sys.argv[1]).resolve(), bool(sys.argv[2:]))
+    assert set(sys.argv[2:]) <= {"--tor", "--travel"}
+    main(Path(sys.argv[1]).resolve(), "--tor" in sys.argv[2:], "--travel" in sys.argv[2:])

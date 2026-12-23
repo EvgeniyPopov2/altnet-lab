@@ -86,6 +86,67 @@ try {
   await p.getByText("Избранное с YouTube",{exact:false}).first().waitFor();
   assert(!await p.evaluate(()=>Object.values(localStorage).some(x=>typeof x==="string"&&/Север ночью|AbC1234_uYX|Избранное с YouTube/.test(x))));
   await p.locator('.an-rail-link[aria-label="Путешествия"]').click();
+  const explore=p.locator("[data-communities=anon]");
+  const section=key=>p.locator("[data-tr-tab="+key+"]").click();
+  const hero=p.locator("[data-tr-feature]");
+  await hero.waitFor();
+  assert.ok((await hero.innerText()).includes("Вы подписаны"));
+  for(const [w,h,t] of [[1380,930,"pulse"],[834,1130,"folio"],[390,844,"pulse"],[320,700,"folio"]]){
+    await p.setViewportSize({width:w,height:h});
+    await p.evaluate(async tone=>{
+      document.documentElement.dataset.appearance=tone;
+      document.querySelector(".altnet-client-layout").dataset.appearance=tone;
+      await document.fonts.ready;
+    },t);
+    await p.waitForTimeout(210);
+    assert.ok(await explore.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1),"Подборка "+w);
+    if(shots)await p.screenshot({path:join(shots,"travel-"+w+".png"),animations:"disabled"});
+    for(const key of ["servers","short","music","film","live","mix"]){
+      await section(key);
+      assert.ok(await explore.evaluate(el=>el.scrollWidth<=el.clientWidth+1),key+" "+w);
+      if(shots&&key==="music"&&(w===320||w===390||w===1380))await p.screenshot({path:join(shots,"travel-music-"+w+".png"),animations:"disabled"});
+    }
+  }
+  await p.setViewportSize({width:1380,height:940});
+  await hero.getByLabel("Вперёд в подборке").click();
+  await hero.getByLabel("Назад в подборке").click();
+  await section("film");
+  assert.equal(await p.locator("[data-tr-item=film]").count(),2);
+  const local=explore.getByRole("searchbox");
+  await local.fill("миров далеких");
+  assert.equal(await p.locator("[data-tr-play]").count(),1);
+  await local.fill("");
+  await section("short");
+  assert.equal(await p.locator("[data-tr-play]").count(),2);
+  await p.locator("[data-tr-hide]").first().click();
+  await p.locator("[data-tr-play]").nth(1).waitFor({state:"detached"});
+  await p.getByRole("button",{name:"Настроить подборку",exact:true}).click();
+  await p.getByText("Вернуть последнее скрытое",{exact:false}).click();
+  await p.locator("[data-tr-play]").nth(1).waitFor();
+  await p.getByLabel("Персональные рекомендации").uncheck();
+  await p.waitForFunction(()=>!document.querySelector(".tr-preferences input").checked);
+  await p.getByLabel("Персональные рекомендации").check();
+  await p.locator(".tr-preferences").getByRole("button",{name:"Музыка",exact:true}).click();
+  await p.locator(".tr-preferences [aria-pressed=true]").waitFor();
+  await p.getByRole("button",{name:"Настроить подборку",exact:true}).click();
+  await section("live");
+  await p.getByText("В анонимном профиле доступны",{exact:false}).waitFor();
+  await section("music");
+  await p.locator("[data-tr-all]").waitFor();
+  const follow= p.locator("[data-tr-follow][aria-pressed=false]").first();
+  const author=await follow.getAttribute("aria-label");
+  await follow.click();
+  const undoFollow=p.getByRole("button",{name:author.replace("Подписаться на канал ","Отписаться от канала ")});
+  await undoFollow.click();
+  await follow.waitFor();
+  const track=p.locator("[data-tr-save][aria-pressed=false]").first();
+  const trackName=await track.getAttribute("aria-label");
+  await track.click();
+  await p.getByRole("button",{name:trackName.replace("Сохранить ","Убрать из сохранённых ")}).click();
+  await p.getByRole("button",{name:trackName}).waitFor();
+  assert.equal(await p.locator("[data-tr-play]").count(),2);
+  assert(!await p.evaluate(()=>Object.values(localStorage).some(x=>/Архитектура звука|миров далеких|"topics":\["m"\]/.test(String(x)))));
+  console.log("Путешествия · поиск, три категории медиа, интересы, скрытие и 4 ширины OK");
   await p.locator(".ms-doors button").last().click();
   await p.getByText("Север ночью · 2").waitFor();
   await p.locator(".ms-item").first().getByText("Письма с Луны").waitFor();

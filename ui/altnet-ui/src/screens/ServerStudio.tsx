@@ -224,9 +224,9 @@ function Agenda({s,room,save,selected,admin,board,send,visit,connected,now}:Prop
     })}</div>
   </div>;
 }
-export function ServerStudio(props:Props){
+export function ServerStudio(props:Props&{agenda?:boolean}){
   const {room,board,admin,save,owner,selected,busy}=props;
-  const [tab,open]=useState<Tab>();
+  const [tab,open]=useState<Tab|undefined>(props.agenda?"agenda":undefined);
   const s=room.server??initialServer(room.seq);
   const look=admin?s.look:board?.portal?.look;
   if(!look)return null;

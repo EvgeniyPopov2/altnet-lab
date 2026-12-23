@@ -1,5 +1,5 @@
 import {useState} from "react";
-import {ArrowDown,ArrowUp,ArrowUpRight,AudioLines,Check,Clapperboard,Disc3,ExternalLink,Headphones,Link2,ListMusic,Music2,Pencil,Play,Plus,Shuffle,Trash2,X} from "lucide-react";
+import {ArrowDown,ArrowUp,AudioLines,Check,Clapperboard,Disc3,ExternalLink,Headphones,Link2,ListMusic,Music2,Pencil,Play,Plus,Shuffle,Trash2,X} from "lucide-react";
 import {mediaLink,openMediaTab,destinations} from "../core/sites/mediaLinks";
 import type {Change,Clip,Listing,Shelf} from "../core/sites/movieShelf";
 import type {Profile} from "../core/identity/accountService";
@@ -7,14 +7,6 @@ import "./mediaShelf.css";
 
 type Edit={data:Shelf;change:(action:Change)=>void};
 export type MediaTab="Музыка"|"Клипы"|"Плейлисты";
-export function MediaDoors({open}:{open:(tab:MediaTab)=>void}){
-  return <div className="ms-doors">
-    <button onClick={()=>open("Музыка")}><Headphones/>Музыка<ArrowUpRight/></button>
-    <button onClick={()=>open("Клипы")}><Clapperboard/>Клипы<ArrowUpRight/></button>
-    <button onClick={()=>open("Плейлисты")}><ListMusic/>Плейлисты<ArrowUpRight/></button>
-  </div>;
-}
-
 export function AddTrack({clip,data,change}:Edit&{clip:Clip}){
   const [name,set]=useState("");
   return <details className="ms-add"><summary><ListMusic size={17}/>В плейлист</summary>

@@ -204,6 +204,7 @@ export default function App() {
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [dmSearch, setDmSearch] = useState("");
   const [screening,watch]=useState<import("./core/communities/cinema").WatchRequest>();
+  const [visit,visitChannel]=useState<{scope:string;server:string;channel:number;agenda:boolean}>();
   const [mediaTab,setMediaTab]=useState<import("./screens/MediaShelf").MediaTab>();
   const [videoTag,setVideoTag] = useState("");
   const [serverSearch, setServerSearch] = useState("");
@@ -422,7 +423,8 @@ export default function App() {
     setMobilePanelOpen(true);
   };
 
-  function showServer(id: string) {
+  function showServer(id: string,channel?:number,agenda=false) {
+    visitChannel(channel?{scope:communities.scope,server:id,channel,agenda}:undefined);
     openServers();
     setSelectedServerId(id);
     setMobilePanelOpen(false);
@@ -789,16 +791,18 @@ export default function App() {
         <div className="altnet-main flex-1 p-4 overflow-hidden">
           {!panic && account.status==="unlocked" && account.profiles &&
             <ProfileMail visible={section==="mail"} profile={profile} me={account.profiles[profile]} key={profile+account.profiles[profile].deviceId} />}
-          {!panic&&communities.owner&&<Suspense fallback={section==="video"?<p role="status">Открываем видео…</p>:null}>
+          {!panic&&communities.owner&&<Suspense fallback={section==="explore"?<p role="status">Открываем подборку…</p>:section==="video"?<p role="status">Открываем видео…</p>:null}>
             <VideoHub key={communities.scope} profile={profile} initialTag={videoTag} initialTab={mediaTab}
               visible={section==="video"&&!siteSurface} hub={communities} request={screening}
+              travel={section==="explore"&&!siteSurface?controls=><ExploreDiscover key={communities.scope} hub={communities}
+                media={controls} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>:undefined}
               consume={()=>watch(undefined)} servers={[...serverList,...examples]} back={showServer} openProfile={openProfile}/>
           </Suspense>}
           {communities.owner&&<GroupAlerts key={communities.scope} hub={communities} open={(id,g)=>g?openGroup(id):showServer(id)}/>}
           <AnimatePresence mode="wait">
             <motion.main
               ref={sectionFrame}
-              style={(section==="mail"||section==="video") && !panic && account.status==="unlocked" && account.profiles ? {display:"none"} : undefined}
+              style={(section==="mail"||section==="video"||section==="explore"&&!!communities.owner) && !panic && account.status==="unlocked" && account.profiles ? {display:"none"} : undefined}
               key={section}
               className="h-full min-h-0"
               initial={{ opacity: 0, y: 8 }}
@@ -830,6 +834,7 @@ export default function App() {
                 <button className="cm-btn cm-primary" onClick={openExplore}>Найти сообщество</button>
                 {communities.owner&&<DeviceChannels key={communities.scope} profile={profile} owner={communities.owner}/>}</div>}
               {section==="servers"&&selectedServer?.community&&<CommunityRoom key={communities.scope+selectedServer.id}
+                visit={visit?.scope===communities.scope&&visit.server===selectedServer.id?visit:undefined}
                 watch={r=>{watch(r);openVideo(r.server);}} row={selectedServer.community} hub={communities} explore={openExplore} video={()=>openVideo(selectedServer.id)}
                 contact={()=>{setTrustedDmId(selectedServer.community!.person.id);openMessages();setMobilePanelOpen(false);}}
                 site={openSharedSite}/>}
@@ -853,7 +858,7 @@ export default function App() {
                   <VideoHub initialTab={mediaTab} key={profile+videoTag+mediaTab+account.profiles?.[profile].id} profile={profile} initialTag={videoTag}
                     servers={communities.owner?[...serverList,...examples]:examples} back={showServer} openProfile={openProfile}/>}
               </Suspense>}
-              {section === "explore" && <ExploreDiscover key={communities.scope} hub={communities} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>}
+              {section === "explore" && !communities.owner && <ExploreDiscover key={communities.scope} hub={communities} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>}
 
               {section === "mail" && <p role="status">Для доступа к почте разблокируйте профиль AltNet.</p>}
 

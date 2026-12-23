@@ -23,7 +23,7 @@ async function view(p,part,width,height,theme){
     await document.fonts.ready;
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   },theme);
-  assert.ok(await p.locator(".cm-"+part).evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1),"Ширина "+width);
+  assert.ok(await p.locator(part==="travel-agenda"?".tr-page":".cm-"+part).evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1),"Ширина "+width);
   if(shots)await p.screenshot({path:join(shots,part+"-"+width+".png"),animations:"disabled"});
 }
 try{
@@ -277,6 +277,13 @@ try{
   await p.locator("[data-sv-event]",{hasText:"Охота за сиянием"}).waitFor();
   await p.locator("[data-sv-tab=agenda]").click();
   await view(p,"room",1380,900,"pulse");
+  await p.locator("[data-server-discover]").click();
+  await p.locator("[data-tr-tab=live]").click();
+  const event=p.locator("[data-tr-show=event]",{hasText:"Охота за сиянием"});
+  await event.waitFor();
+  await view(p,"travel-agenda",1380,900,"pulse");
+  await event.getByRole("button",{name:"К мероприятию"}).click();
+  await p.locator("[data-sv-event]",{hasText:"Охота за сиянием"}).waitFor();
   await p.locator("[data-server-discover]").click();
   await first.locator("[data-community-open]").waitFor();
   await p.locator('.an-rail-link[aria-label="Лента"]').click();

@@ -46,6 +46,12 @@ try{
       assert(await p.evaluate(()=>!JSON.stringify(localStorage).includes("Сигнал сохранён на устройстве")));
       // Отдельный сервер в подписанной карточке, данные сохраняются после блокировки.
       await p.evaluate(()=>{location.hash="#section/explore";});
+      const interests=button("Настроить подборку");
+      await interests.click();
+      const choice=p.locator(".tr-preferences").getByRole("button",{name:"Музыка",exact:true});
+      await choice.click();
+      await p.locator(".tr-preferences [aria-pressed=true]").waitFor();
+      await interests.click();
       await p.locator("[data-community-create]").click();
       await p.locator("[data-community-name]").fill("Станция наблюдения");
       await p.locator("[data-community-cid]").fill("ipfs://bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq");
@@ -85,7 +91,13 @@ try{
       await p.locator("[data-group-row]").filter({hasText:"Тестовая станция"}).click();
       await p.locator("[data-room-post]").filter({hasText:"Сигнал сохранён на устройстве"}).waitFor();
       await p.evaluate(()=>{location.hash="#section/explore";});
-      await p.locator("[data-community-open]").first().click();
+      await interests.click();
+      assert.equal(await choice.getAttribute("aria-pressed"),"true");
+      await interests.click();
+      await p.locator("[data-tr-tab=live]").click();
+      const event=p.locator("[data-tr-show=event]",{hasText:"Закрытая встреча"});
+      await event.getByRole("button",{name:"К мероприятию"}).click();
+      await p.locator("[data-sv-event]",{hasText:"Закрытая встреча"}).waitFor();
       await p.locator("[data-sv-tab=roles]").click();
       await p.locator("[data-sv-role]",{hasText:"Исследователь"}).waitFor();
       await safety.click();
@@ -103,7 +115,12 @@ try{
       await notice.waitFor({state:"detached",timeout:2500});
       await button("Убрать с афиши").click();
       await p.locator("[data-sv-event]").waitFor({state:"detached"});
-      console.log(engine.name(),"сервер, роль, защита, напоминания и афиша после перезапуска, отмена и удаление OK");
+      await button("Ещё").click();
+      await p.locator('.an-rail-link[aria-label="Путешествия"]').click();
+      await p.locator("[data-tr-tab=live]").click();
+      await p.getByText("Сейчас нет доступных показов").waitFor();
+      assert.equal(await event.count(),0);
+      console.log(engine.name(),"Путешествия, выбор интересов, сервер, роль, защита, напоминания и афиша после перезапуска, отмена и удаление OK");
       assert.deepEqual(errors,[]);
       console.log(engine.name(),"сборка, регистрация, совет без модераторов, перезапуск, защищённая история OK");
     }finally{await browser.close();}

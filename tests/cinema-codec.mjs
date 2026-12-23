@@ -11,17 +11,63 @@ import {filmIndex} from "../ui/altnet-ui/src/core/sites/ipfsSitePackage";
 import {verifyFilmLink,volumeBlocks} from "../ui/altnet-ui/src/core/sites/film";
 import {live,position} from "../ui/altnet-ui/src/core/communities/cinema";
 import {receiveBatch,emptyRooms,applyEdit,activate,hosted,mergeLetter,snapshotFor,readyPacket,streamFor,checkedStore} from "../ui/altnet-ui/src/core/communities/rooms";
+import {invitation,renameAccount} from "../ui/altnet-ui/src/core/identity/account";
+import {inspectInvitation} from "../ui/altnet-ui/src/core/identity/accountRoster";
+import {travelIndex,findServer,terms,showtimes} from "../ui/altnet-ui/src/core/communities/travel";
+import {directory} from "../ui/altnet-ui/src/core/communities/directory";
+import {emptyShelf,editShelf,videoSelection} from "../ui/altnet-ui/src/core/sites/movieShelf";
+let albums,discovery;
+async function catalogue(){
+  const source=await request("D");
+  const host=await inspectInvitation(source,profile);
+  assert(host.id===group[0].person.id&&host.devices.some(d=>d.id===group[0].device&&!d.revoked));
+  await assert.rejects(inspectInvitation(source,profile==="fast"?"anon":"fast"));
+  const me={...group[idx].person,primary:true,contacts:[host]};
+  const rows=directory(me,[host.id+":"+tag],[]);
+  assert.equal(rows.length,1);
+  assert(findServer(rows[0],terms("север показ")));
+  const shelf=editShelf(emptyShelf(),{op:"follow",id:host.id,value:true});
+  const picks=travelIndex(me,rows,shelf,[]).media;
+  assert.equal(picks.length,3);
+  assert(picks.every(m=>m.reason==="Вы подписаны"&&m.source===host.id));
+  const marks=[{kind:"person",id:host.id,mark:"blocked",label:"Тест"}];
+  assert(!travelIndex(me,rows,shelf,marks).media.length);
+  assert(!directory(me,[],marks).length);
+  discovery={rows,me,picks};
+  const results=[];
+  for(const [index,kind] of ["music","short","film"].entries()){
+    const pick=picks.find(m=>m.kind===kind);
+    const item=await request(String(index));
+    assert.equal(item.cid,pick.clip.cid);
+    results.push(await decode(item,kind));
+  }
+  return results;
+}
+function verifyShows(film){
+  if(!discovery)return;
+  const {me,rows}=discovery;
+  const list=showtimes(me,profile,rows,state,[]);
+  assert.equal(list.length,film?1:0);
+  if(!film)return;
+  assert.equal(list[0].kind,film.broadcast?"broadcast":"cinema");
+  assert.equal(list[0].session,film.session);
+  assert(!showtimes(me,profile,rows,state,[],film.stamp+75001).length);
+  assert(!showtimes(me,profile,rows.map(r=>({...r,joined:false})),state,[]).length);
+  if(film.broadcast)assert(!showtimes(me,"anon",rows,state,[]).length);
+}
+
 const tag="c123456789012345",peer=({person,device})=>({id:person.id,device});
 let profile,onion;
 let session,server,group,ips,idx,owner,pack,port,joined,decoded,previous;
 let state=emptyRooms();
 const current=()=>idx?state.inbox[0]?.packet.cinema:hosted(state,tag).cinema;
 const edit=action=>state=applyEdit(state,owner,tag,action);
-async function decode({cid,files}){
-  assert(cid===current()?.cid);
+async function decode({cid,files},kind){
+  if(!kind)assert(cid===current()?.cid);
   const bytes=k=>new Uint8Array(Buffer.from(files[k],"base64"));
   const {tracks:[track],proof}=await filmIndex(bytes(cid),cid);
-  assert(track.height===2160&&track.parts.length===1&&track.size<512*1024);
+  if(kind==="film")assert(track.duration>90);
+  assert(track.height===(kind==="music"?0:kind==="film"?720:2160)&&track.parts.length===1&&track.size<512*1024);
   const part=String(track.parts[0]);
   const keys=await verifyFilmLink(new Uint8Array(proof),cid,part);
   const {blocks}=await volumeBlocks(bytes(part),part,keys,true);
@@ -30,11 +76,31 @@ async function decode({cid,files}){
   const read=args=>execFileSync("ffprobe",["-v","error","-protocol_whitelist","pipe","-f","matroska",...args,"-of","json","pipe:0"],{input:movie,timeout:45000});
   const result=JSON.parse(read(["-count_frames","-show_entries","stream=codec_type,height,nb_read_frames"]));
   const video=result.streams.find(t=>t.codec_type==="video"),audio=result.streams.find(t=>t.codec_type==="audio");
-  assert(video.height===2160&&+video.nb_read_frames>1&&+audio.nb_read_frames>1);
+  assert(+audio.nb_read_frames>1);
+  if(kind==="music"){
+    assert(!video);
+    return {kind,duration:track.duration,audioFrames:+audio.nb_read_frames,hash:createHash("sha256").update(movie).digest("hex")};
+  }
+  assert(video.height===track.height&&+video.nb_read_frames>1);
   return {duration:track.duration,frames:+video.nb_read_frames,audioFrames:+audio.nb_read_frames,height:video.height,hash:createHash("sha256").update(movie).digest("hex")};
 }
 const responses=[];
+// Тестовый транспорт. Повторяем только чтение после обрыва. Отказ в
+// авторизации, ошибки проверки карточки и CID должны завершать проверку.
+let retries=0;
 async function request(op,token){
+  for(let n=0;;n++){
+    try{return await readResponse(op,token);}
+    catch(error){
+      if(n>=2||token||op==="P"||profile!=="anon"||
+        !["ECONNRESET","EPIPE","ERR_STREAM_PREMATURE_CLOSE","ETIMEDOUT"].includes(error.code)&&
+        !["EOF","timeout"].includes(error.message))throw error;
+      retries++;
+      await new Promise(resolve=>setTimeout(resolve,500*(n+1)));
+    }
+  }
+}
+async function readResponse(op,token){
   const anon=profile==="anon";
   const sock=connect(anon?{host:"127.0.0.1",port:9050}:{host:ips[0],localAddress:ips[idx],port,family:6});
   sock.setTimeout(30000,()=>sock.destroy(Error("timeout")));
@@ -59,6 +125,7 @@ async function request(op,token){
     sock.write((anon?op+idx:op)+(token?token+"\n":""));
     let s="";
     for await(const buf of sock){s+=buf.toString("ascii");assert(s.length<1024*1024);}
+    if(!s.endsWith("\n"))throw Error("EOF");
     return JSON.parse(s);
   }finally{sock.destroy();}
 }
@@ -82,6 +149,7 @@ async function receive(token){
   state=checkedStore(mergeLetter(state,{...peer(p),packet}));
 }
 async function step(q){
+  if(q.op==="retries")return retries;
   if(q.op==="new"){
     const name="Клиент "+q.i;
     idx=q.i;
@@ -107,8 +175,18 @@ async function step(q){
       return true;
     }
     pack=q.pack;
+    if(q.albums){
+      albums=q.albums;
+      const items=[videoSelection({cid:albums[0].cid,title:"Полярный свет",kind:"music"}),
+        videoSelection({cid:albums[1].cid,title:"Горизонт",kind:"short"}),
+        {title:"▶ #"+tag+" ◈1e Показ",cid:albums[2].cid}];
+      const next=await renameAccount(session,{name:"Клуб",callsign:"Север",profile,
+        showcase:{glyph:"wave",palette:"frost",bio:"Тест",items}});
+      lockAccount(session);session=next.session;
+      group[0].person=session.personas[profile];
+    }
     owner={...group[0].person,deviceId:group[0].device,primary:true,contacts:group.slice(1).map(g=>g.person),
-      showcase:{items:[{title:"#"+tag+" ◈1e Показ",cid:pack.cid}]}};
+      showcase:albums?session.personas[profile].showcase:{items:[{title:"#"+tag+" ◈1e Показ",cid:pack.cid}]}};
     for(const g of group.slice(1)){
       const dest=peer(g);
       edit({op:"grant",peer:dest,role:"reader",chat:true});
@@ -118,7 +196,7 @@ async function step(q){
     server=createServer(socket=>{
       socket.on("error",()=>socket.destroy());
       if(anon?socket.remoteAddress!=="127.0.0.1":ips.indexOf(socket.remoteAddress)<1)return socket.destroy();
-      socket.setTimeout(8000,()=>socket.destroy());
+      socket.setTimeout(30000,()=>socket.destroy());
       socket.once("readable",function handle(){
         const buf=socket.read(anon?2:1);
         if(!buf){if(!socket.readableEnded)socket.once("readable",handle);return;}
@@ -130,13 +208,15 @@ async function step(q){
           socket.on("data",chunk=>{
             s+=chunk.toString("ascii");
             if(s.length>60001)return socket.destroy();
-            if(s.endsWith("\n")){responses[i]=s.trim();socket.end("true");}
+            if(s.endsWith("\n")){responses[i]=s.trim();socket.end("true\n");}
           });
           return;
         }
-        if(op==="P")return socket.end("true");
+        if(op==="P")return socket.end("true\n");
+        if(albums&&op==="D")return socket.end(JSON.stringify(invitation(session,profile))+"\n");
+        if(albums&&/^[012]$/.test(op))return socket.end(JSON.stringify(albums[Number(op)])+"\n");
         if(!["M","B"].includes(op)||!packets[i])return socket.destroy();
-        socket.end(JSON.stringify(op==="B"?packets[i]:pack));
+        socket.end(JSON.stringify(op==="B"?packets[i]:pack)+"\n");
       });
     });
     server.maxConnections=4;
@@ -144,6 +224,13 @@ async function step(q){
     return server.address().port;
   }
   if(!idx){
+    if(q.op==="catalogue")return Promise.all(albums.map((a,i)=>decode(a,["music","short","film"][i])));
+    if(q.op==="broadcast"){
+      assert(profile==="fast"&&albums);
+      edit({op:"screen",cid:"",channel:1,broadcast:{source:"camera",format:"720p30",title:"Северный эфир"},
+        party:{closed:false,invited:[],choices:[]}});
+      return send();
+    }
     if(q.op==="start"){
       edit({op:"screen",cid:pack.cid,channel:1,party:{closed:false,invited:[],choices:[
         {title:"Солнце",cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq"},
@@ -181,6 +268,7 @@ async function step(q){
       return send();
     }
   }else{
+    if(q.op==="catalogue")return catalogue();
     if(q.op==="respond"){
       const [p]=group,seq=Date.now();
       const packet={kind:"chat",tag,epoch:state.inbox[0].packet.epoch,seq,entries:[],
@@ -193,6 +281,8 @@ async function step(q){
       const token=await request("B");
       await receive(token);
       const film=current();
+      verifyShows(film);
+      if(film?.broadcast)return {broadcast:film.broadcast.title};
       if(!film){joined=false;return {ended:true};}
       assert(live(film));
       if(!previous){

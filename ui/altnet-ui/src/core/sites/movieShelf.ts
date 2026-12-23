@@ -1,5 +1,5 @@
 import {mediaLink} from "./mediaLinks";
-import {readAnnouncement} from "../communities/directory";
+import {readAnnouncement,topics,type Topic} from "../communities/directory";
 import type {ContactPreview, ProfileView} from "../identity/accountService";
 import type {Selection} from "../identity/profileShowcase";
 import type {ReputationEntry} from "../identity/reputation";
@@ -10,8 +10,22 @@ export type Clip = {cid:string; title:string; kind?:MediaKind};
 export type Playlist={name:string;items:Clip[]};
 export type Link={url:string;title:string};
 export type Viewed = Clip & {at:number; duration:number};
-export type Shelf = {following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
+export type Interests={personal:boolean;topics:Topic[];hidden:string[]};
+export const initialInterests=():Interests=>({personal:true,topics:[],hidden:[]});
+function interests(raw:Interests):Interests{
+  const {personal,topics:choices,hidden}=raw;
+  if(typeof personal!=="boolean"||!Array.isArray(choices)||choices.length>Object.keys(topics).length||
+    !choices.every(t=>typeof t==="string"&&Object.hasOwn(topics,t))||new Set(choices).size!==choices.length||
+    !Array.isArray(hidden)||hidden.length>256||new Set(hidden).size!==hidden.length||
+    !hidden.every(id=>typeof id==="string"&&id.length<=150&&(/^[a-f0-9]{64}:c[a-f0-9]{15}$/.test(id)||parseSiteRoot(id).toString()===id)))throw Error();
+  return {personal,topics:[...choices],hidden:[...hidden]};
+}
+export type Shelf = {interests?:Interests;following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
 export type Change =
+  | {op:"personal";value:boolean}
+  | {op:"topic";topic:Topic}
+  | {op:"hide";id:string;undo?:boolean}
+  | {op:"resetInterests"}
   | {op:"playlist";name:string;first?:Clip;rename?:string;remove?:boolean}
   | {op:"track";name:string;clip:Clip;move?:1|-1;remove?:boolean}
   | {op:"link";link:Link;remove?:boolean}
@@ -52,12 +66,23 @@ export function readShelf(value:unknown):Shelf {
   const bookmarks=links.map(({url,title})=>({url:mediaLink(url),title:movieTitle(title)}));
   if(new Set(lists.map(t=>t.name.toLowerCase())).size!==lists.length||
     new Set(bookmarks.map(t=>t.url)).size!==bookmarks.length)throw Error();
-  return {following:[...following],saved:saved.map(clean),history:history.map(viewed),
+  const prefs=(value as Shelf).interests;
+  return {...(prefs===undefined?{}:{interests:interests(prefs)}),following:[...following],saved:saved.map(clean),history:history.map(viewed),
     ...(lists.length?{playlists:lists}:{}),...(links.length?{links:bookmarks}:{})};
 }
 export function editShelf(previous:Shelf, change:Change):Shelf {
   const next={...previous};
+  const prefs=previous.interests??initialInterests();
   switch(change.op){
+    case "personal":next.interests={...prefs,personal:change.value};break;
+    case "topic":next.interests={...prefs,topics:prefs.topics.includes(change.topic)?
+      prefs.topics.filter(t=>t!==change.topic):[...prefs.topics,change.topic]};break;
+    case "hide":{
+      const hidden=prefs.hidden.filter(id=>id!==change.id);
+      if(!change.undo)hidden.unshift(change.id);
+      next.interests={...prefs,hidden:hidden.slice(0,256)};break;
+    }
+    case "resetInterests":delete next.interests;break;
     case "link":{
       const url=mediaLink(change.link.url);
       next.links=(previous.links??[]).filter(l=>l.url!==url);

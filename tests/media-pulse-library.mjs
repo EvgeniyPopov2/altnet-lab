@@ -15,28 +15,32 @@ import {videoSelection} from "./src/core/sites/movieShelf";
 import {makeMovie} from "./src/core/sites/movieLibrary";
 import {verifyFilmLink,volumeBlocks} from "./src/core/sites/film";
 import VideoHub from "./src/screens/VideoHub";
+import Travel from "./src/screens/Travel";
 window.run=async bodies=>{
+  window.packs=[];
   window.BroadcastChannel=undefined;
   const store=new Map(),items=[],ids=[];
   for(const [i,src] of bodies.entries()){
     const data=Uint8Array.from(atob(src),c=>c.charCodeAt(0));
-    const file=new File([data],"test.webm",{type:i===2?"video/webm":"audio/webm"});
-    const plan=await makeMovie(["Полярный свет","Тёплый ветер","Горизонт"][i],[file],()=>{},new AbortController().signal);
+    const file=new File([data],"test.webm",{type:i>=2?"video/webm":"audio/webm"});
+    const plan=await makeMovie(["Полярный свет","Тёплый ветер","Горизонт","Большая экспедиция"][i],[file],()=>{},new AbortController().signal);
     store.set(plan.root,plan.car.buffer.slice(plan.car.byteOffset,plan.car.byteOffset+plan.car.byteLength));
     for(const [key,read] of plan.parts){
       const car=await read();
       store.set(key,car.buffer.slice(car.byteOffset,car.byteOffset+car.byteLength));
     }
-    if(i===2){
-      window.cinemaPack={cid:plan.root,files:{}};
+    if(i!==1){
+      const album={cid:plan.root,files:{}};
+      window.packs.push(album);
+      if(i===2)window.cinemaPack=album;
       for(const key of [plan.root,...plan.parts.keys()]){
         let s="";
         for(const byte of new Uint8Array(store.get(key)))s+=String.fromCharCode(byte);
-        window.cinemaPack.files[key]=btoa(s);
+        album.files[key]=btoa(s);
       }
     }
     ids.push(plan.root);
-    items.push(videoSelection({cid:plan.root,title:plan.title,kind:plan.tracks[0].height?"short":"music"},"altdev"));
+    items.push(videoSelection({cid:plan.root,title:plan.title,kind:i===3?"film":plan.tracks[0].height?"short":"music"},"altdev"));
   }
   window.reads=[];
   window.fixtureRecords={linuxSites:true,batch:async (bucket,[{cid,volume,proof,select}])=>{
@@ -59,6 +63,7 @@ window.run=async bodies=>{
   const a=client(),b=client(),password=crypto.randomUUID();
   const opts={name:"Профиль",callsign:"T",fastName:"Орбита",fastCallsign:"Север",password,deviceName:"Стенд"};
   await a.register(opts);await b.register(opts);
+  if(items.length===4)await a.rename("fast",{name:"Орбита",callsign:"Север",showcase:{glyph:"wave",palette:"frost",bio:"Тест",items:items.splice(3)}});
   await b.rename("fast",{name:"Полюс",callsign:"Зенит",showcase:{glyph:"wave",palette:"frost",bio:"Тест",items}});
   const id=b.getSnapshot().profiles.fast.id;
   await a.trustContact("fast",await b.exportCard("fast"),id);
@@ -67,12 +72,15 @@ window.run=async bodies=>{
   document.documentElement.dataset.appearance="pulse";
   const mount=createRoot(document.querySelector("main"));
   window.lock=()=>a.lock();
-  window.surface=visible=>mount.render(<VideoHub visible={visible} servers={[]} initialTag="" initialTab="Музыка" profile="fast" back={()=>{}} openProfile={()=>{}}/>);
-  window.surface(true);
+  const hub={profile:"fast",ready:true,owner:a.getSnapshot().profiles.fast,channels:{},rows:[]};
+  const travel=media=><Travel hub={hub} media={media} video={()=>window.surface(true)} open={()=>{}} profile={()=>{}}/>;
+  window.surface=(visible,explore=false)=>mount.render(<VideoHub visible={visible} travel={explore?travel:undefined} servers={[]} initialTag="" initialTab="Музыка" profile="fast" back={()=>{}} openProfile={()=>{}}/>);
+  window.surface(false,true);
   return ids;
 };`;
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
- write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},plugins:[rawFixture,{
+ // В медиатесте не загружаем стикеры чата, доступные через Vite.
+ write:false,banner:{js:"const fixtureGlob=()=>({});"},define:{"import.meta.glob":"fixtureGlob","process.env.NODE_ENV":'"production"'},loader:{".css":"empty",".gif":"dataurl",".bin":"dataurl",".wasm":"dataurl"},plugins:[rawFixture,{
  name:"test-only",setup(b){
  b.onResolve({filter:/nativeWorkspaceRecords$/},args=>({path:args.path,namespace:"test"}));
  b.onLoad({filter:/.*/,namespace:"test"},()=>({contents:"export function workspaceRecords(){return window.fixtureRecords}"}));
@@ -81,6 +89,7 @@ const assets=join(out,"dist","assets");
 const css=readdirSync(assets).filter(n=>n.endsWith(".css")).map(n=>readFileSync(join(assets,n),"utf8")).join("\n");
 const bodies=["media-fixture3/public-mp3-0.webm","media-fixture1/public-flac-0.webm","media-fixture1/public-mkv-2160.webm"].map(n=>readFileSync(join(out,n)).toString("base64"));
 if(process.argv.includes("--long"))bodies[2]=readFileSync(join(out,"long-test.webm")).toString("base64");
+if(process.argv.includes("--travel"))bodies.push(readFileSync(join(out,"feature.webm")).toString("base64"));
 const report=[];
 for(const engine of [chromium,firefox]){
  const browser=await engine.launch({headless:true});
@@ -95,10 +104,13 @@ for(const engine of [chromium,firefox]){
   await page.addScriptTag({content:js.outputFiles[0].text});
   const ids=await page.evaluate(b=>window.run(b),bodies);
   if(engine===chromium)writeFileSync(join(out,"screening.json"),JSON.stringify(await page.evaluate(()=>window.cinemaPack)));
-  await page.getByText("Мои подписки").click();
-  assert.equal(await page.locator(".ms-item").count(),2);
+  if(engine===chromium&&bodies.length===4)writeFileSync(join(out,"travel-media.json"),JSON.stringify(await page.evaluate(()=>window.packs)));
+  await page.locator("[data-tr-feature]").waitFor();
+  await page.locator("[data-tr-tab=music]").click();
+  await page.locator("[data-tr-all]").waitFor();
+  assert.equal(await page.locator("[data-tr-play]").count(),2);
   assert.equal(await page.evaluate(()=>window.reads.length),0);
-  await page.getByText("Слушать",{exact:true}).click();
+  await page.locator("[data-tr-all]").click();
   const inner=page.frameLocator("iframe"), video=inner.locator("video");
   const ready=async()=>{
     await inner.locator('video[src^="blob:"]').waitFor();
@@ -133,8 +145,20 @@ for(const engine of [chromium,firefox]){
   assert(await video.evaluate(v=>!v.paused));
   await page.locator("[data-video-close]").click();
   await page.setViewportSize({width:1200,height:800});
-  await page.locator('[data-video-tab="Клипы"]').click();
-  await page.locator(".ms-reels .ms-item button").first().click();
+  await page.evaluate(()=>window.surface(false,true));
+  if(bodies.length===4){
+    await page.locator("[data-tr-tab=film]").click();
+    await page.locator("[data-tr-play]").click();
+    await ready();
+    assert(await video.evaluate(v=>v.videoHeight===720&&v.duration>90));
+    await video.evaluate(v=>{v.currentTime=47;});
+    await video.evaluate(async v=>{if(v.seeking)await new Promise(r=>v.onseeked=r)});
+    assert(await video.evaluate(v=>v.currentTime>=47&&!v.paused));
+    await page.locator("[data-video-close]").click();
+    await page.evaluate(()=>window.surface(false,true));
+  }
+  await page.locator("[data-tr-tab=short]").click();
+  await page.locator("[data-tr-play]").first().click();
   await ready();
   assert.equal(await video.evaluate(v=>v.videoHeight),2160);
   const reads=await page.evaluate(()=>window.reads);
@@ -145,7 +169,7 @@ for(const engine of [chromium,firefox]){
   if(engine===chromium)await page.screenshot({path:join(out,"mini-video.png")});
   await page.evaluate(()=>window.lock());
   await page.locator("iframe").waitFor({state:"detached"});
-  report.push({engine:engine.name(),lock:true,background:true,mini:true,verified:ids.length,requests:reads.length,queue:true,height:2160});
+  report.push({engine:engine.name(),travel:true,filmSeek:bodies.length===4,noPreload:true,lock:true,background:true,mini:true,verified:ids.length,requests:reads.length,queue:true,height:2160});
   console.log(report.at(-1));
  }catch(e){
   console.log(await page.evaluate(()=>[window.reads,document.querySelector('[role="alert"]')?.textContent]));

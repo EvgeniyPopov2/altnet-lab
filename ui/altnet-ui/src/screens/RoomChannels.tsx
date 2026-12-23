@@ -38,14 +38,14 @@ function Conversation({children}: {children:React.ReactNode}){
 }
 
 const options=(all:boolean)=>Object.entries(roles).map(([v,label])=>v!=="removed"||all?<option key={v} value={v}>{label}</option>:null);
-export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchRequest)=>void;hub:Communities;row:Community|GroupRow;owner:ProfileView}){
+export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channel:number;agenda:boolean};watch?:(r:WatchRequest)=>void;hub:Communities;row:Community|GroupRow;owner:ProfileView}){
   const {profile}=hub,{tag}=row;
   const {state,error,status,refresh}=hub.channels;
   const [thread,focus]=useState(0),[filter,search]=useState("");
   const [newName,updateName]=useState("");
   const privateGroup="group" in row;
   const now=useGroupClock(true);
-  const [selected,select]=useState(1),[peerKey,choose]=useState("");
+  const [selected,select]=useState(visit?.channel??1),[peerKey,choose]=useState("");
   const [choice,chooseMesh]=useState<boolean>();
   const [liveChoice,changeLive]=useState<boolean>();
   const [chosen,setRole]=useState<Role>(),[min,limit]=useState<Channel["min"]>("reader");
@@ -53,6 +53,13 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const [pending,stage]=useState<RoomDispatch>(),[busy,wait]=useState(false);
   const [studioNotice,showNotice]=useState(false);
   const [message,tell]=useState(""),[failure,fail]=useState(""),[sent,confirm]=useState(false);
+  const destination=useRef<HTMLDivElement>(null);
+  const loaded=!!state;
+  useLayoutEffect(()=>{
+    if(!loaded||!visit)return;
+    const frame=requestAnimationFrame(()=>destination.current?.scrollIntoView({block:"start"}));
+    return ()=>cancelAnimationFrame(frame);
+  },[loaded,visit]);
   if(!state)return error?<p role="alert">Не удалось открыть сохранённые каналы.</p>:null;
   const room=hosted(state,tag),admin=row.mine&&owner.primary;
   const letter=receivedBoard(state,row);
@@ -225,7 +232,8 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const access=admin?"owner":board?.role;
   return <section className="cr-panel" data-room-access={access} aria-label={privateGroup?"Каналы группы":"Каналы сервера"}>
     <header><Hash size={20}/><h2>Каналы</h2><span>{admin?room.authority&&authorityGrant(room.authority).mode==="shift"?"Управляющий":"Владелец":board&&roles[board.role]}</span></header>
-    {!privateGroup&&<ServerStudio room={room} board={board} owner={owner} selected={channel?.id??1}
+    {visit?.agenda&&<div ref={destination}/>}
+    {!privateGroup&&<ServerStudio agenda={visit?.agenda} room={room} board={board} owner={owner} selected={channel?.id??1}
       admin={admin} connected={!!stream&&!paused} now={now} busy={busy} visit={switchChannel}
       save={(change,done)=>edit({op:"server",version:room.seq,change},done)} send={sendServer}/>}
     {studioNotice&&failure&&<p role="alert">{failure}</p>}
@@ -259,6 +267,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
     </details>}
     {paused&&<p role="status">Только чтение до {new Date(Math.max(board?.access?.until??0,board?.portal?.until??0,hold)).toLocaleString("ru-RU")}</p>}
     {board?.group&&!!board.links?.length&&(!board.expires||now>=board.expires)&&<p role="status">Автономный обмен приостановлен. Ждём обновления прав от владельца.</p>}
+    {visit&&!visit.agenda&&<div ref={destination}/>}
     {channel&&watch&&!privateGroup&&<CinemaLobby key={channel.id} hub={hub} row={row} channel={channel} watch={watch}/>}
     <div className="cr-grid" data-single={feed.channels.length===1&&!layout?.categories.length}>
       <ChannelNav channels={feed.channels} channel={channel} config={layout} visit={switchChannel}/>
