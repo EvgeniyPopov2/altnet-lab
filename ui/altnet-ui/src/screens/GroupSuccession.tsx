@@ -1,3 +1,4 @@
+import {download,read} from "./groupFiles";
 import {useState} from "react";
 import {ShieldCheck,ArrowRightLeft,KeyRound,Download} from "lucide-react";
 import {accountService,type RoomDispatch} from "../core/identity/accountService";
@@ -7,17 +8,8 @@ import type {GroupRow} from "../core/communities/groups";
 import type {Communities} from "../core/communities/useCommunities";
 
 type Base={hub:Communities;open:(id:string)=>void};
-function download(text:string,name:string){
-  const url=URL.createObjectURL(new Blob([text],{type:"application/octet-stream"}));
-  const link=document.createElement("a");link.href=url;link.download=name+".altgroup";link.click();
-  window.setTimeout(()=>URL.revokeObjectURL(url),2000);
-}
-function FilePick({select}:{select:(f?:File)=>void}){
+export function FilePick({select}:{select:(f?:File)=>void}){
   return <label>Комплект группы<input type="file" accept=".altgroup" onChange={e=>select(e.target.files?.[0])}/></label>;
-}
-async function read(file:File){
-  if(file.size>6300000)throw Error("Слишком большой комплект.");
-  return file.text();
 }
 export function RestoreGroup({hub,open}:Base){
   const [file,pick]=useState<File>(),[code,enter]=useState(""),[busy,wait]=useState(false),[error,fail]=useState("");

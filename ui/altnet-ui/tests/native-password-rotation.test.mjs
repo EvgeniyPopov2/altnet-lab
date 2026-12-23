@@ -340,6 +340,48 @@ describe("Почтовый ящик Tor",()=>{
       await a.vault.close();await b.vault?.close();
     },false),false);
   },60000);
+  it("подтверждает часть резерва в Tor только по активному разрешению и точной версии",async()=>{
+    await fixture(async a=>fixture(async b=>fixture(async extra=>{
+      await prepareContactPair(a,b,extra);
+      const codeA=await a.action("offer"),codeB=await b.action("offer");
+      await a.action("accept",{code:codeB});await b.action("accept",{code:codeA});
+      for(const x of [a,b])await x.action("cardsOn");
+      const tag="c123456789012345",group={name:"Резерв",icon:1,about:""};
+      const person=x=>x.own.session.personas.anon;
+      const peer=x=>({id:person(x).id,device:x.own.session.deviceIds.anon});
+      const view=x=>({...person(x),deviceId:peer(x).device,primary:true,contacts:[a,b,extra].filter(n=>n!==x).map(person)});
+      let state=applyEdit(emptyRooms(),view(a),tag,{op:"group",group,create:true});
+      const command=async cmd=>{
+        state=(await groupCommand(a.own.session,"anon",view(a),state,{...cmd,tag,version:hosted(state,tag).seq},
+          p=>[b,extra].map(person).find(c=>c.id===p.id))).state;
+      };
+      for(const member of [b,extra])state=applyEdit(state,view(a),tag,{op:"grant",peer:peer(member),role:"moderator"});
+      await command({op:"council",members:[peer(extra),peer(b)]});
+      const seal=(x,y,p)=>roomExchange(x.own.session,"anon",person(y),peer(y).device,true,p);
+      const event=(token,type="incoming")=>({type,index:0,token,hash:createHash("sha256").update(token).digest("hex")});
+      const enable=async (x,packet)=>{
+        expect(await x.action("queue",{kind:"community",id:tag,packet,chat:"on"})).toBe("unchanged");
+        await x.receive({type:"saved",index:0,hash:event(packet).hash});
+      };
+      const before=snapshotFor(hosted(state,tag),peer(b));
+      const first=await seal(a,b,before);
+      await enable(a,first);await b.receive(event(first));
+      await command({op:"archive"});
+      const board=snapshotFor(hosted(state,tag),peer(b));
+      expect(board.part.unlock).toBeTruthy();
+      const token=await seal(a,b,board);
+      expect(await a.receive(event(token,"channel"))).toBe("channel");
+      await b.receive(event(token));
+      const chat={kind:"chat",tag,epoch:board.epoch,seq:Date.now(),entries:[]};
+      const ack=async end=>event(await seal(b,a,{...chat,seq:chat.seq+1,stored:{hash:board.stamp.hash,end}}),"channel");
+      const answer=await ack(board.part.data.length);
+      await expect(b.receive(answer)).rejects.toThrow();
+      await enable(b,await seal(b,a,chat));
+      await expect(b.receive(await ack(board.part.data.length-1))).rejects.toThrow();
+      expect(await b.receive(answer)).toBe("channel");
+      await a.vault.close();await b.vault.close();
+    },false),false),false);
+  },60000);
   it("подпись совета требует явной отправки и не вытесняет сообщения группы из очереди Tor",async()=>{
     await fixture(async a=>fixture(async b=>fixture(async extra=>{
       await prepareContactPair(a,b,extra);

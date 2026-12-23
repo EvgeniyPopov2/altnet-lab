@@ -51,6 +51,21 @@ export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"own
   },[id,profile,status,owner]);
   const current=sample?.scope===scope?sample:undefined;
   const state=current?.state;
+  // В очереди остаётся только свежая версия каждой изменённой группы.
+  // Сама рассылка, как и для текста, требует заранее включённой связи.
+  const dirty=owner?.primary?state?.hosted.filter(h=>h.council&&h.archive&&h.archive.live!==h.seq)
+    .map(h=>h.tag+"-"+h.seq).join(","):undefined;
+  useEffect(()=>{
+    if(!dirty||!id)return;
+    const timer=window.setTimeout(async()=>{
+      for(const row of dirty.split(",")){
+        const [tag,version]=row.split("-");
+        try{await accountService.rooms(profile,id,{op:"archive",tag,version:Number(version)});}
+        catch{ /* Не публикуем старую копию. Состояние видно владельцу в совете. */ }
+      }
+    },3500);
+    return ()=>window.clearTimeout(timer);
+  },[dirty,id,profile]);
   // При активном основном профиле обновляем допуск даже в тихих группах.
   useEffect(()=>{
     if(!state||!id||!owner?.primary)return;

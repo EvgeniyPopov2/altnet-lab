@@ -684,7 +684,11 @@ async function councilStage(stage,me,view,operate){
     s=result.state;return result;
   };
   const publish=async()=>{
-    for(const j of [1,2])packets[j]=await seal(j,snapshotFor(h(),me(j)));
+    for(const j of [1,2]){
+      const board=snapshotFor(h(),me(j));
+      packets[j]=await seal(j,board);
+      s=activate(s,me(j),board);
+    }
     await persist();return true;
   };
   const receive=async()=>{
@@ -726,11 +730,41 @@ async function councilStage(stage,me,view,operate){
     await assert.rejects(apply());assert(!h().policy);
     await collect(2);await apply();assert.deepEqual(h().policy.writer.allow,["post"]);
     assert.equal(h().log.filter(l=>l.action==="support").length,2);
+    for(let n=1;n<=96;n++)change({op:"post",channel:1,text:n+" "+randomUUID()+" "+randomUUID()+" "+randomUUID()});
+    await action({op:"archive"});
+    assert(h().archive.size>12000);
     return publish();
   }
   const elect=()=>action({op:"elect",root:me(0)});
+  if(stage==="councilCopy"){
+    await receive();
+    const board=b();
+    assert(board.part&&board.stamp&&board.posts.length<=64);
+    const copy=s.copies.find(x=>x.tag===tag);
+    assert.equal(!!copy.unlock,i===2);
+    assert.equal(copy.data.length,board.part.offset+board.part.data.length);
+    assert(!copy.data.includes("Запись совета"));
+    if(!streamFor(s,tag,me(0),false)){
+      s=activate(s,me(0),{kind:"chat",tag,epoch:board.epoch,seq:Date.now(),entries:[]});
+    }
+    const p=readyPacket(s,streamFor(s,tag,me(0),false));
+    assert.equal(p.stored.end,copy.data.length);
+    assert.equal(await wire("R"+i+await seal(0,p)),"ok");
+    s=activate(s,me(0),p);
+    assert(!readyPacket(s,streamFor(s,tag,me(0),false)));
+    await persist();return copy.data.length===copy.size;
+  }
+  if(stage==="councilAck1"||stage==="councilAck2"){
+    const j=+stage.at(-1),p=await open(j,answers[j]);
+    const next=receiveBatch(s,view(),me(j),p);
+    assert.notEqual(s,next);s=next;
+    assert.equal(receiveBatch(s,view(),me(j),p),s);
+    assert.equal(h().archive.offsets[j-1],p.stored.end);
+    await publish();return p.stored.end===h().archive.size;
+  }
   if(stage==="councilActive"){
-    await receive();assert(!b().council.seat.motion);
+    await receive();assert(!b().council.seat.motion&&!b().part&&b().stamp);
+    assert.equal(s.copies.find(x=>x.tag===tag).data.length,b().stamp.size);
     if(i===1)await assert.rejects(elect());
     else await assert.rejects(action({op:"voteCouncil",root:me(0),decision:"elect",yes:true}));
     return true;
@@ -742,9 +776,12 @@ async function councilStage(stage,me,view,operate){
     if(stage==="councilRecover"){
       await assert.rejects(elect());await collect(2);await elect();
       assert.equal(grant(h().authority).mode,"council");
-      assert(!h().members.length&&h().forum.polls[0].closed&&h().book[0].votes.length===0);
+      assert(h().members.length===1&&h().members[0].id===me(2).id&&h().members[0].role==="moderator");
+      assert.equal(h().posts.length,97);
+      assert(!h().archive&&!h().council&&!s.copies.some(x=>x.tag===tag));
+      assert(h().forum.polls[0].closed&&h().book[0].votes.length===0);
       assert(h().posts[0].text==="Запись совета");
-      change({op:"grant",peer:me(2),role:"writer"});
+      assert(h().posts.at(-1).text.startsWith("96 "));
       change({op:"post",channel:1,text:"Работа продолжается"});
       packets[2]=await seal(2,snapshotFor(h(),me(2)));
       await persist();return true;
@@ -753,6 +790,8 @@ async function councilStage(stage,me,view,operate){
     const previous=b(),packet=await open(1,await wire("B2",true));
     s=await receiveBoard(s,profile,view(),me(1),packet);
     assert(!b()&&boardFrom(s,tag,me(1)).posts.at(-1).text==="Работа продолжается");
+    assert(s.enroll.some(e=>e.tag===tag&&e.id===me(1).id&&e.epoch===previous.epoch&&e.joined));
+    assert(!s.copies.some(x=>x.tag===tag));
     assert.equal(await receiveBoard(s,profile,view(),me(0),previous),s);
     await persist();return true;
   }finally{Date.now=real;}

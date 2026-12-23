@@ -111,7 +111,18 @@ def main(out, profile):
         assert op(1, "moderate") and op(0, "resolved") and op(2, "receiptReport")
         print(profile, "антиспам, жалоба, отзыв прав и квитанция проверены", flush=True)
         assert op(0, "councilSetup") and op(1, "councilVote") and op(2, "councilVote")
-        assert op(0, "councilApply") and op(1, "councilActive") and op(2, "councilActive")
+        assert op(0, "councilApply")
+        chunks = []
+        for n in (1, 2):
+            for count in range(1, 6):
+                complete = op(n, "councilCopy")
+                assert op(0, "councilAck"+str(n)) == complete
+                if complete:
+                    break
+            assert complete and count >= 2
+            chunks.append(count)
+        print(profile, "подтверждены две зашифрованные копии, число частей", chunks, flush=True)
+        assert op(1, "councilActive") and op(2, "councilActive")
         print(profile, "решение принято только с двумя подписями, ранний захват отклонён", flush=True)
         assert op(0, "sleep")
         assert not run(connections[0], "ss -Htnl 'sport = :"+str(port)+"'")
@@ -143,6 +154,7 @@ def main(out, profile):
         json.dump(dict(vmByParticipant=nodes, synthetic=True, profile=profile, testBundle=hashes[0],
                        basePackage=version, transport="Tor authorized onions" if profile == "anon" else "Yggdrasil test sockets",
                        quorum=True, duplicateVoteIgnored=True, singleVoteRejected=True, earlyElectionRejected=True,
+                       archivePosts=97, archiveChunks=chunks, joinedWithoutInvite=True, duplicateAckIgnored=True,
                        councilRecovery=True, formerCouncilSourceRejected=True, simulatedHours=49,
                        offlineRestriction=True, actingOwner=True, returned=True, transferred=True,
                        recoveredOwner=True, revokedDeviceRejected=True, formerOwnerRejected=True,

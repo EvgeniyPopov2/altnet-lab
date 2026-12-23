@@ -1,3 +1,6 @@
+import {archiveFile,replica} from "../core/communities/groupArchive";
+import {download,read} from "./groupFiles";
+import {FilePick} from "./GroupSuccession";
 import {useState} from "react";
 import {Check,ShieldCheck,Hourglass,UsersRound,KeyRound,SendHorizontal} from "lucide-react";
 import {accountService,type RoomDispatch} from "../core/identity/accountService";
@@ -24,6 +27,7 @@ function summary(m:Motion,name:(p:Peer)=>string,channel:(n:number)=>string){
 }
 type Props={hub:Communities;row:GroupRow;open:(id:string)=>void};
 export function GroupCouncil({hub,row,open}:Props){
+  const [file,select]=useState<File>();
   const [picked,pick]=useState<string[]>([]),[busy,wait]=useState(false),[armed,arm]=useState("");
   const [draft,ready]=useState<{item:RoomDispatch;label:string;version:number}>(),[note,tell]=useState(""),[error,fail]=useState("");
   const {owner,profile}=hub,s=hub.channels.state,tag=row.tag,root={id:row.person.id,device:row.device};
@@ -31,6 +35,9 @@ export function GroupCouncil({hub,row,open}:Props){
   const now=useGroupClock(!!seat||!!s&&!!hosted(s,tag).council?.pending);
   if(!s||!owner?.primary||!row.joined||!row.mine&&!seat)return null;
   const h=hosted(s,tag),d=row.mine?h.council:undefined,version=b?.seq??h.seq;
+  const a=h.archive,live=a?.live===version,copy=b?.stamp&&replica(s,root,b);
+  const complete=!!copy&&copy.data.length===copy.size;
+  const enough=!!a&&live&&a.offsets[0]===a.size&&a.offsets.slice(1).some(n=>n===a.size);
   const dispatch=draft?.version===version?draft:undefined;
   const blocked=accountService.getSnapshot().reputation?.[profile]??[];
   const contact=(p:Peer)=>owner.contacts.find(c=>c.id===p.id&&!blocked.some(m=>m.id===p.id&&m.mark==="blocked")&&c.devices.find(k=>!k.revoked)?.id===p.device);
@@ -63,6 +70,11 @@ export function GroupCouncil({hub,row,open}:Props){
     <div className="gc-row"><button className="cm-btn cm-primary" disabled={busy} onClick={action}>Подтвердить</button>
       <button className="cm-btn" onClick={()=>arm("")}>Отмена</button></div>:
     <button className="cm-btn" disabled={busy} onClick={()=>arm(label+version)}>{label}</button>;
+  const recover=()=>void execute(async()=>{
+    const r=await accountService.rooms(profile,id,{op:"elect",root,tag,version,
+      ...(b?.stamp&&!complete&&file?{file:await read(file)}:{})});
+    if(r.selected)open(id+":"+r.selected);
+  });
   return <details className="gc-shift gc-council" data-gc-council open={!!motion} onToggle={e=>{if(!e.currentTarget.open){arm("");ready(undefined);}}}>
     <summary><UsersRound size={17}/>Совет группы {motion?<span>{late?"Срок истёк":d?count+" из 2":"Нужен голос"}</span>:d||seat?<span>2 подписи</span>:null}</summary>
     {!d&&!seat&&<section className="gc-edit">
@@ -95,7 +107,9 @@ export function GroupCouncil({hub,row,open}:Props){
       <strong><ShieldCheck size={16}/> Два голоса из {d.members.length}</strong>
       {d.members.map((p,i)=><div className="gc-voter" key={p.device}>
         <span>{i===0?<KeyRound size={16}/>:votes[i]?<Check size={16}/>:i+1}</span>
-        <div><bdi>{name(p)}</bdi><small>{i===0?"Преемник":"Администратор"}{motion?" · "+(votes[i]===undefined?"Ждём голос":votes[i]?"За":"Против"):""}</small></div>
+        <div><bdi>{name(p)}</bdi><small>{i===0?"Преемник":"Администратор"}{motion?" · "+(votes[i]===undefined?"Ждём голос":votes[i]?"За":"Против"):""}</small>
+          {a&&live&&<small>Резерв · {a.offsets[i]===a.size?"подтверждён":Math.floor(a.offsets[i]*100/a.size)+" %"}</small>}
+        </div>
         <button className="cm-btn" disabled={busy||!contact(p)} onClick={()=>void execute(async()=>{
           const item=(await accountService.rooms(profile,id,{op:"prepare",tag,peer:p})).prepared;
           if(item)ready({item,version,label:motion?"Решение и каналы":"Каналы и устав"});
@@ -104,13 +118,36 @@ export function GroupCouncil({hub,row,open}:Props){
       <small>Передайте устав всем участникам через обновление каналов. На голосование выносятся изменения профиля группы, прав ролей, модераторов, полномочий, антиспама и удаление каналов.</small>
       {!motion&&confirm("Предложить роспуск совета",()=>resolve("release"))}
     </section>}
+    {d&&<section className="gc-edit gc-reserve" data-gc-reserve>
+      <strong><ShieldCheck size={16}/> Резерв истории</strong>
+      {a&&live?<><div className="gc-progress">{a.offsets.map((n,i)=><progress key={i} max={a.size} value={n} aria-label={name(d.members[i])}/>)}</div>
+        <small className={enough?"gc-ready":""}>Подтверждено {a.offsets.filter(n=>n===a.size).length} из {a.offsets.length} · Сообщений · {h.posts.length}</small>
+        <div className="gc-version"><code>{a.hash.slice(0,12)}</code><small>{date(a.at)}</small></div>
+        {enough&&<small className="gc-ready"><Check size={14}/> Преемник и администратор подтвердили копии</small>}
+        <small>Обновите каналы всем участникам. Для передачи по частям и подтверждения администраторы должны включить чат с владельцем.</small></>:
+        <small>{a?"Копия устарела. После изменений она обновится автоматически. Если ожидание затянулось, проверьте доступ администраторов и место на устройстве.":
+          "Зашифрованные копии получат члены совета. После одобрения преемник сможет открыть историю и состав группы. Жалобы, личные голоса и ключи профиля останутся у вас."}</small>}
+      {confirm(a?"Обновить резерв":"Включить резерв",()=>act({op:"archive",tag,version},"Копия создана. Проверьте подтверждения от совета."))}
+    </section>}
     {seat&&b&&<section className="gc-edit">
       <strong><KeyRound size={16}/> {seat.index===0?"Вы назначены преемником":"Преемник · "+name(seat.target)}</strong>
+      {b.stamp&&<div className="gc-reserve" data-gc-copy>
+        <strong>{complete?"Копия проверена":"Получение резерва"}</strong>
+        <progress value={copy?.data.length??0} max={b.stamp.size} aria-label="Получено"/>
+        <div className="gc-version"><code>{b.stamp.hash.slice(0,12)}</code>
+          <small>{date(b.stamp.at)} · {Math.floor((copy?.data.length??0)*100/b.stamp.size)} %</small>
+        </div>
+        {complete?<button className="cm-btn" disabled={busy} onClick={()=>download(archiveFile(s,root,b),"AltNet-history-"+b.stamp!.hash.slice(0,12))}>Сохранить зашифрованную копию</button>:
+          <small>Включите чат с владельцем для получения следующих частей.</small>}
+        {complete&&<small>Сверьте номер копии с другим администратором перед восстановлением.</small>}
+      </div>}
       <small>Отсутствие обновлений может означать обрыв связи. Сначала свяжитесь с владельцем. Если управление потеряно, преемнику понадобятся подтверждение ещё одного администратора и его проверенная карточка. Подпись действует сутки.</small>
       {waiting?<small>Через 48 часов без обновлений можно начать восстановление. Ближайший срок — {date(b.seq+lease)}.</small>:<>
-        <small>Останутся доступные преемнику каналы, темы и до 64 сообщений. Опросы закроются. Доступ и совет потребуется выдать заново.</small>
-        {!dispatch&&(seat.index===0?support?confirm("Восстановить управление",()=>act({op:"elect",root,tag,version},"Управление восстановлено.")):
-          <small>Ждём подпись другого администратора.</small>:confirm("Поддержать преемника",()=>vote("elect",true)))}
+        {b.stamp?<><small>Одобрение откроет преемнику сохранённую историю и роли проверенных контактов. Опросы закроются. Обновите каналы у участников и создайте новый совет.</small>
+          {seat.index===0&&!complete&&<><small>Выберите копию той же версии от другого администратора.</small><FilePick select={select}/></>}</>:
+          <small>Останутся доступные преемнику каналы, темы и до 64 сообщений. Опросы закроются. Доступ и совет потребуется выдать заново.</small>}
+        {!dispatch&&(seat.index===0?support?confirm("Восстановить управление",recover):
+          <small>Ждём подпись другого администратора.</small>:b.stamp&&!complete?<small>Для одобрения нужна полная копия.</small>:confirm("Поддержать преемника",()=>vote("elect",true)))}
       </>}
     </section>}
     {dispatch&&<section className="gc-edit" data-gc-ballot>

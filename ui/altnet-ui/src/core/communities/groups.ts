@@ -1,3 +1,4 @@
+import {dropCopy} from "./groupArchive";
 import type {ProfileView} from "../identity/accountService";
 import {requireValue} from "../identity/accountCrypto";
 import type {Community} from "./directory";
@@ -15,7 +16,7 @@ export function enrollGroup(state:Store,peer:Peer,tag:string,epoch:number,accept
   const enroll=[...(state.enroll??[]).filter(e=>e.id!==peer.id||e.tag!==tag),
     {id:peer.id,device:peer.device,tag,epoch,joined:accept}];
   if(accept)return checkedStore({...state,enroll});
-  return checkedStore({...state,enroll,streams:state.streams?.filter(s=>s.host||s.tag!==tag||!samePeer(peer,s))??[],
+  return checkedStore({...state,enroll,copies:dropCopy(state,tag,peer),streams:state.streams?.filter(s=>s.host||s.tag!==tag||!samePeer(peer,s))??[],
     keepers:state.keepers?.filter(k=>k.tag!==tag||!samePeer(peer,k.root))??[],
     watches:state.watches?.filter(w=>w.tag!==tag||peer.id!==w.id)??[]});
 }

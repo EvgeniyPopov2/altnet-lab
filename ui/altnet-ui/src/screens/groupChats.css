@@ -168,6 +168,17 @@
 .gc-council .gc-edit button.gc-voter:is(:hover,[aria-pressed=true]){border-color:var(--an-accent)}
 .gc-council .gc-proposal{border-left:3px solid var(--an-accent);background:var(--an-panel);padding:12px;border-radius:10px}
 .gc-council small svg{vertical-align:middle}
+.gc-council .gc-reserve{display:grid;min-width:0;gap:9px;padding:12px;border:1px solid var(--an-line);border-radius:12px;background:var(--an-panel)}
+.gc-council .gc-reserve strong{display:flex;align-items:center;gap:7px}
+.gc-council .gc-progress{display:flex;gap:5px}
+.gc-council .gc-reserve progress{appearance:none;display:block;flex:1;min-width:0;width:100%;height:6px;border:0;border-radius:6px;overflow:hidden;background:var(--an-line)}
+.gc-council .gc-reserve progress::-webkit-progress-bar{background:var(--an-line)}
+.gc-council .gc-reserve progress::-webkit-progress-value{background:var(--an-accent);border-radius:6px}
+.gc-council .gc-reserve progress::-moz-progress-bar{background:var(--an-accent);border-radius:6px}
+.gc-council .gc-reserve .gc-version{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
+.gc-council .gc-version code{background:var(--an-soft);color:var(--an-accent);padding:3px 7px;border-radius:5px;letter-spacing:.04em}
+.gc-council .gc-reserve .gc-ready{color:var(--an-accent)}
+.gc-council .gc-reserve button{white-space:normal;height:auto;min-height:36px}
 .gc-council .gc-edit strong{cursor:auto}
 .gc-council{container-type:inline-size}
 @container (max-width:380px){.gc-council .gc-voter,.gc-council .gc-edit button.gc-voter{grid-template-columns:28px minmax(0,1fr)}.gc-council .gc-voter>:last-child{grid-column:2}}

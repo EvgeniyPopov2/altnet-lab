@@ -147,6 +147,8 @@ async function roomAllowed(session,p,other,body){
   const invite=await roomExchange(session,"anon",other,p.device,false,letter.token);
   return invite.kind==="board"&&!invite.offer&&invite.epoch===body.epoch&&invite.chat!==undefined&&
     (body.quit?!!invite.group:(!!invite.group||hasRoom(other,body.tag))&&canConnect(invite))&&
+    (!body.stored||invite.council?.seat&&invite.part&&invite.stamp?.hash===body.stored.hash&&
+      invite.part.offset+invite.part.data.length===body.stored.end&&invite.expires>Date.now())&&
     (!body.relay||invite.group&&invite.expires>Date.now()&&invite.links?.some(l=>
       l.id===body.relay.author.id&&l.device===body.relay.author.device))&&
     body.entries.every(e=>invite.channels.some(c=>c.id===e.channel)&&

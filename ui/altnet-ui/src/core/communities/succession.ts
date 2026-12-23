@@ -1,3 +1,5 @@
+import {collectCopy,dropCopy} from "./groupArchive";
+import {enrollGroup,joined} from "./groups";
 import {councilCommand,checkPanel,verifyElection,type CouncilAction,type Ballot,type Proof} from "./council";
 import {base64url} from "jose";
 import {binaryString,bytes,digest,fields,open,random,readUnverified,requireValue as check,seal,sign,verify,type SecretKey} from "../identity/accountCrypto";
@@ -79,7 +81,7 @@ export function canAct(h:Hosted,action:Edit){
 
 // Выделяем сведения одной группы. Секреты, ссылки, обращения, журнал, персональные
 // голоса и черновики владельца никогда не экспортируются другому профилю.
-function project(h:Hosted,a:Pick<Grant,"to"|"from"|"seq"|"mode">):Hosted{
+export function project(h:Hosted,a:Pick<Grant,"to"|"from"|"seq"|"mode">):Hosted{
   const {to,from,seq,mode}=a;
   const members:Hosted["members"]=h.members.filter(m=>m.role!=="removed"&&m.id!==to.id).map(m=>({
     ...pair(m),role:m.role,seen:0,chat:0,epoch:m.epoch,...(m.pause?{pause:m.pause}:{})}));
@@ -124,7 +126,7 @@ export function detach(s:Store,tag:string,p:Peer){
   const pending=streamFor(s,tag,p,false)?.pending;
   const texts=pending?.filter(e=>!e.move&&!e.control);
   const old=retired(s,tag,p)?s.retired!:[...s.retired??[],{tag,...pair(p),...(texts?.length?{pending:texts}:{})}];
-  return {...s,retired:old,endorsements:(s.endorsements??[]).filter(r=>r.tag!==tag||!samePeer(r.root,p)),
+  return {...s,copies:dropCopy(s,tag,p),retired:old,endorsements:(s.endorsements??[]).filter(r=>r.tag!==tag||!samePeer(r.root,p)),
     inbox:s.inbox.filter(l=>l.packet.tag!==tag||!samePeer(l,p)),
     streams:(s.streams??[]).filter(l=>l.tag!==tag||l.host||!samePeer(l,p)),
     keepers:(s.keepers??[]).filter(k=>k.tag!==tag||!samePeer(k.root,p)),
@@ -150,6 +152,11 @@ function follows(previous:string|undefined,a:Grant){
 // Вызывается только после проверки подписи адресного конверта. Обновление
 // контакта или совпадение названий сами по себе не передают полномочия.
 export async function receiveBoard(s:Store,profile:Profile,o:ProfileView,src:Peer,b:Board){
+  const result=await acceptBoard(s,profile,o,src,b);
+  if(result===s||!b.group||boardFrom(result,b.tag,src)!==b)return result;
+  return checkedStore(await collectCopy(result,src,b));
+}
+async function acceptBoard(s:Store,profile:Profile,o:ProfileView,src:Peer,b:Board){
   const put=(st:Store)=>mergeLetter(st,{...pair(src),packet:b});
   if(!b.group)return put(s);
   const existing=boardFrom(s,b.tag,src);
@@ -200,9 +207,12 @@ export async function receiveBoard(s:Store,profile:Profile,o:ProfileView,src:Pee
     return put(s);
   }
   await authenticate(b.authority,profile,o,a.from,src);
+  let resume=false;
   if(a.mode==="council"){
     check(a.witness&&before.council&&before.role!=="removed");
-    await verifyElection(o,profile,a.from,src,before,a.witness,a.seq);
+    const checkpoint=await verifyElection(o,profile,a.from,src,before,a.witness,a.seq);
+    resume=!!checkpoint&&b.epoch===before.epoch&&b.role===before.role&&
+      !!joined(s,a.from,b.tag,b.epoch);
   }else check(!before.council,"Требуется подтверждение совета.");
   follows(before.authority,a);
   check(a.seq>before.seq&&b.seq>=a.seq&&b.role!=="removed","Устаревшая передача группы.");
@@ -212,15 +222,15 @@ export async function receiveBoard(s:Store,profile:Profile,o:ProfileView,src:Pee
   next.retired=resumeSource(next,b.tag,src);
   const result=put(next);
   check(boardFrom(result,b.tag,src)===b,"Не удалось сменить управляющего.");
-  return result;
+  return resume?enrollGroup(result,src,b.tag,b.epoch,true):result;
 }
 
-type FileBox=(peer:Peer,send:boolean,value:string)=>Promise<string>;
+export type FileBox=(peer:Peer,send:boolean,value:string)=>Promise<string>;
 const FILE="ALT-GROUP1.",BACKUP="ALT-GROUP-BACKUP1.",CODE="ALT-G1-";
 export async function changeOwner(s:Store,profile:Profile,o:ProfileView,cmd:GroupAction,secret:SecretKey,box:FileBox):Promise<Outcome>{
   const self=deviceOf(o);
   check(o.primary&&o.devices.some(d=>d.id===self.device&&!d.revoked&&d.key===secret.x),"Нужен основной профиль.");
-  if(cmd.op==="council"||cmd.op==="voteCouncil"||cmd.op==="motion"||cmd.op==="elect")return councilCommand(s,profile,o,cmd,secret);
+  if(cmd.op==="archive"||cmd.op==="council"||cmd.op==="voteCouncil"||cmd.op==="motion"||cmd.op==="elect")return councilCommand(s,profile,o,cmd,secret,box);
   if(cmd.op==="recoverGroup"){
     check(cmd.file.startsWith(BACKUP)&&cmd.file.length<=6300000&&cmd.code.startsWith(CODE));
     const key=cmd.code.slice(CODE.length);binaryString(key,32);

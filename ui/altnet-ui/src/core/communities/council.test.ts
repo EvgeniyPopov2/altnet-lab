@@ -1,6 +1,8 @@
 import {afterEach,describe,it,expect,vi} from "vitest";
 import {fixture,tag} from "./groupFixture";
-import {applyEdit,boardFrom,snapshotFor,checkedStore} from "./rooms";
+import {archiveFile,replica} from "./groupArchive";
+import {joined} from "./groups";
+import {activate,readyPacket,receiveBatch,streamFor,applyEdit,boardFrom,snapshotFor,checkedStore} from "./rooms";
 import {collectBallot,voteLife,type Ballot} from "./council";
 import {receiveBoard} from "./succession";
 import {lease} from "./management";
@@ -27,6 +29,137 @@ async function council(three=false){
   return {...f,motion,setup,b,root,vote,deliver,recover,refresh};
 }
 describe("Совет группы",()=>{
+  it("восстанавливает все 4096 записей по частям, не выдаёт ключ преемнику заранее",async()=>{
+    const {b,root,room,peer,stores,action,deliver,vote,view,recover,publish}=await council();
+    const h=room(0);
+    h.seq+=4096;
+    h.posts=Array.from({length:4096},(_,n)=>({...h.posts[0],id:h.seq-4096+n,text:"Запись "+n}));
+    await action(0,{op:"archive",tag,version:h.seq});
+    const a=room(0).archive!;
+    expect(a.size).toBeGreaterThan(12000);
+    for(const i of [1,2]){
+      for(let j=0;j<20&&a.size!==room(0).archive!.offsets[i-1];j++){
+        const board=await publish(0,i);
+        expect(board.part?.unlock).toBe(i===2&&!j?a.unlock:undefined);
+        stores[0]=activate(stores[0],peer(i),board);
+        if(!j)stores[i]=activate(stores[i],root,{kind:"chat",tag,epoch:board.epoch,seq:Date.now(),entries:[]});
+        const receipt=readyPacket(stores[i],streamFor(stores[i],tag,root,false)!);
+        if(receipt?.kind!=="chat"||!receipt.stored)throw Error();
+        const invalid={...receipt,stored:{...receipt.stored,end:receipt.stored.end-1}};
+        expect(receiveBatch(stores[0],view(0),peer(i),invalid)).toBe(stores[0]);
+        stores[0]=receiveBatch(stores[0],view(0),peer(i),receipt);
+        expect(receiveBatch(stores[0],view(0),peer(i),receipt)).toBe(stores[0]);
+        stores[i]=activate(stores[i],root,receipt);
+        expect(readyPacket(stores[i],streamFor(stores[i],tag,root,false)!)).toBeUndefined();
+      }
+      expect(room(0).archive!.offsets[i-1]).toBe(a.size);
+      await publish(0,i);
+    }
+    expect(JSON.stringify(stores[1])).not.toContain(a.unlock);
+    expect(replica(stores[1],root,b(1))?.data).toEqual(a.data);
+    vi.spyOn(Date,"now").mockReturnValue(room(0).seq+lease+1);
+    const v=await vote(2);expect(v.unlock).toEqual(a.unlock);
+    expect(v.proof.token).not.toContain(a.unlock);
+    await deliver(2,v,1);await recover();
+    expect(room(1).posts.map(x=>x.text)).toEqual(h.posts.map(x=>x.text));
+    expect(room(1).members.map(m=>m.id)).toEqual([peer(2).id]);
+    expect(room(1).members[0].mesh).toBeUndefined();
+    const epoch=b(2).epoch;
+    await publish(1,2,false);
+    expect(joined(stores[2],peer(1),tag,epoch)).toBe(true);
+    expect(stores[2].copies).toEqual([]);
+    expect(JSON.stringify(stores[2])).not.toContain(a.unlock);
+  },30000);
+  it("запрещает подмену, пропуск частей и повторное использование одобрения",async()=>{
+    const {peer,room,view,b,action,root,edit,refresh,stores,deliver,vote,recover}=await council();
+    const save=()=>action(0,{op:"archive",tag,version:room(0).seq});
+    await save();await refresh();
+    const first=archiveFile(stores[2],root,b(2));
+    const clock=vi.spyOn(Date,"now").mockReturnValue(room(0).seq+lease+10);
+    const prev=await vote(2);clock.mockRestore();
+    edit(0,{op:"post",channel:1,text:"Новое сообщение"});
+    expect(snapshotFor(room(0),peer(2)).stamp).toBeUndefined();
+    await save();
+    const forged=snapshotFor(room(0),peer(1));
+    forged.part!.data="A"+forged.part!.data.slice(1);
+    await expect(receiveBoard(stores[1],"fast",view(1),root,forged)).rejects.toThrow();
+    forged.part!.data=forged.part!.data.slice(1);forged.part!.offset=1;
+    await expect(receiveBoard(stores[1],"fast",view(1),root,forged)).rejects.toThrow();
+    await refresh();
+    vi.spyOn(Date,"now").mockReturnValue(room(0).seq+lease+10);
+    await deliver(2,prev,1);await expect(recover()).rejects.toThrow();
+    const next=await vote(2);
+    await deliver(2,{...next,unlock:prev.unlock},1);
+    await expect(recover()).rejects.toThrow();
+    stores[1].endorsements=[];await deliver(2,next,1);
+    const file=archiveFile(stores[2],root,b(2));
+    stores[1].copies=[];
+    await expect(recover()).rejects.toThrow();
+    const fromFile=(file:string)=>action(1,{op:"elect",tag,root,file,version:b(1).seq});
+    await expect(fromFile(first)).rejects.toThrow();
+    await fromFile(file);expect(room(1).posts.at(-1)?.text).toBe("Новое сообщение");
+  },30000);
+  it("даёт обычному участнику только отпечаток и не восстанавливает его после исключения",async()=>{
+    const {peer,room,action,edit,refresh,stores,deliver,vote,recover,publish}=await council(true);
+    // Распускаем совет и заново закрепляем первые два места.
+    const motion=(actionName:"release"|"apply")=>action(0,{op:"motion",tag,action:actionName,version:room(0).seq});
+    await motion("release");await refresh();
+    await deliver(1,await vote(1));await deliver(2,await vote(2));await motion("apply");await refresh();
+    edit(0,{op:"grant",peer:peer(3),role:"reader"});
+    await action(0,{op:"council",tag,version:room(0).seq,members:[peer(1),peer(2)]});
+    const save=()=>action(0,{op:"archive",tag,version:room(0).seq});
+    await save();await refresh();
+    const ordinary=snapshotFor(room(0),peer(3));
+    expect(ordinary.stamp).toBeTruthy();expect(ordinary.part).toBeUndefined();
+    expect(stores[3].copies?.length??0).toBe(0);
+    edit(0,{op:"grant",peer:peer(3),role:"removed"});
+    await save();await Promise.all([1,2].map(n=>publish(0,n)));
+    expect(snapshotFor(room(0),peer(3)).stamp).toBeUndefined();
+    vi.spyOn(Date,"now").mockReturnValue(room(0).seq+lease+1);
+    await deliver(2,await vote(2),1);await recover();
+    expect(room(1).members.map(m=>m.id)).toEqual([peer(2).id]);
+  },30000);
+
+  it("принимает более свежую копию после офлайна, отклоняет откат и не меняет согласие на автодоставку",async()=>{
+    const {peer,room,action,edit,refresh,root,stores,publish,deliver,vote,recover,view,b}=await council(true);
+    const save=()=>action(0,{op:"archive",tag,version:room(0).seq});
+    await save();await refresh();
+    const old=b(3),third=stores[3];
+    edit(0,{op:"post",channel:1,text:"Пока участник без сети"});
+    await save();await publish(0,1);await publish(0,2);
+    const fresh=snapshotFor(room(0),peer(3));
+    const clock=vi.spyOn(Date,"now").mockReturnValue(room(0).seq+lease+60000);
+    await deliver(2,await vote(2),1);await recover();
+    await publish(1,3,false);
+    expect(joined(stores[3],peer(1),tag,old.epoch)).toBe(true);
+    expect(streamFor(stores[3],tag,peer(1),false)).toBeUndefined();
+    clock.mockRestore();
+    edit(0,{op:"post",channel:1,text:"Более поздняя версия"});
+    await save();
+    const ahead=await receiveBoard(third,"fast",view(3),root,snapshotFor(room(0),peer(3)));
+    vi.spyOn(Date,"now").mockReturnValue(room(1).seq+lease);
+    const transition=snapshotFor(room(1),peer(3));
+    expect(fresh.stamp?.hash).not.toBe(old.stamp?.hash);
+    await expect(receiveBoard(ahead,"fast",view(3),peer(1),transition)).rejects.toThrow("другая версия");
+  },30000);
+  it("не возвращает адреса без действующей карточки у преемника и очищает резерв при роспуске",async()=>{
+    const {room,action,peer,root,stores,sessions,refresh,view,vote,deliver,b,motion}=await council(true);
+    await action(0,{op:"archive",tag,version:room(0).seq});await refresh();
+    const clock=vi.spyOn(Date,"now").mockReturnValue(room(0).seq+lease+1000);
+    await deliver(2,await vote(2),1);
+    const {groupCommand}=await import("../identity/account");
+    const owner=view(1);
+    const filtered={...owner,contacts:owner.contacts.filter(c=>c.id!==peer(3).id)};
+    const taken=await groupCommand(sessions[1],"fast",filtered,stores[1],
+      {op:"elect",root,tag,version:b(1).seq},()=>sessions[0].personas.fast);
+    expect(taken.state.hosted[0].members.map(m=>m.id)).toEqual([peer(2).id]);
+    clock.mockReturnValue(room(0).seq+lease+2000);
+    await motion("release");await refresh();
+    await deliver(1,await vote(1));await deliver(2,await vote(2));
+    await motion("apply");await refresh();
+    expect(room(0).archive).toBeUndefined();
+    for(const n of [1,2,3])expect(stores[n].copies).toEqual([]);
+  },30000);
   it("два из трёх, подмена и повтор голоса, изменение решения и отказ",async()=>{
     const {motion,refresh,vote,deliver,room,edit,peer,freeze,action}=await council(true);
     await expect(freeze(0,1,"transfer")).rejects.toThrow();

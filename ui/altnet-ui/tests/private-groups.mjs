@@ -442,6 +442,47 @@ async function invitation(host,guest,reader){
   await apply.click();await council.locator(".gc-proposal").waitFor({state:"detached"});
   await council.getByText(/Решение принято/).waitFor({state:"attached"});
   console.log("Одобрение двух администраторов через интерфейс OK");
+  await council.evaluate(e=>{e.open=true;});
+  const archive=council.locator("[data-gc-reserve]");
+  await button(host,"Включить резерв").click();
+  await archive.getByRole("button",{name:"Подтвердить",exact:true}).click();
+  await archive.getByText(/Подтверждено 0 из 2/).waitFor();
+  await host.evaluate(async()=>{
+    const {accountService:a}=await import("/src/core/identity/accountService.ts");
+    const own=a.getSnapshot().profiles.anon;
+    const {state}=await a.rooms("anon",own.id);
+    const tag=state.hosted.find(h=>h.group?.name==="Волна").tag;
+    for(let i=1;i<=73;i++){
+      await a.rooms("anon",own.id,{op:"edit",tag,edit:{op:"post",channel:1,text:"Запись архива № "+i}});
+    }
+  });
+  await archive.getByText(/Сообщений · 73/).waitFor({timeout:18000});
+  await archive.evaluate(e=>e.scrollIntoView({block:"center"}));
+  assert(await archive.evaluate(e=>e.scrollWidth<=e.clientWidth+1&&e.getBoundingClientRect().right<=innerWidth+1));
+  if(folder)await host.screenshot({path:join(folder,kind+"-reserve-320.png"),animations:"disabled"});
+  const hashes=[];
+  for(const [i,page] of [guest,reader].entries()){
+    await council.locator(".gc-voter button").nth(i).click();
+    await relay(host,page,"council");
+    const panel=page.locator("[data-gc-council]");
+    await panel.evaluate(e=>{e.open=true;});
+    await panel.getByText("Копия проверена").waitFor();
+    const [download]=await Promise.all([page.waitForEvent("download"),button(page,"Сохранить зашифрованную копию").click()]);
+    try{
+      const data=await (await import("node:fs/promises")).readFile(await download.path(),"utf8");
+      const prefix="ALT-GROUP-HISTORY1.";
+      assert(data.startsWith(prefix)&&!data.includes("Запись архива")&&!data.includes("unlock"));
+      const hash=(await import("node:crypto")).createHash("sha256").update(data.slice(prefix.length)).digest("hex");
+      assert.equal(download.suggestedFilename(),"AltNet-history-"+hash.slice(0,12)+".altgroup");
+      hashes.push(hash);
+    }finally{await download.delete();}
+    if(folder&&!i){
+      await panel.evaluate(e=>e.scrollIntoView({block:"center"}));
+      await page.screenshot({path:join(folder,kind+"-reserve-1360.png"),animations:"disabled"});
+    }
+  }
+  assert.equal(hashes[0],hashes[1]);
+  console.log("Зашифрованные файлы двух администраторов совпали с подписанным отпечатком OK");
   // Меняем часы двух одноразовых страниц. Проверяем восстановление через
   // те же кнопки и зашифрованные конверты после истечения допуска.
   const after=Date.now()+49*3600000;
@@ -460,7 +501,14 @@ async function invitation(host,guest,reader){
   await button(guest,"Восстановить управление").click();
   await guest.locator("[data-gc-council]").getByRole("button",{name:"Подтвердить",exact:true}).click();
   await guest.locator("[data-room-access=owner]").waitFor();
-  assert.equal(await guest.locator(".gc-members button").count(),0);
-  console.log("Преемник и второй администратор восстановили управление, доступ не выдан автоматически OK");
+  assert.equal(await guest.locator(".gc-members button").count(),1);
+  const history=await guest.evaluate(async()=>{
+    const {accountService:a}=await import("/src/core/identity/accountService.ts");
+    const {state}=await a.rooms("anon",a.getSnapshot().profiles.anon.id);
+    return state.hosted.find(h=>h.group?.name==="Волна").posts.map(p=>p.text);
+  });
+  assert.deepEqual(history,Array.from({length:73},(_,n)=>"Запись архива № "+(n+1)));
+  console.log("Автоматическое обновление и восстановление всех 73 сообщений OK");
+  console.log("Преемник и второй администратор восстановили управление, роль участника сохранена без приглашения OK");
   return backup;
 }

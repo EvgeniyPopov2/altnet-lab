@@ -951,7 +951,7 @@ export class AccountService {
       let envelope:{token:string;peer:Peer;tag:string;packet:Packet}|undefined;
       let link:string|undefined,pass:Ticket|undefined;
       let transfer:RoomResult|undefined;
-      if(command?.op==="council"||command?.op==="motion"||command?.op==="voteCouncil"||command?.op==="elect"||
+      if(command?.op==="archive"||command?.op==="council"||command?.op==="motion"||command?.op==="voteCouncil"||command?.op==="elect"||
         command?.op==="saveGroup"||command?.op==="recoverGroup"||command?.op==="handoff"||
         command?.op==="takeGroup"||command?.op==="exportGroup"){
         const result=await cryptoAccount.groupCommand(session,profile,eligible(),old,command,contact);
