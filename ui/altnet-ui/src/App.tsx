@@ -11,6 +11,9 @@ import "./workspaceAppearance.css";
 const BrowserAlt = lazy(() => import("./screens/BrowserAlt"));
 const SiteBuilder = lazy(() => import("./screens/SiteBuilder"));
 import {useCommunities} from "./core/communities/useCommunities";
+import {GroupRail,GroupChat} from "./screens/GroupChats";
+import {GroupAlerts} from "./screens/GroupAlerts";
+import {groups} from "./core/communities/groups";
 import {CommunityRoom} from "./screens/Community";
 import ExploreDiscover from "./screens/ExploreDiscover";
 import type { DmContact } from "./screens/Messages";
@@ -338,6 +341,13 @@ export default function App() {
   );
 
   const communities=useCommunities(account,profile,panic);
+  const groupList=communities.owner&&communities.channels.state?groups(communities.owner,communities.channels.state):[];
+  const groupPrefix="group:"+communities.scope+":";
+  const groupKey=communities.owner&&trustedDmId?.startsWith(groupPrefix)?trustedDmId.slice(groupPrefix.length):undefined;
+  const group=groupList.find(g=>g.id===groupKey);
+  function openGroup(id:string){
+    openMessages();setTrustedDmId(id?groupPrefix+id:null);setMobilePanelOpen(!id);
+  }
   if(screening&&(!communities.owner||screening.scope!==communities.scope||panic))watch(undefined);
   const serverList:ServerItem[]=communities.owner?communities.rows.filter(row=>row.joined).map(row=>({
     id:row.id,title:row.name,subtitle:row.mine?"Мой сервер":row.person.callsign,community:row,
@@ -627,7 +637,7 @@ export default function App() {
         {rail === "messages" && (
           <div className="flex flex-col h-full px-3">
             <div className="mb-2 flex items-center gap-2">
-              <div className="text-xs text-white/60">Личные сообщения</div>
+              <div className="text-xs text-white/60">Сообщения</div>
             </div>
             <div className="rounded-xl bg-white/5 border border-white/10 p-2 mb-2">
               <input
@@ -639,6 +649,7 @@ export default function App() {
               />
             </div>
             <div className="flex-1 overflow-y-auto space-y-1 pr-1">
+              {!!communities.owner&&<GroupRail hub={communities} rows={groupList} selection={groupKey} open={openGroup} query={dmSearch}/>}
               {!panic&&trusted&&account.status==="unlocked"&&<DialogList key={profile+account.profiles?.[profile].id} profile={profile} contacts={trusted} search={dmSearch}>
                 {(person,subtitle)=><ListItem key={person.id} person={person} title={person.displayName} subtitle={subtitle} active={trustedDmId===person.id}
                   onClick={()=>{setTrustedDmId(person.id);setSection("messages");setMobilePanelOpen(false);}}/>}
@@ -650,7 +661,7 @@ export default function App() {
                   title={d.title}
                   callsign={d.callsign}
                   subtitle={d.subtitle}
-                  active={!trustedDm && selectedDmId === d.id}
+                  active={!trustedDm&&!groupKey && selectedDmId === d.id}
                   onClick={() => {
                     setTrustedDmId(null);
                     setSelectedDmId(d.id);
@@ -783,6 +794,7 @@ export default function App() {
               visible={section==="video"&&!siteSurface} hub={communities} request={screening}
               consume={()=>watch(undefined)} servers={[...serverList,...examples]} back={showServer} openProfile={openProfile}/>
           </Suspense>}
+          {communities.owner&&<GroupAlerts key={communities.scope} hub={communities} open={(id,g)=>g?openGroup(id):showServer(id)}/>}
           <AnimatePresence mode="wait">
             <motion.main
               ref={sectionFrame}
@@ -799,7 +811,8 @@ export default function App() {
                 openDm={showConversation} openServer={showServer} explore={openExplore} openProfile={openProfile} security={openSecurityCenter} changeProfile={setProfile}/>}
 
               {section === "messages" && !panic && trustedDm && <div className="an-preferences"><VerifiedContact key={profile+trustedDm.id} contact={trustedDm} profile={profile} onOpenSite={openSharedSite}/></div>}
-              {section === "messages" && selectedDm && !trustedDm && (
+              {section==="messages"&&groupKey&&<GroupChat key={groupPrefix+groupKey} hub={communities} row={group} creating={groupKey==="new"} open={openGroup}/>}
+              {section === "messages" && selectedDm && !trustedDm && !groupKey && (
                 <Suspense fallback={<div role="status" className="p-4 text-sm">Открываем раздел…</div>}>
                 <Messages
                   profile={profile}
@@ -903,8 +916,8 @@ export default function App() {
               <BrowserAlt key={profile} privacyProfile={profile} onOpenBuilder={() => setSiteSurface("builder")}
                 onOpenContact={card=>{setInvitation(prev=>({value:card,sequence:prev.sequence+1}));openProfile();}}
                 returnTo={{
-                  label: section === "messages" ? trustedDm?.displayName ?? selectedDm.title : section === "servers" ? selectedServer?.title??headerTitle : headerTitle,
-                  callsign: section === "messages" ? (trustedDm ? undefined : selectedDm.callsign) : section === "servers" ? selectedServer?.callsign : undefined,
+                  label: section === "messages" ? group?.name??trustedDm?.displayName ?? selectedDm.title : section === "servers" ? selectedServer?.title??headerTitle : headerTitle,
+                  callsign: section === "messages" ? (trustedDm||groupKey ? undefined : selectedDm.callsign) : section === "servers" ? selectedServer?.callsign : undefined,
                   action: () => setSiteSurface(null),
                 }}
                 securityActions={{ panic, togglePanic: () => setPanic(!panic), openProfile }}

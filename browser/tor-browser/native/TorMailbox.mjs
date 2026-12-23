@@ -127,9 +127,20 @@ async function mirrorAllowed(session,live,state,p,body,send){
   if(!root?.cards||!letter||p===root)return false;
   peerCard(live,root);
   const owner=live.cards.anon.find(x=>x.id===root.issuer);
-  if(!hasRoom(owner,body.tag))return false;
   const board=await roomExchange(session,"anon",owner,root.device,false,letter.token);
-  return board.kind==="board"&&permitsMirror(board,{id:p.issuer,device:p.device},body,send);
+  return board.kind==="board"&&(!!board.group||hasRoom(owner,body.tag))&&permitsMirror(board,{id:p.issuer,device:p.device},body,send);
+}
+// Для закрытой группы основанием служит персональная подписанная версия от
+// проверенного устройства. Одной метки из исходящей команды недостаточно.
+async function roomAllowed(session,p,other,body){
+  if(body.kind==="board")return body.group?isPrimaryAccount(session):hasRoom(session.personas.anon,body.tag);
+  if(body.kind!=="chat")return hasRoom(other,body.tag);
+  const letter=p.letters?.find(l=>l.tag===body.tag&&l.kind==="board");
+  if(!letter)return false;
+  const invite=await roomExchange(session,"anon",other,p.device,false,letter.token);
+  return invite.kind==="board"&&invite.epoch===body.epoch&&invite.chat!==undefined&&
+    (body.quit?!!invite.group:(!!invite.group||hasRoom(other,body.tag))&&["writer","moderator"].includes(invite.role))&&
+    body.entries.every(e=>invite.channels.some(c=>c.id===e.channel));
 }
 export async function planMailAction(session,row,state,d,generate,guard){
   const live=await readBook(session,row),now=seconds();
@@ -199,18 +210,12 @@ export async function planMailAction(session,row,state,d,generate,guard){
     const other=live.cards.anon.find(x=>x.id===p.issuer);
     const body=await roomExchange(session,"anon",other,p.device,true,d.packet);
     check(body.tag===d.id);
-    const automatic=body.kind==="mirror"||body.kind==="chat"||body.kind==="board"&&body.chat!==undefined;
+    const automatic=body.kind==="mirror"||body.kind==="chat"&&!body.quit||body.kind==="board"&&body.chat!==undefined;
     if(body.kind==="mirror"){
       check(d.chat===(body.end?"stop":"mirror")&&!body.entries.length&&!body.copies.length&&await mirrorAllowed(session,live,state,p,body,true));
     }else{
-      check(hasRoom(body.kind==="board"?session.personas.anon:other,body.tag));
+      check(await roomAllowed(session,p,other,body));
       check(automatic?d.chat==="on":!d.chat);
-    }
-    if(body.kind==="chat"){
-      const l=p.letters?.find(l=>l.tag===d.id&&l.kind==="board");
-      check(l);
-      const invite=await roomExchange(session,"anon",other,p.device,false,l.token);
-      check(invite.epoch===body.epoch&&invite.chat!==undefined&&["writer","moderator"].includes(invite.role));
     }
     if(body.kind==="mirror"&&body.end&&p.letters)p.letters=p.letters.filter(l=>l.tag!==d.id||l.kind!=="mirror");
     const hash=await digest(d.packet);
@@ -307,7 +312,7 @@ export async function routesFor(session,row,state,guard,receipts=new Set()){
           if(body.tag!==j.id)continue;
           if(body.kind==="mirror"){
             if(!await mirrorAllowed(session,live,state,p,body,true).catch(()=>false))continue;
-          }else if(!hasRoom(body.kind==="board"?session.personas.anon:other,body.tag))continue;
+          }else if(!await roomAllowed(session,p,other,body).catch(()=>false))continue;
           if(j.saved)receipts.add(j);
           else jobs.push({hash:j.hash,token:j.token});
           continue;
@@ -397,15 +402,10 @@ export async function applyMailEvent(session,row,state,event,signal){
       check(!body.end&&!prior.end&&prior.target===body.target&&prior.root.id===body.root.id&&prior.root.device===body.root.device&&
         await mirrorAllowed(session,live,state,p,body,true));
     }else if(body.kind==="board"){
-      check(isPrimaryAccount(session)&&hasRoom(session.personas.anon,body.tag)&&body.role===prior.role&&
+      check(isPrimaryAccount(session)&&!!body.group===!!prior.group&&await roomAllowed(session,p,other,body)&&body.role===prior.role&&
         body.chat!==undefined&&body.chat>=prior.chat);
     }else{
-      check(body.kind==="chat"&&hasRoom(other,body.tag));
-      const l=p.letters?.find(l=>l.tag===body.tag&&l.kind==="board");
-      check(l);
-      const invite=await roomExchange(session,"anon",other,p.device,false,l.token);
-      check(invite.epoch===body.epoch&&invite.chat!==undefined&&["writer","moderator"].includes(invite.role)&&
-        body.entries.every(e=>invite.channels.some(c=>c.id===e.channel)));
+      check(body.kind==="chat"&&!body.quit&&await roomAllowed(session,p,other,body));
     }
     signal.throwIfAborted();
     if(prior.seq===body.seq){

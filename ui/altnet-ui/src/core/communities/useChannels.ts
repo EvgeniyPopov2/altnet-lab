@@ -4,11 +4,12 @@ import {accountService} from "../identity/accountService";
 import type {Profile,ProfileView} from "../identity/accountService";
 type CommunitiesBase={owner?:ProfileView;profile:Profile;scope:string;rows:Community[]};
 import type {Community} from "./directory";
+import {groups} from "./groups";
 import {mirrorReady} from "./keepers";
 import {readyPacket,type Store} from "./rooms";
 
-export function receivedBoard(store:Store|undefined,row:Community){
-  return store?.inbox.find(l=>l.packet.kind==="board"&&l.packet.tag===row.tag&&l.id===row.person.id&&
+export function receivedBoard(store:Store|undefined,row:Pick<Community,"person"|"tag">){
+  return store?.inbox.find(l=>l.packet.kind==="board"&&!!l.packet.group===("group" in row)&&l.packet.tag===row.tag&&l.id===row.person.id&&
     row.person.devices.some(d=>d.id===l.device&&!d.revoked));
 }
 
@@ -51,9 +52,10 @@ export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"own
   const state=current?.state;
   useEffect(()=>{
     if(!id||!state?.streams?.length)return;
-    const queue=state.streams.filter(s=>rows.some(r=>r.joined&&r.mine===s.host&&r.tag===s.tag&&
+    const all=owner?[...rows,...groups(owner,state)]:rows;
+    const queue=state.streams.filter(s=>all.some(r=>r.joined&&r.mine===s.host&&r.tag===s.tag&&
       (s.host||r.person.id===s.id))&&readyPacket(state,s));
-    const keepers=state.keepers?.filter(k=>rows.some(r=>r.joined&&!r.mine&&r.tag===k.tag&&
+    const keepers=state.keepers?.filter(k=>all.some(r=>r.joined&&!r.mine&&r.tag===k.tag&&
       r.person.id===k.root.id)&&mirrorReady(state,k))??[];
     if(!queue.length&&!keepers.length)return;
     let live=true,timer:number,backoff=1400;
@@ -78,6 +80,6 @@ export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"own
     }
     timer=window.setTimeout(flush,90);
     return ()=>{live=false;window.clearTimeout(timer);};
-  },[id,profile,rows,state]);
+  },[id,profile,rows,state,owner]);
   return {state,error:!!current&&!current.state,status,refresh};
 }

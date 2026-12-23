@@ -244,6 +244,43 @@ describe("Почтовый ящик Tor",()=>{
       for(const guest of [a,b,owner])await guest.vault.close();
     },false),false),false);
   },60000);
+  it("закрытая группа Tor требует подписанного приглашения и согласия на автодоставку",async()=>{
+    await fixture(async a=>fixture(async b=>{
+      await prepareContactPair(a,b);
+      const codeA=await a.action("offer"),codeB=await b.action("offer");
+      await a.action("accept",{code:codeB});await b.action("accept",{code:codeA});
+      for(const x of [a,b])expect(await x.action("cardsOn")).toBe("unchanged");
+      const tag="c123456789012345",group={name:"Горы",icon:1,about:""};
+      const board=(seq,role="writer")=>roomExchange(a.own.session,"anon",b.own.session.personas.anon,a.peer.device,true,{
+        kind:"board",seq,epoch:role==="writer"?1:seq,role,tag,group,posts:[],channels:role==="removed"?[]:[{name:"Общий",id:1,min:"reader"}],
+        ...(role==="removed"?{}:{chat:0}),
+      });
+      const packet=(seq,quit=false)=>roomExchange(b.own.session,"anon",a.own.session.personas.anon,b.peer.device,true,{
+        kind:"chat",tag,seq,epoch:1,...(quit?{quit:true}:{}),
+        entries:seq===1||quit?[]:[{id:seq,text:"Действие",channel:1,move:{kind:"vote",id:1,choices:[0]}}],
+      });
+      const event=(token,type="incoming")=>({type,index:0,token,hash:createHash("sha256").update(token).digest("hex")});
+      const queue=(x,token,on=true)=>x.action("queue",{kind:"community",id:tag,packet:token,...(on?{chat:"on"}:{})});
+      const greeting=await packet(1),invite=await board(1);
+      expect(await queue(b,greeting)).toBe("invalid");
+      expect(await queue(a,invite)).toBe("unchanged");
+      expect((await a.routes()).routes[0].jobs[0].token).toBe(invite);
+      await b.action("cardsOn");
+      expect(await b.receive(event(invite))).toEqual({letters:[invite]});
+      await expect(b.receive(event(greeting,"channel"))).rejects.toThrow();
+      expect(await queue(b,greeting)).toBe("unchanged");
+      await b.receive({type:"saved",index:0,hash:event(greeting).hash});
+      const vote=await packet(2);
+      expect(await b.receive(event(vote,"channel"))).toBe("channel");
+      expect((await b.routes()).routes[0].jobs[0].token).toBe(vote);
+      await expect(b.receive(event(await packet(3,true),"channel"))).rejects.toThrow();
+      expect(await queue(b,await packet(3,true),false)).toBe("unchanged");
+      await b.receive(event(await board(4,"removed")));
+      expect((await b.routes()).routes[0].jobs).toEqual([]);
+      expect(await queue(b,vote)).toBe("invalid");
+      await a.vault.close();await b.vault?.close();
+    },false),false);
+  },60000);
   it("разрешает именную доставку только по согласованному маршруту и сохраняет отзыв при повторе",async()=>{
     await fixture(async a=>fixture(async b=>{
       const tag="c123456789012345",cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";

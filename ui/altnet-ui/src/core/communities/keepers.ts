@@ -52,7 +52,7 @@ export function sentMirror(state:Store,peer:Peer,p:Mirror){
 
 function waiting(state:Store,k:Keeper){
   const link=boardFrom(state,k.tag,k.root)?.links?.find(x=>samePeer(x,k));
-  return streamFor(state,k.tag,k.root,false)?.pending.filter(e=>e.id>k.ack&&link?.channels.includes(e.channel))??[];
+  return streamFor(state,k.tag,k.root,false)?.pending.filter(e=>!e.move&&e.id>k.ack&&link?.channels.includes(e.channel))??[];
 }
 const received=(k:Keeper)=>Math.max(k.reported,k.saved.at(-1)?.id??0);
 export function mirrorReady(state:Store,k:Keeper){
@@ -114,11 +114,11 @@ export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Pro
       fields(backup,["context","entry"]);
       const e=backup.entry;
       checkEntries([e]);
-      requireValue(backup.context===context(k)&&e.id>last&&e.id<=state.sent&&link.channels.includes(e.channel));
+      requireValue(!e.move&&backup.context===context(k)&&e.id>last&&e.id<=state.sent&&link.channels.includes(e.channel));
       last=e.id;
       if(e.id<=b.chat!)continue;
       const prior=pending.find(x=>x.id===e.id);
-      if(prior)requireValue(prior.text===e.text&&prior.channel===e.channel);
+      if(prior)requireValue(prior.text===e.text&&prior.channel===e.channel&&prior.topic===e.topic&&!prior.move);
       else pending.push(e);
       next.restored++;
     }

@@ -33,16 +33,21 @@ import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJour
 export type KeeperGroups={strict:boolean;refresh?:boolean;devices:Record<string,{network:number;machine:number;metered?:boolean}>};
 
 import {audiencePulse} from "../communities/rooms";
+import {enrollGroup,joined,watchRoom} from "../communities/groups";
+import type {RoomKey,Settings} from "../communities/alerts";
+import type {Move} from "../communities/forum";
 type RoomCommand=
+  | {op:"joinGroup";tag:string;peer:Peer;epoch:number;accept:boolean}
+  | {op:"watch";key:RoomKey;seen?:number;settings?:Settings}
   | {op:"audience";tag:string;peer:Peer;session:number;presence:import("../communities/audience").Presence}
   | {op:"edit";tag:string;edit:Edit}
   | {op:"incoming";id:string;device:string;token:string}
   | {op:"enable";peer:Peer;packet:Board|Batch|Mirror}
   | {op:"restore";tag:string;peer:Peer;root:Peer}
-  | {op:"say";tag:string;peer:Peer;channel:number;text:string}
+  | {op:"say";tag:string;peer:Peer;channel:number;text:string;topic?:number;move?:Move}
   | {op:"sync";tag:string;peer:Peer;host:boolean;root?:Peer}
-  | {op:"prepare";tag:string;peer:Peer;root?:Peer;end?:boolean;connect?:boolean;reply?:{channel:number;text:string;remove:number}};
-export type RoomDispatch={peer:Peer;keeper?:boolean;end?:boolean;hash:string;send:()=>Promise<void>};
+  | {op:"prepare";tag:string;peer:Peer;quit?:true;root?:Peer;end?:boolean;connect?:boolean;reply?:{channel:number;text:string;remove:number}};
+export type RoomDispatch={peer:Peer;quit?:boolean;keeper?:boolean;end?:boolean;hash:string;send:()=>Promise<void>};
 type RoomResult={state:Store;prepared?:RoomDispatch};
 class RoomRejected extends Error {constructor(){super("Нет подтверждения контакта или подписи сообщения.");}}
 export type Profile = "anon" | "fast";
@@ -928,10 +933,20 @@ export class AccountService {
       const old=raw===null?emptyRooms():checkedStore(JSON.parse(await cryptoAccount.communityData(session,profile,"read",raw,"channels")));
       guard();
       let state=old;
+      const available=(peer:Peer,tag:string)=>{
+        const c=contact(peer),b=boardFrom(old,tag,peer);
+        return b?.group?b.role!=="removed"&&joined(old,peer,tag,b.epoch):hasRoom(c,tag);
+      };
+      const ownRoom=(tag:string)=>!!hosted(old,tag).group||hasRoom(person,tag);
       let envelope:{token:string;peer:Peer;tag:string;packet:Packet}|undefined;
-      if(command?.op==="edit"){
+      if(command?.op==="watch"){
+        state=watchRoom(old,command.key,command.seen,command.settings);
+      }else if(command?.op==="joinGroup"){
+        contact(command.peer);
+        state=enrollGroup(old,command.peer,command.tag,command.epoch,command.accept);
+      }else if(command?.op==="edit"){
         if(command.edit.op==="screen"&&command.edit.broadcast&&profile!=="fast")throw new RoomRejected();
-        if(command.edit.op==="grant"||command.edit.op==="review")contact(command.edit.peer);
+        if((command.edit.op==="grant"&&command.edit.role!=="removed")||command.edit.op==="review")contact(command.edit.peer);
         state=applyEdit(old,person,command.tag,command.edit);
       }else if(command?.op==="incoming"){
         const {id,device,token}=command;
@@ -940,13 +955,13 @@ export class AccountService {
         if(typeof packet==="string")throw new RoomRejected();
         guard();
         if(packet.kind==="mirror"){
-          if(!hasRoom(contact(packet.root),packet.tag))throw new RoomRejected();
+          if(!available(packet.root,packet.tag))throw new RoomRejected();
           state=await receiveMirror(old,peer,packet,value=>cryptoAccount.communityData(session,profile,"read",value,"channel-history"));
         }else state=packet.kind==="chat"?receiveBatch(old,person,peer,packet):mergeLetter(old,{...peer,packet});
       }else if(command?.op==="enable"){
         contact(command.peer);
         if(command.packet.kind==="mirror"){
-          if(!hasRoom(contact(command.packet.root),command.packet.tag))throw new RoomRejected();
+          if(!available(command.packet.root,command.packet.tag))throw new RoomRejected();
           state=sentMirror(old,command.peer,command.packet);
         }else state=activate(old,command.peer,command.packet);
       }else if(command?.op==="restore"){
@@ -955,23 +970,23 @@ export class AccountService {
         contact(command.root);contact(command.peer);
         state=changeKeeper(old,k,true);
       }else if(command?.op==="audience"){
-        if(!hasRoom(contact(command.peer),command.tag))throw new RoomRejected();
+        if(!available(command.peer,command.tag))throw new RoomRejected();
         state=audiencePulse(old,command.tag,command.peer,command.session,command.presence);
       }else if(command?.op==="say"){
         const {tag,peer,channel,text}=command;
-        if(!hasRoom(contact(peer),tag))throw Error("Сервер недоступен.");
-        state=enqueueText(old,tag,peer,channel,text);
+        if(!available(peer,tag))throw Error("Сервер недоступен.");
+        state=enqueueText(old,tag,peer,channel,text,command.topic,command.move);
       }else if(command?.op==="sync"){
         const {tag,peer,host}=command,other=contact(peer);
         const s=streamFor(old,tag,peer,host);
         let packet:Board|Batch|Mirror|undefined;
         if(command.root){
           const k=keeperFor(old,tag,command.root,peer);
-          if(!k||!mirrorReady(old,k)||!hasRoom(contact(command.root),tag))throw new RoomRejected();
+          if(!k||!mirrorReady(old,k)||!available(command.root,tag))throw new RoomRejected();
           packet=await makeMirror(old,k,value=>cryptoAccount.communityData(session,profile,"write",value,"channel-history"));
         }else packet=s&&readyPacket(old,s);
         if(packet){
-          if(packet.kind!=="mirror"&&(!hasRoom(host?person:other,tag)||host&&!person.primary))throw new RoomRejected();
+          if(packet.kind!=="mirror"&&(host?(!person.primary||!ownRoom(tag)):!available(peer,tag)))throw new RoomRejected();
           const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,packet);
           if(typeof token!=="string")throw new RoomRejected();
           const hash=await digest(token),stream=await digest([owner,peer.id,peer.device,tag,packet.kind].join("|"));
@@ -991,16 +1006,21 @@ export class AccountService {
         const {tag,peer,reply}=command,other=contact(peer);
         let packet:Packet;
         if(command.root){
-          if(!hasRoom(contact(command.root),tag))throw new RoomRejected();
+          if(!available(command.root,tag))throw new RoomRejected();
           packet=hello(old,tag,command.root,peer,command.end);
+        }else if(command.quit){
+          const board=boardFrom(old,tag,peer);
+          if(!board?.group||board.chat===undefined||!available(peer,tag))throw new RoomRejected();
+          state={...old,sent:Math.max(old.sent+1,board.chat+1,Date.now())};
+          packet={kind:"chat",tag,epoch:board.epoch,seq:state.sent,entries:[],quit:true};
         }else if(command.connect){
           const board=boardFrom(old,tag,peer);
-          if(!hasRoom(other,tag)||board?.chat===undefined||(!board.cinema?.audience&&!["writer","moderator"].includes(board.role)))throw new RoomRejected();
+          if(!available(peer,tag)||board?.chat===undefined||(!board.cinema?.audience&&!["writer","moderator"].includes(board.role)))throw new RoomRejected();
           const s=streamFor(old,tag,peer,false);
           state={...old,sent:Math.max(old.sent+1,Date.now())};
           packet={kind:"chat",tag,epoch:board.epoch,seq:state.sent,entries:s?.pending.slice(0,8)??[]};
         }else if(!reply){
-          if(!person.primary||!hasRoom(person,tag))throw Error("Объявление недоступно.");
+          if(!person.primary||!ownRoom(tag))throw Error("Объявление недоступно.");
           packet=snapshotFor(hosted(old,tag),peer);
         }else{
           const board=old.inbox.find(l=>samePeer(l,peer)&&l.packet.tag===tag&&l.packet.kind==="board")?.packet;
@@ -1029,6 +1049,10 @@ export class AccountService {
           guard();
           captureChannels(s,by,visible,owner,(id,tag)=>{
             const p=id===owner?(person.primary?person:undefined):person.contacts.find(c=>c.id===id);
+            const group=id===owner?hosted(visible,tag).group:undefined;
+            if(group)return group.name;
+            const source=visible.inbox.find(l=>l.id===id&&l.packet.tag===tag&&l.packet.kind==="board");
+            if(source?.packet.kind==="board"&&source.packet.group)return joined(visible,source,tag,source.packet.epoch)?source.packet.group.name:undefined;
             return p?.showcase?.items.map(readAnnouncement).find(a=>a?.tag===tag)?.name;
           });
         }).catch(()=>window.dispatchEvent(new Event("altnet:copy-paused")));
@@ -1036,10 +1060,11 @@ export class AccountService {
       }
       if(!envelope)return {state:visible};
       const {token,peer,tag,packet}=envelope;
-      const automatic=packet.kind==="mirror"||packet.kind==="chat"||packet.kind==="board"&&packet.chat!==undefined;
+      const quit=packet.kind==="chat"&&!!packet.quit;
+      const automatic=packet.kind==="mirror"||packet.kind==="chat"&&!quit||packet.kind==="board"&&packet.chat!==undefined;
       const hash=await digest(token),stream=await digest([owner,peer.id,peer.device,tag,packet.kind].join("|"));
       guard();
-      return {state:visible,prepared:{hash,peer,keeper:packet.kind==="mirror",end:packet.kind==="mirror"&&packet.end,send:async()=>{
+      return {state:visible,prepared:{hash,peer,quit,keeper:packet.kind==="mirror",end:packet.kind==="mirror"&&packet.end,send:async()=>{
         guard();
         if(window.localStorage.getItem(key)!==updated)throw Error("Доступ изменился. Подготовьте версию заново.");
         // Вызов из обработчика нажатия до первого await. Нативная панель
@@ -1051,7 +1076,8 @@ export class AccountService {
         }else await this.mailbox({op:"queue",issuer:peer.id,device:peer.device,kind:"community",id:tag,packet:token,
           ...(automatic?{chat:packet.kind==="mirror"?(packet.end?"stop":"mirror"):"on"}:{})});
         guard();
-        if(automatic)await this.rooms(profile,owner,{op:"enable",peer,packet});
+        if(quit)await this.rooms(profile,owner,{op:"joinGroup",peer,tag,epoch:packet.epoch,accept:false});
+        else if(automatic)await this.rooms(profile,owner,{op:"enable",peer,packet});
       }}};
     };
     const work=this.roomWrites.then(run);
