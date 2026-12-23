@@ -241,6 +241,35 @@ describe("Почтовый ящик Tor",()=>{
       await a.receive(event(await board(4,[]),"incoming",0));
       expect((await a.routes()).routes.flatMap(r=>r.jobs)).toEqual([]);
       await expect(a.receive(event(await packet(12,data)))).rejects.toThrow();
+
+      // В закрытой группе хранилище видит только разрешённую часть.
+      // Все остальные операции получит владелец во внутреннем конверте.
+      const permit={revision:5,allow:["post","vote"],until:0};
+      const snapshot=seq=>roomExchange(changed.session,"anon",a.own.session.personas.anon,a.own.session.deviceIds.anon,true,{
+        kind:"board",seq,epoch:1,role:"writer",tag,chat:0,posts:[],channels:[{name:"Общий",id:1,min:"reader"}],
+        group:{name:"Горы",icon:1,about:""},links:[{...link,access:permit}],access:permit,expires:seq+48*3600000,
+      });
+      const now=Date.now();
+      await a.receive(event(await snapshot(now-49*3600000),"incoming",0));
+      expect(await queue("mirror")).toBe("invalid");
+      // Стенд закрывает старый сеанс перед ручной операцией. После отказа снова открываем его явно.
+      expect(backgroundMailbox(a.vault)).toBeUndefined();
+      expect(await a.action("cardsOn")).toBe("unchanged");
+      await a.receive(event(await snapshot(now),"incoming",0));
+      expect(await queue("mirror")).toBe("unchanged");
+      await a.receive({type:"saved",index:1,hash:event(start).hash});
+      const vote={id:6,channel:1,text:"Действие",policy:5,move:{kind:"vote",id:1,choices:[0]}};
+      const token=await roomExchange(a.own.session,"anon",changed.session.personas.anon,root.device,true,{
+        kind:"chat",tag,epoch:1,seq:6,entries:[vote],after:0,
+      });
+      const parcel={after:0,upto:6,token};
+      await expect(a.receive(event(await packet(13,{...data,parcel})))).rejects.toThrow();
+      await expect(packet(13,{entries:[vote],boxes:["box"],parcel})).rejects.toThrow();
+      const sealed=await packet(13,{parcel});
+      expect(await a.receive(event(sealed))).toBe("channel");
+      expect((await a.routes()).routes.flatMap(r=>r.jobs).map(j=>j.token)).toEqual([sealed]);
+      await a.receive(event(await board(now+1,[]),"incoming",0));
+      expect((await a.routes()).routes.flatMap(r=>r.jobs)).toEqual([]);
       for(const guest of [a,b,owner])await guest.vault.close();
     },false),false),false);
   },60000);
@@ -261,6 +290,18 @@ describe("Почтовый ящик Tor",()=>{
       });
       const event=(token,type="incoming")=>({type,index:0,token,hash:createHash("sha256").update(token).digest("hex")});
       const queue=(x,token,on=true)=>x.action("queue",{kind:"community",id:tag,packet:token,...(on?{chat:"on"}:{})});
+      const now=Date.now();
+      const sealed=await roomExchange(a.own.session,"anon",b.own.session.personas.anon,a.peer.device,true,{
+        kind:"ticket",seq:now,epoch:now,tag,name:"Горы",role:"writer",expires:now+60000,nonce:crypto.randomUUID(),
+      });
+      const attempt=epoch=>roomExchange(b.own.session,"anon",a.own.session.personas.anon,b.peer.device,true,{
+        kind:"chat",tag,seq:now+1,epoch,entries:[],claim:sealed,
+      });
+      const request=await attempt(now);
+      expect(await queue(b,request)).toBe("invalid");
+      expect(await queue(b,await attempt(now+1),false)).toBe("invalid");
+      expect(await queue(b,request,false)).toBe("unchanged");
+      expect((await b.routes()).routes[0].jobs[0].token).toBe(request);
       const greeting=await packet(1),invite=await board(1);
       expect(await queue(b,greeting)).toBe("invalid");
       expect(await queue(a,invite)).toBe("unchanged");

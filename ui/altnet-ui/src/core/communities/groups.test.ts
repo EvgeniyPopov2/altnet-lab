@@ -1,4 +1,7 @@
-import {describe,it,expect} from "vitest";
+import {describe,it,expect,vi} from "vitest";
+import {ticket,lease} from "./management";
+import {allowedCopy} from "./keepers";
+import {collectRelay,redeem} from "./rooms";
 import {hosted,applyEdit,activate,snapshotFor,mergeLetter,receiveBatch,emptyRooms,parsePacket,checkedStore,enqueueText,streamFor,readyPacket,
   type Batch,type Peer,type Role,type Edit,type Store} from "./rooms";
 import {defaults,eventRows,notify,validateLocal} from "./alerts";
@@ -148,6 +151,122 @@ describe("Закрытая группа",()=>{
     s=mergeLetter(s,{...root,packet:a.board()});expect(s.streams![0].pending).toHaveLength(0);
     expect(()=>parsePacket({...a.board(),members:a.room().members})).toThrow();
     expect(()=>checkedStore({...s,watches:[{} as never]})).toThrow();
+  });
+});
+describe("Управление и автономная работа",()=>{
+  it("допуск выдаётся один раз указанному устройству и только в срок",()=>{
+    const a=setup();
+    a.edit({op:"grant",peer,role:"removed"});
+    const issue=()=>a.edit({op:"issue",peer,role:"writer",minutes:5,nonce:crypto.randomUUID()});
+    const pass=()=>ticket(a.room(),a.room().passes![0]);
+    const claim=(epoch:number):Batch=>({kind:"chat",claim:"alt://community/v1/x",tag,epoch,seq:epoch+1,entries:[]});
+    issue();const t=pass();
+    expect(redeem(a.read(),owner,other,claim(t.seq),t)).toBe(a.read());
+    expect(redeem(a.read(),owner,peer,claim(t.seq),{...t,role:"moderator"})).toBe(a.read());
+    a.edit({op:"cancel",seq:t.seq});
+    expect(redeem(a.read(),owner,peer,claim(t.seq),t)).toBe(a.read());
+    issue();const later=pass();
+    issue();const last=pass();
+    expect(redeem(a.read(),owner,peer,claim(later.seq),later)).toBe(a.read());
+    const clock=vi.spyOn(Date,"now").mockReturnValue(last.expires);
+    try{expect(redeem(a.read(),owner,peer,claim(last.seq),last)).toBe(a.read());}
+    finally{clock.mockRestore();}
+    const accepted=redeem(a.read(),owner,peer,claim(last.seq),last);
+    expect(hosted(accepted,tag).passes).toEqual([]);
+    expect(redeem(accepted,owner,peer,claim(last.seq),last)).toBe(accepted);
+    expect(hosted(accepted,tag).members.find(m=>m.id===peer.id)?.role).toBe("writer");
+  });
+  it("новая версия ролей отклоняет старую очередь и не повышает автора до модератора",()=>{
+    const a=setup();
+    expect(()=>a.edit({op:"policy",role:"writer",allow:["post","erase"]})).toThrow();
+    expect(()=>a.edit({op:"policy",role:"reader",allow:["post"]})).toThrow();
+    const stale=a.command(1,poll);
+    a.edit({op:"policy",role:"writer",allow:["post"]});
+    a.send(stale);
+    expect(a.board().declined).toBe(1);
+    const fresh=a.command(2,poll),policy=a.board().access!.revision;
+    fresh.seq=3;fresh.entries[0].policy=policy;
+    fresh.entries.push({id:3,channel:1,text:"Запись",policy});
+    a.send(fresh);
+    expect(a.board().declined).toBe(2);
+    expect(a.board().forum).toBeUndefined();
+    expect(a.board().posts.map(p=>p.text)).toEqual(["Запись"]);
+    expect(()=>parsePacket({...a.board(),access:{...a.board().access,allow:["erase"]}})).toThrow();
+  });
+  it("не даёт управлять старым опросом после отзыва права создания",()=>{
+    const a=setup();
+    a.send(a.command(1,poll));
+    const id=a.board().forum!.polls[0].id;
+    a.edit({op:"policy",role:"writer",allow:["vote","tasks"]});
+    for(const [seq,kind] of [[2,"close"],[3,"delete"]] as const){
+      const command=a.command(seq,{kind,id});
+      command.entries[0].policy=a.board().access!.revision;
+      a.send(command);
+      expect(a.board().declined).toBe(seq);
+      expect(a.board().forum!.polls[0].closed).toBe(false);
+    }
+  });
+  it("допускает для читателя только включённую функцию и видит его голос один раз",()=>{
+    const a=setup("reader");
+    a.move(poll);a.edit({op:"policy",role:"reader",allow:["vote"]});
+    const b=a.board(),p=b.forum!.polls[0],vote=a.command(1,{kind:"vote",id:p.id,choices:[1]});
+    vote.seq=2;vote.entries[0].policy=b.access!.revision;
+    vote.entries.push({id:2,channel:1,text:"Не публиковать",policy:b.access!.revision});
+    a.send(vote);a.send(vote);
+    expect(a.board().forum!.polls[0].counts).toEqual([0,1]);
+    expect(a.room().posts).toEqual([]);
+  });
+  it("запрет применяется у владельца, снимается по времени, журнал не содержит текста",()=>{
+    const a=setup();
+    a.edit({op:"pause",peer,minutes:5});
+    const b=a.board(),policy=b.access!.revision;
+    const message=(id:number):Batch=>({kind:"chat",tag,epoch:b.epoch,seq:id,entries:[{id,channel:1,text:"Частная запись",policy}]});
+    a.send(message(1));expect(a.board().declined).toBe(1);
+    const clock=vi.spyOn(Date,"now").mockReturnValue(b.access!.until);
+    try{a.send(message(2));expect(a.room().posts).toHaveLength(1);}
+    finally{clock.mockRestore();}
+    expect(a.room().log!.some(l=>l.action==="denied")).toBe(true);
+    expect(JSON.stringify(a.room().log)).not.toContain("Частная запись");
+    expect(a.board()).not.toHaveProperty("log");
+    expect(()=>parsePacket({...a.board(),passes:[]})).toThrow();
+    for(let i=0;i<205;i++)a.edit({op:"pause",peer,minutes:i%2});
+    expect(a.room().log).toHaveLength(200);
+  });
+  it("автономное разрешение ограничено сроком, ролью, общими каналами и видом действия",()=>{
+    const a=setup("moderator");
+    for(const p of [peer,other])a.edit({op:"grant",peer:p,role:p===peer?"moderator":"writer",mesh:true});
+    a.edit({op:"channel",name:"Редакция",min:"moderator"});
+    const b=a.board(),e={id:1,text:"Тест",channel:1};
+    expect(allowedCopy(b,other,e,true,b.seq+lease-1)).toBe(true);
+    expect(allowedCopy(b,other,e,true,b.seq+lease)).toBe(false);
+    expect(allowedCopy(b,other,{...e,channel:b.channels[1].id},true)).toBe(false);
+    expect(allowedCopy(b,other,{...e,move:{kind:"vote",id:2,choices:[1]}},true)).toBe(false);
+    expect(allowedCopy(b,other,{...e,move:{kind:"topic",name:"Тема",id:0,icon:0}},false)).toBe(false);
+    expect(allowedCopy(b,other,{...e,move:{kind:"topic",name:"Тема",id:0,icon:0}},true)).toBe(true);
+  });
+  it("курьер не может передать отзыв, заменить автора или вложить ещё один маршрут",async()=>{
+    const a=setup();
+    for(const p of [peer,other])a.edit({op:"grant",peer:p,role:"writer",mesh:true});
+    const h=a.room(),s=activate(activate(a.read(),peer,snapshotFor(h,peer)),other,snapshotFor(h,other));
+    const b:Batch={kind:"chat",tag,epoch:a.board().epoch,seq:3,entries:[],relay:{author:other,parcel:{after:0,upto:2,token:"alt://community/v1/x"}}};
+    const msg={...a.command(2,poll,other),after:0};
+    expect(await collectRelay(s,owner,peer,b,async()=>b)).toBe(s);
+    expect(await collectRelay(s,owner,peer,b,async()=>({...msg,quit:true,entries:[]}))).toBe(s);
+    expect(await collectRelay(s,owner,peer,b,async()=>({...msg,epoch:b.epoch}))).toBe(s);
+    const ok=await collectRelay(s,owner,peer,b,async(author)=>{expect(author).toEqual(other);return msg;});
+    expect(hosted(ok,tag).forum!.polls).toHaveLength(1);
+    expect(await collectRelay(ok,owner,peer,b,async()=>msg)).toBe(ok);
+    const second:Batch={...b,seq:4,relay:{author:other,parcel:{...b.relay!.parcel,after:2,upto:3}}};
+    const next={...a.command(3,poll,other),after:2};
+    const read=vi.fn(async()=>next);
+    expect(await collectRelay(s,owner,peer,second,read)).toBe(s);
+    expect(read).not.toHaveBeenCalled();
+    const delivered=await collectRelay(ok,owner,peer,second,read);
+    expect(hosted(delivered,tag).forum!.polls).toHaveLength(2);
+    expect(await collectRelay(delivered,owner,peer,second,read)).toBe(delivered);
+    expect(read).toHaveBeenCalledTimes(1);
+    const gone=applyEdit(s,owner,tag,{op:"grant",peer:other,role:"removed"});
+    expect(await collectRelay(gone,owner,peer,b,async()=>msg)).toBe(gone);
   });
 });
 describe("Локальные уведомления",()=>{

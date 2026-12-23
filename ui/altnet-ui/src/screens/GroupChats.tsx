@@ -1,3 +1,4 @@
+import {JoinLink} from "./GroupManagement";
 import {useState} from "react";
 import {LockKeyhole,Plus,UsersRound,Settings2,LogOut} from "lucide-react";
 import {accountService,type RoomDispatch} from "../core/identity/accountService";
@@ -17,6 +18,7 @@ export function GroupRail({hub,rows,open,selection,query}:Common&{rows:GroupRow[
   if(!state||!hub.owner)return null;
   return <section className="gc-rail" aria-label="Групповые чаты">
     <div><UsersRound size={16}/>Группы {hub.owner.primary&&<button type="button" aria-label="Создать группу" onClick={()=>open("new")}><Plus size={18}/></button>}</div>
+    <JoinLink hub={hub} key={hub.scope}/>
     {rows.filter(r=>r.name.toLowerCase().includes(query.trim().toLowerCase())).map(r=>{
       const feed=r.mine?hosted(state,r.tag):boardFrom(state,r.tag,{id:r.person.id,device:r.device});
       const unread=feed?.channels.reduce((n,c)=>{

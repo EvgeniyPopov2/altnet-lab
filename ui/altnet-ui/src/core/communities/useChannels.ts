@@ -5,6 +5,7 @@ import type {Profile,ProfileView} from "../identity/accountService";
 type CommunitiesBase={owner?:ProfileView;profile:Profile;scope:string;rows:Community[]};
 import type {Community} from "./directory";
 import {groups} from "./groups";
+import {lease} from "./management";
 import {mirrorReady} from "./keepers";
 import {readyPacket,type Store} from "./rooms";
 
@@ -50,6 +51,19 @@ export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"own
   },[id,profile,status,owner]);
   const current=sample?.scope===scope?sample:undefined;
   const state=current?.state;
+  // При активном основном профиле обновляем допуск даже в тихих группах.
+  useEffect(()=>{
+    if(!state||!id||!owner?.primary)return;
+    const groups=state.hosted.filter(h=>h.group&&h.members.some(m=>m.mesh));
+    if(!groups.length)return;
+    const tick=()=>{
+      const next=groups.find(h=>Date.now()-h.seq>=lease/2);
+      if(next)void accountService.rooms(profile,id,{op:"edit",tag:next.tag,edit:{op:"renew"}}).catch(()=>{});
+    };
+    const timer=window.setInterval(tick,60000);
+    const first=window.setTimeout(tick,600);
+    return ()=>{window.clearInterval(timer);window.clearTimeout(first);};
+  },[state,owner,id,profile]);
   useEffect(()=>{
     if(!id||!state?.streams?.length)return;
     const all=owner?[...rows,...groups(owner,state)]:rows;

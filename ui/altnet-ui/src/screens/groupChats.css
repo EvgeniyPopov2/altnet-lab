@@ -84,3 +84,32 @@
  .cr-grid[data-single=true] .gc-watch{margin:0 0 12px}
  .gc-watch>.gc-row{justify-content:end}
 }
+
+.gc-join{display:grid;min-width:0;gap:6px;margin:6px 0}
+.gc-join>button{display:flex;align-items:center;gap:6px;font-size:13px;padding:5px 8px}
+.gc-join form{display:grid;gap:9px;min-width:0;grid-template-columns:100%;padding:10px;border-radius:12px;background:var(--an-soft)}
+.gc-join input,.gc-join select,.gc-admin input:not([type=checkbox]),.gc-admin select{background:var(--an-panel);color:var(--an-ink);border:1px solid var(--an-line);border-radius:9px;width:100%;min-width:0;min-height:36px;font-size:13px;padding:6px 9px}
+.gc-admin .gc-row select{width:auto;max-width:100%}
+.gc-join strong,.gc-join small,.gc-admin bdi{overflow-wrap:anywhere;min-width:0}
+.gc-admin{display:flex;gap:8px;align-items:start;flex-wrap:wrap;min-width:0;margin:6px 0}
+.gc-admin details{flex:1 1 190px;background:var(--an-panel);border:1px solid var(--an-line);border-radius:12px;min-width:0}
+.gc-admin details[open]{flex-basis:100%;padding:0 12px 12px}
+.gc-admin details>summary{display:flex;gap:7px;align-items:center;color:var(--an-accent);padding:11px;cursor:pointer;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.gc-admin summary:after{content:"＋";margin-left:auto}
+.gc-admin details[open]>summary:after{content:"−"}
+.gc-admin .gc-row{margin:8px 0}
+.gc-admin .gc-row button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--an-accent)}
+.gc-history{list-style:none;padding:0;max-height:300px;overflow:auto;scrollbar-width:thin}
+.gc-history li{display:flex;gap:8px;flex-wrap:wrap;font-size:13px;padding:10px 0;border-bottom:1px solid var(--an-line)}
+.gc-history time{color:var(--an-muted);font-variant-numeric:tabular-nums}
+.gc-preview{border-style:dashed;margin:6px 0}
+
+.gc-admin details:not([open])>:not(summary){display:none}
+.gc-admin .gc-edit,.gc-admin .gc-row,.gc-admin .cr-toggle,.gc-admin .gc-edit small{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.gc-admin form.gc-edit{width:100%;box-sizing:border-box}
+.gc-admin .cr-toggle{white-space:normal}
+@media(max-width:660px){
+  .gc-admin details[open]{padding:0 6px 6px}
+  .gc-admin summary{line-height:1.35}
+  .gc-admin select,.gc-admin .gc-row select{width:100%}
+}

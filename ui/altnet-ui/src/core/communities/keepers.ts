@@ -1,6 +1,8 @@
 import {fields,requireValue} from "../identity/accountCrypto";
-import {boardFrom,checkedStore,checkEntries,parsePacket,samePeer,streamFor,
-  type Board,type Entry,type Keeper,type Mirror,type Peer,type Store} from "./rooms";
+import {permitted} from "./management";
+import {writable} from "./forum";
+import {shareable,boardFrom,checkedStore,checkEntries,parsePacket,samePeer,streamFor,
+  type Batch,type Parcel,type Board,type Entry,type Keeper,type Mirror,type Peer,type Store} from "./rooms";
 
 // Резерв хранится у собеседника до подтверждения владельцем. Кроме доступного
 // ему текста он получает непрозрачную копию для исходного устройства.
@@ -22,11 +24,29 @@ export function changeKeeper(state:Store,k:Keeper,restore:boolean){
 }
 
 // Эту же проверку выполняет родительский процесс перед фоновой отправкой Tor.
+export function allowedCopy(board:Board,peer:Peer,e:Entry,send:boolean,now=Date.now()){
+  const link=board.links?.find(x=>samePeer(x,peer));
+  if(!link||!link.channels.includes(e.channel)||!shareable(e))return false;
+  if(!board.group)return !e.move;
+  const r=send?board.access:link.access;
+  if(!r||!board.expires||now>=board.expires||!permitted(r,e,false,now))return false;
+  const m=e.move;
+  if(!m)return writable(board.forum,e.channel,e.topic??0);
+  if(m.kind==="poll"||m.kind==="tasks")return writable(board.forum,e.channel,m.topic);
+  if(m.kind==="tick"){
+    const list=board.forum?.lists.find(l=>l.id===m.id&&l.channel===e.channel);
+    return !!list&&list.items[m.index]?.rev===m.rev&&writable(board.forum,e.channel,list.topic);
+  }
+  if(m.kind==="erase")return board.posts.some(x=>x.channel===e.channel&&x.id===m.id);
+  if(m.kind==="topic"&&!m.id)return true;
+  return "id" in m&&!!board.forum?.topics.some(t=>t.id===m.id&&t.channel===e.channel);
+}
 export function permitsMirror(board:Board|undefined,peer:Peer,p:Mirror,send:boolean){
   const link=board?.links?.find(x=>samePeer(x,peer));
   return !!(board&&link&&board.tag===p.tag&&board.chat!==undefined&&
     board.epoch===(send?p.epoch:p.target)&&link.epoch===(send?p.target:p.epoch)&&
-    p.entries.every(e=>link.channels.includes(e.channel)));
+    (p.end||(!board.group||board.expires!>Date.now()&&board.access&&link.access)&&
+      (!p.parcel||board.group)&&p.entries.every(e=>allowedCopy(board,peer,e,send))));
 }
 export function hello(state:Store,tag:string,root:Peer,peer:Peer,end=false):Mirror{
   const b=boardFrom(state,tag,root),link=b?.links?.find(x=>samePeer(x,peer));
@@ -41,28 +61,49 @@ export function sentMirror(state:Store,peer:Peer,p:Mirror){
   const next={...state,sent:Math.max(state.sent,p.seq)};
   if(p.end)return k?changeKeeper(next,k,false):next;
   if(!k){
-    requireValue(!p.entries.length&&!p.copies.length);
+    requireValue(!p.entries.length&&!p.copies.length&&!p.parcel);
     return update(next,{...pair(peer),root:p.root,tag:p.tag,epoch:p.epoch,target:p.target,cursor:p.seq,
       seen:0,notified:false,ack:0,offered:0,reported:0,saved:[],boxes:[],ask:0,after:0,restored:0,
       wants:0,offset:0,answered:0});
   }
-  return update(next,{...k,cursor:p.seq,notified:true,reported:p.ack,answered:p.answer,
+  return update(next,{...k,cursor:p.seq,notified:true,reported:p.ack,answered:p.answer,reportedParcel:p.receivedParcel??0,...(p.parcel?{offeredParcel:p.parcel.upto}:{}),
     offered:p.entries.at(-1)?.id??k.offered});
 }
 
 function waiting(state:Store,k:Keeper){
-  const link=boardFrom(state,k.tag,k.root)?.links?.find(x=>samePeer(x,k));
-  return streamFor(state,k.tag,k.root,false)?.pending.filter(e=>!e.move&&e.id>k.ack&&link?.channels.includes(e.channel))??[];
+  const b=boardFrom(state,k.tag,k.root);
+  return streamFor(state,k.tag,k.root,false)?.pending.filter(e=>b&&e.id>k.ack&&allowedCopy(b,k,e,true))??[];
 }
 const received=(k:Keeper)=>Math.max(k.reported,k.saved.at(-1)?.id??0);
 export function mirrorReady(state:Store,k:Keeper){
-  if(!k.seen)return false;
+  const board=boardFrom(state,k.tag,k.root);
+  if(!k.seen||board?.group&&(!board.expires||board.expires<=Date.now()))return false;
+  if(board?.group&&((k.parcels?.at(-1)?.upto??0)>(k.reportedParcel??0)||
+    !k.ask&&k.wants<=k.answered&&relayEntries(state,k).length))return true;
   const entries=waiting(state,k);
   return !k.notified||received(k)>k.reported||k.ask>k.cursor||k.wants>k.answered||
     !!entries.length&&entries[0].id>k.offered;
 }
 const context=(k:Keeper)=>[k.root.id,k.root.device,k.tag,k.epoch,k.id,k.device,k.target].join("|");
-export async function makeMirror(state:Store,k:Keeper,seal:Box):Promise<Mirror>{
+function relayEntries(state:Store,k:Keeper){
+  const b=boardFrom(state,k.tag,k.root);
+  if(!b?.access||b.access.until>Date.now()||!b.expires||b.expires<=Date.now())return [];
+  const after=Math.max(b.chat??0,k.ackedParcel??0);
+  // Сегмент отправляется только после сохранения предыдущего на второй стороне.
+  if((k.offeredParcel??0)>after)return [];
+  const head=streamFor(state,k.tag,k.root,false)?.pending.filter(e=>e.id>after).slice(0,8)??[];
+  // Никогда не обходим начало очереди. Даже голос или скрытый канал
+  // передаётся только внутри второго конверта для владельца.
+  let size=0;
+  const list=[];
+  for(const entry of head){
+    size+=new TextEncoder().encode(JSON.stringify(entry)).length+1;
+    if(size>3200)break;
+    list.push(entry);
+  }
+  return (list.at(-1)?.id??0)>(k.offeredParcel??0)?list:[];
+}
+export async function makeMirror(state:Store,k:Keeper,seal:Box,wrap?:(b:Batch)=>Promise<string>):Promise<Mirror>{
   requireValue(mirrorReady(state,k));
   const entries:Entry[]=[],boxes:string[]=[],copies:string[]=[];
   // Оставляем запас под подпись и оба уровня шифрования, включая длинные
@@ -74,8 +115,17 @@ export async function makeMirror(state:Store,k:Keeper,seal:Box):Promise<Mirror>{
     if(used>9600)break;
     entries.push(e);boxes.push(box);
   }
+  let parcel:Parcel|undefined;
+  const queue=relayEntries(state,k);
+  if(queue.length&&wrap&&k.wants<=k.answered&&!k.ask){
+    const upto=queue.at(-1)!.id;
+    const after=Math.max(boardFrom(state,k.tag,k.root)?.chat??0,k.ackedParcel??0);
+    const token=await wrap({kind:"chat",tag:k.tag,epoch:k.epoch,seq:upto,entries:queue,after});
+    requireValue(token.length<=10400);
+    parcel={after,upto,token};
+  }
   let more=false;
-  if(k.wants){
+  if(k.wants>k.answered){
     let size=0;
     for(let i=0;i<k.saved.length;i++){
       if(k.saved[i].id<=k.offset)continue;
@@ -84,7 +134,7 @@ export async function makeMirror(state:Store,k:Keeper,seal:Box):Promise<Mirror>{
       copies.push(k.boxes[i]);
     }
   }
-  return {kind:"mirror",root:k.root,tag:k.tag,epoch:k.epoch,target:k.target,seq:numberAfter(state),
+  return {kind:"mirror",...(parcel?{parcel}:{}),...(k.parcels?.length?{receivedParcel:k.parcels.at(-1)!.upto}:{}),root:k.root,tag:k.tag,epoch:k.epoch,target:k.target,seq:numberAfter(state),
     ack:received(k),entries,boxes,ask:k.ask,after:k.after,answer:k.wants,copies,more};
 }
 
@@ -103,7 +153,14 @@ export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Pro
   }
   // Номер подтверждения влияет только на повторы этому хранителю.
   // Очередь владельца очищает исключительно его подписанная версия.
-  const next={...k,seen:p.seq,ack:p.ack<=k.offered?Math.max(k.ack,p.ack):k.ack,
+  const parcels=k.parcels?.slice()??[];
+  const previous=Math.max(link.chat,parcels.at(-1)?.upto??0);
+  if(p.parcel&&p.parcel.upto>previous){
+    if(p.parcel.after>previous||parcels.length>=128)return state;
+    parcels.push(p.parcel);
+  }
+  const ackedParcel=p.receivedParcel===k.offeredParcel&&p.receivedParcel?p.receivedParcel:k.ackedParcel??0;
+  const next={...k,parcels,ackedParcel,seen:p.seq,ack:p.ack<=k.offered?Math.max(k.ack,p.ack):k.ack,
     saved,boxes,wants:p.ask,offset:p.after};
   let result=state;
   if(k.ask&&k.ask===p.answer){
@@ -114,11 +171,11 @@ export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Pro
       fields(backup,["context","entry"]);
       const e=backup.entry;
       checkEntries([e]);
-      requireValue(!e.move&&backup.context===context(k)&&e.id>last&&e.id<=state.sent&&link.channels.includes(e.channel));
+      requireValue(shareable(e)&&backup.context===context(k)&&e.id>last&&e.id<=state.sent&&link.channels.includes(e.channel));
       last=e.id;
       if(e.id<=b.chat!)continue;
       const prior=pending.find(x=>x.id===e.id);
-      if(prior)requireValue(prior.text===e.text&&prior.channel===e.channel&&prior.topic===e.topic&&!prior.move);
+      if(prior)requireValue(JSON.stringify(prior)===JSON.stringify(e));
       else pending.push(e);
       next.restored++;
     }

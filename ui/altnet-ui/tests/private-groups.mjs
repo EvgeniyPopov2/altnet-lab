@@ -20,6 +20,8 @@ for(const [kind,browser] of Object.entries({chromium,firefox})){
     if(folder)await p.screenshot({path:join(folder,kind+"-"+part+"-"+width+".png"),animations:"disabled"});
     const fits=await area.evaluate(el=>[el,...el.querySelectorAll(".cr-panel,.cr-log,.gc-card,.gc-edit,.gc-cover")].every(e=>
       e.scrollWidth<=e.clientWidth+1&&e.getBoundingClientRect().right<=innerWidth+1));
+    if(!fits)console.error("Размеры",await area.evaluate(el=>[el,...el.querySelectorAll(".cr-panel,.cr-log,.gc-card,.gc-edit,.gc-cover")].map(e=>
+      [e.className,e.scrollWidth,e.clientWidth,e.getBoundingClientRect().right])));
     assert(fits,"Ширина "+width);
   }
   async function register(p,name,callsign){
@@ -75,7 +77,7 @@ for(const [kind,browser] of Object.entries({chromium,firefox})){
     await click("Уведомления");await click("Закрыть тему");await btn("Открыть тему").waitFor();
     assert.equal(await p.locator("[data-room-text]").count(),0);
     await click("Открыть тему");await click("Отозвать голос");await p.getByText("Проголосовали · 0",{exact:false}).waitFor();
-    await click("Завершить");await p.getByText("Опрос завершён").waitFor();
+    await click("Завершить");await p.locator("[data-group-poll]").getByText("Опрос завершён").waitFor();
     await click("Изменить задачу 2");await fill("Текст задачи","Пригласить друзей");await click("Сохранить");
     await field("Пригласить друзей").waitFor();await click("Изменить тему");await fill("Название темы","Клуб кино");await click("Сохранить тему");
     await p.locator(".gc-tabs").getByText("Клуб кино").waitFor();
@@ -131,7 +133,8 @@ async function invitation(host,guest){
         return "unchanged";
       };
     });
-    if(quit)await button(from,"Подтвердить выход").click();
+    if(quit==="claim")await button(from,"Запросить вход").click();
+    else if(quit)await button(from,"Подтвердить выход").click();
     else await from.locator("[data-room-send]").click();
     await from.waitForFunction(()=>!!window.groupTestEnvelope);
     const envelope=await from.evaluate(()=>{
@@ -182,4 +185,52 @@ async function invitation(host,guest){
   await guest.locator("[data-group-row]").waitFor({state:"detached"});
   await host.locator("[data-room-granted=removed]").waitFor();
   console.log("Приглашение, права, дубли, скрытый текст, очередь и выход OK");
+  await host.setViewportSize({width:1360,height:910});
+  await button(host,"Создать группу").click();
+  await host.getByLabel("Название",{exact:true}).fill("Волна");
+  await button(host,"Создать закрытую группу").click();
+  await host.locator("[data-room-role]").selectOption("writer");
+  await host.locator("summary").filter({hasText:"Персональная ссылка"}).click();
+  await button(host,"Создать ссылку").click();
+  const link=await host.getByLabel("Ссылка группы",{exact:true}).inputValue();
+  assert.ok(link.startsWith("alt://group/v1/")&&!link.includes("Волна"));
+  if(await menu.isVisible()&&await menu.getAttribute("aria-expanded")==="false")await menu.click();
+  await button(guest,"Войти по ссылке").click();
+  await guest.getByLabel("Вставьте ссылку").fill(link);
+  await button(guest,"Проверить ссылку").click();
+  await guest.locator(".gc-join").getByText("Волна",{exact:true}).waitFor();
+  await relay(guest,host,"claim");
+  await host.locator("[data-room-granted=writer]").waitFor();
+  await host.locator("summary").filter({hasText:"Временно ограничить"}).click();
+  await button(host,"Ограничить запись").click();
+  await button(host,"Снять ограничение").waitFor();
+  await host.locator("summary").filter({hasText:"Права ролей"}).click();
+  await host.getByLabel("Создавать опросы").uncheck();await button(host,"Сохранить права").click();
+  await host.locator(".gc-history").getByText(/Изменены права роли/).waitFor({state:"attached"});
+  await host.locator("summary").filter({hasText:"Журнал модерации"}).click();
+  assert.equal(await host.locator(".gc-history").getByText(/Ссылка использована/).count(),1);
+  await host.locator(".gc-admin").first().evaluate(e=>e.scrollIntoView({block:"start"}));
+  if(folder)await host.screenshot({path:join(folder,host.context().browser().browserType().name()+"-management.png"),animations:"disabled"});
+  await host.setViewportSize({width:320,height:820});
+  await host.locator(".gc-admin").first().evaluate(e=>e.scrollIntoView({block:"start"}));
+  const admin=host.locator(".gc-admin").first();
+  if(folder)await host.screenshot({path:join(folder,host.context().browser().browserType().name()+"-management-320.png"),animations:"disabled"});
+  assert(await admin.evaluate(e=>[e,...e.querySelectorAll("details[open],.gc-edit,.gc-history,.gc-row")].every(x=>
+    x.getBoundingClientRect().right<=innerWidth+1&&x.scrollWidth<=x.clientWidth+1)));
+  await host.locator("[data-room-prepare]").click();
+  await relay(host,guest);
+  await guest.locator("[data-group-row]").filter({hasText:"Волна"}).click();
+  await button(guest,"Принять приглашение").click();
+  await guest.getByText(/Только чтение до/).waitFor();
+  assert.equal(await guest.locator("[data-room-text]").count(),0);
+  await button(host,"Снять ограничение").click();
+  await button(host,"Снять ограничение").waitFor({state:"detached"});
+  await host.locator("[data-room-prepare]").click();
+  await relay(host,guest);
+  await guest.locator("[data-room-connect]").click();
+  await relay(guest,host);
+  await guest.locator("[data-room-text]").waitFor();
+  assert.equal(await button(guest,"Опрос").count(),0);
+  await button(guest,"Список задач").waitFor();
+  console.log("Одноразовая ссылка, срок, журнал, снятие ограничения и настройка роли OK");
 }

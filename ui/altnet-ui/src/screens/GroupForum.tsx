@@ -1,3 +1,4 @@
+import type {Ability} from "../core/communities/management";
 import {useState} from "react";
 import {ChevronDown,ChevronUp,ChartNoAxesColumn,ClipboardCheck,ListChecks,LockKeyhole,MessagesSquare,Pin,Plus,Settings2,Trash2,X} from "lucide-react";
 import {icons,type Forum,type Move,type Survey,type Tasks} from "../core/communities/forum";
@@ -9,7 +10,7 @@ export function IconChoice({value,onChange}:{value:number;onChange:(n:number)=>v
 
 
 type Actions={disabled:boolean;moderator:boolean;send:(m:Move)=>Promise<boolean>};
-type Props=Actions&{feed:Content;channel:number;topic:number;choose:(id:number)=>void;write:boolean};
+type Props=Omit<Actions,"moderator">&{allow:(k:Ability)=>boolean;feed:Content;channel:number;topic:number;choose:(id:number)=>void;write:boolean};
 type Mode="topic"|"rename"|"poll"|"tasks";
 function Delete({remove,label,disabled}:{remove:()=>void;label:string;disabled:boolean}){
   const [yes,ask]=useState(false);
@@ -49,31 +50,31 @@ function Composer({mode,initial,topic,send,close,disabled}:Actions&{mode:Mode;in
     <button className="cm-btn cm-primary" disabled={!valid||disabled}>{initial?"Сохранить тему":thread?"Создать тему":poll?"Создать опрос":"Создать список"}</button>
   </form>;
 }
-function Poll({p,send,moderator,disabled,readOnly}:Actions&{p:Survey;readOnly:boolean}){
+function Poll({p,send,moderator,disabled,readOnly,voting,author}:Actions&{voting:boolean;author:boolean;p:Survey;readOnly:boolean}){
   const [change,set]=useState<number[]>();
   const chosen=change??p.mine;
   function vote(choices:number[]){void send({kind:"vote",id:p.id,choices}).then(ok=>{if(ok)set(undefined);});}
   return <section className="gc-card" data-group-poll>
     <div className="gc-row"><ChartNoAxesColumn size={17}/> {p.closed?"Опрос завершён":p.multi?"Несколько ответов":"Один ответ"}
-      {!readOnly&&(moderator||p.own)&&<Delete remove={()=>void send({kind:"delete",id:p.id})} label="опрос" disabled={disabled}/>}</div>
+      {!readOnly&&(moderator||author&&p.own)&&<Delete remove={()=>void send({kind:"delete",id:p.id})} label="опрос" disabled={disabled}/>}</div>
     <h3 dir="auto">{p.title}</h3>
     {p.options.map((o,i)=>{
       const percent=p.total?Math.round(p.counts[i]*100/p.total):0;
-      return <button type="button" key={i} className="gc-bar" aria-pressed={chosen.includes(i)} disabled={disabled||p.closed||readOnly}
+      return <button type="button" key={i} className="gc-bar" aria-pressed={chosen.includes(i)} disabled={disabled||p.closed||readOnly||!voting}
         onClick={()=>set(p.multi?chosen.includes(i)?chosen.filter(x=>x!==i):[...chosen,i]:[i])}>
         <i style={{width:percent+"%"}}/><span>{chosen.includes(i)?"✓ ":""}<bdi>{o}</bdi></span><b>{p.counts[i]} · {percent}%</b></button>;
     })}
     <small>Проголосовали · {p.total} · Выбор видит владелец</small>
     {!p.closed&&!readOnly&&<div className="gc-row">
-      <button disabled={disabled||!change?.length} onClick={()=>vote(chosen)}>{p.mine.length?"Изменить голос":"Проголосовать"}</button>
-      {!!p.mine.length&&<button disabled={disabled} onClick={()=>vote([])}>Отозвать голос</button>}
-      {(moderator||p.own)&&<button disabled={disabled} onClick={()=>void send({kind:"close",id:p.id})}>Завершить</button>}
+      {voting&&<button disabled={disabled||!change?.length} onClick={()=>vote(chosen)}>{p.mine.length?"Изменить голос":"Проголосовать"}</button>}
+      {voting&&!!p.mine.length&&<button disabled={disabled} onClick={()=>vote([])}>Отозвать голос</button>}
+      {(moderator||author&&p.own)&&<button disabled={disabled} onClick={()=>void send({kind:"close",id:p.id})}>Завершить</button>}
     </div>}
   </section>;
 }
-function Checklist({list,readOnly,moderator,disabled,send}:Actions&{list:Tasks;readOnly:boolean}){
+function Checklist({list,readOnly,moderator,disabled,send,ticking,author}:Actions&{ticking:boolean;author:boolean;list:Tasks;readOnly:boolean}){
   const [edit,pick]=useState<{index:number;rev:number;label:string}>();
-  const done=list.items.filter(i=>i.done).length,id=list.id,manage=(moderator||list.own)&&!readOnly;
+  const done=list.items.filter(i=>i.done).length,id=list.id,manage=(moderator||author&&list.own)&&!readOnly;
   function submit(){
     if(!edit||disabled)return;
     void send({kind:"item",id,...edit,label:edit.label.trim()}).then(ok=>{if(ok)pick(undefined);});
@@ -84,7 +85,7 @@ function Checklist({list,readOnly,moderator,disabled,send}:Actions&{list:Tasks;r
     <h3 dir="auto">{list.title}</h3>
     <progress max={list.items.length} value={done} aria-label="Выполнено задач"/>
     {list.items.map((item,index)=><div className="gc-row" key={index}>
-      <label className="cr-toggle"><input type="checkbox" disabled={disabled||readOnly} checked={item.done}
+      <label className="cr-toggle"><input type="checkbox" disabled={disabled||readOnly||!ticking} checked={item.done}
         onChange={()=>void send({kind:"tick",id,index,rev:item.rev,done:!item.done})}/>
         <bdi>{item.label}</bdi></label>
       {manage&&<button aria-label={"Изменить задачу "+(index+1)} onClick={()=>pick({index,label:item.label,rev:list.rev})}><Settings2 size={14}/></button>}
@@ -98,12 +99,13 @@ function Checklist({list,readOnly,moderator,disabled,send}:Actions&{list:Tasks;r
       <button disabled={disabled||list.items.length>=16} onClick={()=>pick({index:list.items.length,rev:list.rev,label:""})}><Plus size={14}/>Добавить задачу</button>)}
   </section>;
 }
-export function ForumBar({feed,channel,topic,choose,write,moderator,disabled,send}:Props){
+export function ForumBar({feed,channel,topic,choose,write,allow,disabled,send}:Props){
+  const moderator=write&&allow("topics");
   const [mode,show]=useState<Mode>(),[folded,fold]=useState(false);
   const f=feed.forum,t=f?.topics.find(x=>x.channel===channel&&x.id===topic);
   const topics=f?.topics.filter(x=>x.channel===channel).sort((a,b)=>Number(b.pin)-Number(a.pin))??[];
   const items=[...f?.polls??[],...f?.lists??[]].filter(x=>x.channel===channel&&x.topic===topic).sort((a,b)=>b.id-a.id);
-  const common={send,moderator,disabled};
+  const common={send,moderator:write&&allow("manage"),disabled};
   function button(id:number){choose(id);show(undefined);}
   return <div className="gc-board">
     <div className="gc-tabs" role="group" aria-label="Темы канала">
@@ -123,18 +125,18 @@ export function ForumBar({feed,channel,topic,choose,write,moderator,disabled,sen
     </div>}
     {!mode&&(write&&!t?.closed||!!items.length)&&<div className="gc-row">
       {write&&!t?.closed&&<>
-        <button onClick={()=>{fold(false);show("poll");}}><ChartNoAxesColumn size={15}/>Опрос</button>
-        <button onClick={()=>{fold(false);show("tasks");}}><ListChecks size={15}/>Список задач</button>
+        {allow("poll")&&<button onClick={()=>{fold(false);show("poll");}}><ChartNoAxesColumn size={15}/>Опрос</button>}
+        {allow("tasks")&&<button onClick={()=>{fold(false);show("tasks");}}><ListChecks size={15}/>Список задач</button>}
       </>}
       {!!items.length&&<button aria-expanded={!folded} onClick={()=>fold(!folded)}>
         {folded?<ChevronDown size={15}/>:<ChevronUp size={15}/>}
         {folded?"Опросы и задачи · "+items.length:"Свернуть карточки"}</button>}
     </div>}
-    {mode&&write&&(mode==="rename"?t&&moderator:mode==="topic"?moderator:!t?.closed)&&<Composer {...common} key={mode+topic} mode={mode}
+    {mode&&write&&(mode==="rename"?t&&moderator:mode==="topic"?moderator:!t?.closed&&allow(mode))&&<Composer {...common} key={mode+topic} mode={mode}
       initial={mode==="rename"?t:undefined} close={()=>show(undefined)} topic={topic}/>}
     {!!items.length&&!folded&&<div className="gc-items" data-columns={items.length>1}>
-      {items.map(item=>"options" in item?<Poll key={item.id} {...common} readOnly={!write||!!t?.closed} p={item}/>:
-        <Checklist key={item.id} {...common} readOnly={!write||!!t?.closed} list={item}/>)}
+      {items.map(item=>"options" in item?<Poll author={allow("poll")} voting={allow("vote")} key={item.id} {...common} readOnly={!write||!!t?.closed} p={item}/>:
+        <Checklist author={allow("tasks")} ticking={allow("tick")} key={item.id} {...common} readOnly={!write||!!t?.closed} list={item}/>)}
     </div>}
   </div>;
 }

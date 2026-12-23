@@ -61,10 +61,52 @@ def main(out, profile):
             elif n == 3:
                 assert host.call("quit")
             print(profile, "проверен этап", n, flush=True)
+        def op(index, stage, **kw):
+            return agents[index].call("autonomy", stage=stage, **kw)
+
+        assert op(0, "ticket") and op(2, "claim") and op(0, "grant")
+        assert op(2, "muted") and op(0, "release")
+        print(profile, "ссылка, права и временное ограничение проверены", flush=True)
+        side = op(1, "join")
+        assert isinstance(side, int) and 1024 < side < 65536
+        endpoint = None
+        if profile == "anon":
+            # Второй независимый вход на node2. Только node3 получает авторизацию.
+            def control(n, ports):
+                script = "ports="+repr(ports)+"\n"+test["control"]
+                return test["Agent"](stack, connections[n], homes[n], script, True)
+
+            sender, guest = control(1, [side]), control(2, [])
+            sender.read()
+            key = guest.read()
+            sender.send(key)
+            guest.send(key)
+            pair = sender.read()
+            assert len(pair) == 1 and not guest.read()
+            guest.send(pair)
+            sender.send([])
+            assert guest.read() and sender.read()
+            endpoint = pair[0]
+        assert op(2, "join", port=side, onion=endpoint) and op(1, "match")
+        assert op(0, "sleep")
+        assert not run(connections[0], "ss -Htnl 'sport = :"+str(port)+"'")
+        assert op(1, "send") and op(2, "send")
+        assert op(1, "preview") and op(2, "preview")
+        assert op(1, "receipt") and op(2, "second") and op(1, "store")
+        assert not run(connections[0], "ss -Htnl 'sport = :"+str(port)+"'")
+        print(profile, "профиль владельца закрыт, сообщения и задачи получены на node2 и node3", flush=True)
+        assert op(2, "sleep") and op(0, "resume")
+        assert op(1, "original") and op(0, "ack")
+        for count in (0, 6):
+            assert op(1, "courier") and op(0, "reconcile", count=count)
+        assert op(2, "resume") and op(1, "finish") and op(2, "finish")
+        print(profile, "очередь доставлена при закрытом отправителе, состояние сверено", flush=True)
     with report.open("x") as f:
         json.dump(dict(vmByParticipant=nodes, synthetic=True, profile=profile, testBundle=hashes[0],
                        basePackage=version, transport="Tor authorized onions" if profile == "anon" else "Yggdrasil test sockets",
                        independentRoles=True, filteredChannels=True, pinnedTopic=True, messages=2, moderatedRemoval=True,
+                       deviceTicketOnce=True, permissionCheck=True, pauseRejected=True, ownerLocked=True,
+                       peerPreview=True, offlineMessages=8, forwardedSegments=2, senderLockedOnRelay=True, encryptedBallot=True, audit=True, convergence=True,
                        pollCounts=[[1, 1], [0, 1]], tasksCompleted=2, protectedPreferences=True, lockTopic=True,
                        replayIgnored=True, tamperRejected=True, otherProfileRejected=True, leaveAndDemotion=True), f, indent=2)
 

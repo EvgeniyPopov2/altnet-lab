@@ -4,13 +4,18 @@ import {createInterface} from "node:readline";
 import {createServer,connect,isIPv6} from "node:net";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
-import {createAccount,communityData,lockAccount,roomExchange} from "../ui/altnet-ui/src/core/identity/account";
+import {ticket} from "../ui/altnet-ui/src/core/communities/management";
+import {previewGroup} from "../ui/altnet-ui/src/core/communities/preview";
+import {hello,sentMirror,makeMirror,receiveMirror,keeperFor} from "../ui/altnet-ui/src/core/communities/keepers";
+import {collectRelay,redeem} from "../ui/altnet-ui/src/core/communities/rooms";
+import {createAccount,communityData,lockAccount,roomExchange,unlockAccount} from "../ui/altnet-ui/src/core/identity/account";
 import {applyEdit,activate,checkedStore,emptyRooms,enqueueText,hosted,mergeLetter,readyPacket,
   receiveBatch,snapshotFor,streamFor,boardFrom} from "../ui/altnet-ui/src/core/communities/rooms";
 import {enrollGroup,watchRoom} from "../ui/altnet-ui/src/core/communities/groups";
 import {defaults,eventRows,notify} from "../ui/altnet-ui/src/core/communities/alerts";
 const tag="c123456789012345",peer=({person,device})=>({id:person.id,device});
 let i,ips,profile,onion,port,session,owner,peers,server,s=emptyRooms();
+let vault,secret,frozen,sidePort,sideOnion;
 const packets=[],answers=[];
 const host=()=>hosted(s,tag);
 const edit=e=>{s=applyEdit(s,owner,tag,e);};
@@ -36,14 +41,15 @@ function accept(socket){
     socket.destroy();
   });
 }
-async function request(command){
+async function request(command,side){
+  const address=side?sideOnion:onion;
   const tor=profile==="anon";
-  const socket=connect(tor?{host:"127.0.0.1",port:9050}:{host:ips[0],localAddress:ips[i],family:6,port});
+  const socket=connect(tor?{host:"127.0.0.1",port:9050}:{host:ips[side?1:0],localAddress:ips[i],family:6,port:side?sidePort:port});
   socket.setTimeout(35000,()=>socket.destroy(Error("timeout")));
   try{
     await once(socket,"connect");
     if(tor){
-      assert(/^[a-z2-7]{56}\.onion$/.test(onion));
+      assert(/^[a-z2-7]{56}\.onion$/.test(address));
       async function take(n){
         while(socket.readableLength<n){
           if(socket.destroyed||socket.readableEnded)throw Error("EOF");
@@ -52,7 +58,7 @@ async function request(command){
         return socket.read(n);
       }
       socket.write(Buffer.from([5,1,0]));assert((await take(2)).equals(Buffer.from([5,0])));
-      socket.write(Buffer.from([5,1,0,3,onion.length,...Buffer.from(onion),1,187]));
+      socket.write(Buffer.from([5,1,0,3,address.length,...Buffer.from(address),1,187]));
       const resp=await take(4);
       assert(resp[0]===5&&resp[1]===0&&[1,4].includes(resp[3]));await take(resp[3]===1?6:18);
     }
@@ -62,8 +68,8 @@ async function request(command){
     assert(value.length);return value;
   }finally{socket.destroy();}
 }
-async function wire(cmd){
-  for(let n=0;;n++)try{return await request(cmd);}catch(e){
+async function wire(cmd,side=false){
+  for(let n=0;;n++)try{return await request(cmd,side);}catch(e){
     if(n===3||profile!=="anon")throw e;
     await new Promise(resolve=>setTimeout(resolve,2500));
   }
@@ -104,7 +110,8 @@ async function step(q){
     i=q.index;ips=q.ips;profile=q.profile;
     assert(["fast","anon"].includes(profile)&&ips.every(ip=>isIPv6(ip)&&/^2[0-9a-f]{2}:/.test(ip)));
     const callsign="Орбита"+i;
-    session=(await createAccount({name:"Участник",callsign,fastName:"Участник",fastCallsign:callsign,password:randomUUID(),deviceName:"Стенд"})).session;
+    secret=randomUUID();
+    ({session,vault}=await createAccount({name:"Участник",callsign,fastName:"Участник",fastCallsign:callsign,password:secret,deviceName:"Стенд"}));
     return {person:session.personas[profile],device:session.deviceIds[profile]};
   }
   if(q.op==="setup"){
@@ -121,8 +128,9 @@ async function step(q){
     await publish();
     server=createServer(accept);server.maxConnections=6;
     server.listen(profile==="anon"?0:17938,profile==="anon"?"127.0.0.1":ips[0]);
-    await once(server,"listening");return server.address().port;
+    await once(server,"listening");port=server.address().port;return port;
   }
+  if(q.op==="autonomy")return autonomy(q);
   if(!i){
     if(q.op==="collect"){
       for(const j of [1,2])await collect(j);
@@ -192,6 +200,214 @@ async function step(q){
     return true;
   }
   throw Error("command");
+}
+async function offline(){
+  if(server?.listening){
+    await new Promise((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
+    assert(!server.listening);
+  }
+  frozen=await communityData(session,profile,"write",JSON.stringify(s),"channels");
+  s=undefined;lockAccount(session);
+  await assert.rejects(communityData(session,profile,"read",frozen,"channels"));
+  session=undefined;
+  return true;
+}
+async function resume(){
+  session=await unlockAccount(vault,secret);
+  s=checkedStore(JSON.parse(await communityData(session,profile,"read",frozen,"channels")));
+  if(!i){
+    server=createServer(accept);server.maxConnections=6;
+    server.listen(port,profile==="anon"?"127.0.0.1":ips[0]);await once(server,"listening");
+  }
+  return true;
+}
+async function autonomy(q){
+  const me=j=>peer(peers[j]),other=3-i;
+  const readBoard=async()=>{
+    const packet=await open(0,await wire("B"+i));
+    s=mergeLetter(s,{...root(),packet});
+    return board();
+  };
+  const toOwner=async()=>{
+    const b=readyPacket(s,streamFor(s,tag,root(),false));
+    assert(b);
+    assert.equal(await wire("R"+i+await seal(0,b)),"ok");
+    s=activate(s,root(),b);
+    return b;
+  };
+  const save=v=>communityData(session,profile,"write",v,"channel-history");
+  const receive=async token=>{
+    const incoming=await open(other,token);
+    assert.equal(incoming.kind,"mirror");
+    const noRestore=()=>assert.fail("Unexpected restore");
+    const next=await receiveMirror(s,me(other),incoming,noRestore);
+    assert.notEqual(s,next);
+    s=next;
+    assert.equal(s,await receiveMirror(s,me(other),incoming,noRestore));
+  };
+  switch(q.stage){
+    case "ticket":{
+      edit({op:"issue",peer:me(2),role:"writer",nonce:randomUUID(),minutes:60});
+      const t=ticket(host(),host().passes[0]);
+      packets[2]=await seal(2,t);
+      assert(!packets[2].includes("Орбита"));
+      return true;
+    }
+    case "claim":{
+      const claim=await wire("B2"),t=await open(0,claim);
+      assert(t.kind==="ticket"&&t.role==="writer"&&!t.posts&&t.expires>Date.now());
+      const b={kind:"chat",claim,tag,epoch:t.epoch,seq:Date.now(),entries:[]};
+      assert.equal(await wire("R2"+await seal(0,b)),"ok");
+      return true;
+    }
+    case "grant":{
+      const p=await open(2,answers[2]);
+      const t=await roomExchange(session,profile,peers[2].person,peers[2].device,true,p.claim);
+      s=redeem(s,owner,me(2),p,t);
+      assert.equal(s,redeem(s,owner,me(2),p,t));
+      assert.equal(host().log.filter(l=>l.action==="claim").length,1);
+      for(const j of [1,2])edit({op:"grant",peer:me(j),role:j===1?"moderator":"writer",mesh:true});
+      edit({op:"policy",role:"writer",allow:["post","tick","vote","tasks"]});
+      edit({op:"pause",peer:me(2),minutes:60});
+      return publishMesh();
+    }
+    case "muted":{
+      const b=await readBoard();
+      s=enrollGroup(s,root(),tag,b.epoch,true);
+      s=activate(s,root(),{kind:"chat",tag,epoch:b.epoch,seq:1,entries:[]});
+      assert.throws(()=>enqueueText(s,tag,root(),1,"Пауза"));
+      const n=Date.now();
+      const p={kind:"chat",tag,epoch:b.epoch,seq:n,entries:[{id:n,channel:1,text:"Пауза",policy:b.access.revision}]};
+      assert.equal(await wire("R2"+await seal(0,p)),"ok");
+      return true;
+    }
+    case "release":{
+      await collect(2);
+      assert(host().members.find(x=>x.id===me(2).id).declined);
+      assert(!host().posts.some(p=>p.text==="Пауза"));
+      edit({op:"pause",peer:me(2),minutes:0});
+      move({kind:"topic",name:"Поход",id:0,icon:3});
+      const topic=host().seq;
+      move({kind:"tasks",topic,title:"Связь",items:["Карта","Аптечка"]});
+      move({kind:"poll",topic,title:"День",options:["Пн","Вт"],multi:false});
+      return publishMesh();
+    }
+    case "join":{
+      const b=await readBoard();
+      if(i===1){
+        s=enrollGroup(s,root(),tag,b.epoch,true);
+        s=activate(s,root(),{kind:"chat",tag,epoch:b.epoch,seq:1,entries:[]});
+      }else assert.throws(()=>enqueueText(s,tag,root(),1,"",0,{kind:"poll",topic:0,title:"Нет прав",options:["1","2"],multi:false}));
+      const h=hello(s,tag,root(),me(other));s=sentMirror(s,me(other),h);
+      if(i===1){
+        packets[2]=await seal(2,h);
+        server=createServer(accept);server.maxConnections=4;
+        server.listen(profile==="anon"?0:17938,profile==="anon"?"127.0.0.1":ips[1]);
+        await once(server,"listening");return server.address().port;
+      }
+      sidePort=q.port;sideOnion=q.onion;
+      await receive(await wire("B2",true));
+      assert.equal(await wire("R2"+await seal(1,h),true),"ok");
+      return true;
+    }
+    case "match":await receive(answers[2]);return true;
+    case "sleep":return offline();
+    case "resume":return resume();
+    case "send":{
+      const b=board(),t=b.forum.topics.at(-1),l=b.forum.lists.at(-1),p=b.forum.polls.at(-1);
+      s=enqueueText(s,tag,root(),1,"Поход "+i,t.id);
+      s=enqueueText(s,tag,root(),1,"",0,{kind:"tick",id:l.id,index:i-1,rev:l.items[i-1].rev,done:true});
+      if(i===1){
+        s=enqueueText(s,tag,root(),1,"",0,{kind:"pin",id:t.id,value:true});
+        s=enqueueText(s,tag,root(),b.channels.find(c=>c.name==="Редакция").id,"Для модератора");
+      }else s=enqueueText(s,tag,root(),1,"",0,{kind:"vote",id:p.id,choices:[1]});
+      const k=keeperFor(s,tag,root(),me(other)),m=await makeMirror(s,k,save,batch=>seal(0,batch));
+      assert(m.parcel&&!m.entries.some(e=>e.move?.kind==="vote")&&!JSON.stringify(m).includes("Для модератора"));
+      await assert.rejects(roomExchange(session,profile,peers[other].person,peers[other].device,true,m.parcel.token));
+      s=sentMirror(s,me(other),m);
+      if(i===1)packets[2]=await seal(2,m);
+      else{
+        await receive(await wire("B2",true));
+        assert.equal(await wire("R2"+await seal(1,m),true),"ok");
+      }
+      return true;
+    }
+    case "preview":{
+      if(i===1)await receive(answers[2]);
+      const k=keeperFor(s,tag,root(),me(other));
+      assert(k.parcels.length&&k.saved.some(e=>e.text==="Поход "+other));
+      await assert.rejects(open(other,k.parcels[0].token));
+      await persist();
+      const view=previewGroup(s,board(),root(),[me(other)],Date.now());
+      assert(view.feed.forum.lists.at(-1).items.every(x=>x.done)&&view.feed.forum.topics.at(-1).pin);
+      assert.equal(board().forum.polls.at(-1).total,0);
+      return true;
+    }
+    case "receipt":{
+      const k=keeperFor(s,tag,root(),me(2));
+      const m=await makeMirror(s,k,save,batch=>seal(0,batch));
+      assert(m.receivedParcel);
+      s=sentMirror(s,me(2),m);
+      packets[2]=await seal(2,m);return true;
+    }
+    case "second":{
+      await receive(await wire("B2",true));
+      const k=keeperFor(s,tag,root(),me(1));
+      assert(k.ackedParcel);
+      for(let j=0;j<6;j++)s=enqueueText(s,tag,root(),1,"План "+j);
+      const m=await makeMirror(s,k,save,batch=>seal(0,batch));
+      assert.equal(m.parcel.after,k.ackedParcel);
+      s=sentMirror(s,me(1),m);
+      assert.equal(await wire("R2"+await seal(1,m),true),"ok");
+      return true;
+    }
+    case "store":{
+      await receive(answers[2]);
+      const k=keeperFor(s,tag,root(),me(2));
+      assert.equal(k.parcels.length,2);
+      assert.equal(k.saved.filter(e=>e.text.startsWith("План ")).length,6);
+      await persist();return true;
+    }
+    case "original":assert(!(await toOwner()).relay);return true;
+    case "ack":await collect(1);return publishMesh();
+    case "courier":await readBoard();assert((await toOwner()).relay);return true;
+    case "reconcile":{
+      const b=await open(1,answers[1]);
+      const read=(author,token)=>open(author.id===me(2).id?2:1,token);
+      const old=s;
+      s=await collectRelay(s,owner,me(1),b,read);
+      assert.notEqual(s,old);
+      assert.equal(await collectRelay(s,owner,me(1),b,read),s);
+      assert.equal(host().posts.filter(x=>x.text.startsWith("Поход ")).length,2);
+      assert.equal(host().posts.filter(x=>x.text.startsWith("План ")).length,q.count);
+      assert(host().forum.lists.at(-1).items.every(x=>x.done));
+      assert.deepEqual(host().forum.polls.at(-1).counts,[0,1]);
+      for(const action of ["claim","pause","resume","policy","denied","pin"])assert(host().log.some(l=>l.action===action));
+      return publishMesh();
+    }
+    case "finish":{
+      const b=await readBoard();
+      assert.equal(streamFor(s,tag,root(),false).pending.length,0);
+      const k=keeperFor(s,tag,root(),me(other));
+      assert.equal(k.saved.length,0);
+      assert(!k.parcels?.length);
+      assert.equal(b.posts.filter(x=>x.text.startsWith("План ")).length,6);
+      assert(b.forum.lists.at(-1).items.every(t=>t.done));
+      assert.deepEqual(b.forum.polls.at(-1).counts,[0,1]);
+      assert(!b.log&&!b.policy&&!b.passes&&!b.book);
+      if(i===2)assert(!JSON.stringify(b).includes("Для модератора"));
+      return true;
+    }
+  }
+  throw Error("stage");
+}
+async function publishMesh(){
+  for(const j of [1,2]){
+    const p=peer(peers[j]),b=snapshotFor(host(),p);
+    assert(!b.log&&!b.book&&!b.passes&&b.links.length===1);
+    packets[j]=await seal(j,b);s=activate(s,p,b);
+  }
+  await persist();return true;
 }
 async function main(){
   try{

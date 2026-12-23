@@ -32,11 +32,14 @@ import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJour
 
 export type KeeperGroups={strict:boolean;refresh?:boolean;devices:Record<string,{network:number;machine:number;metered?:boolean}>};
 
-import {audiencePulse} from "../communities/rooms";
+import {ticket,linkPrefix,canConnect,type MemberRole,type Ticket} from "../communities/management";
+import {collectRelay,redeem,audiencePulse} from "../communities/rooms";
 import {enrollGroup,joined,watchRoom} from "../communities/groups";
 import type {RoomKey,Settings} from "../communities/alerts";
 import type {Move} from "../communities/forum";
 type RoomCommand=
+  | {op:"issueLink";tag:string;peer:Peer;role:MemberRole;minutes:number}
+  | {op:"useLink";peer:Peer;link:string}
   | {op:"joinGroup";tag:string;peer:Peer;epoch:number;accept:boolean}
   | {op:"watch";key:RoomKey;seen?:number;settings?:Settings}
   | {op:"audience";tag:string;peer:Peer;session:number;presence:import("../communities/audience").Presence}
@@ -48,7 +51,7 @@ type RoomCommand=
   | {op:"sync";tag:string;peer:Peer;host:boolean;root?:Peer}
   | {op:"prepare";tag:string;peer:Peer;quit?:true;root?:Peer;end?:boolean;connect?:boolean;reply?:{channel:number;text:string;remove:number}};
 export type RoomDispatch={peer:Peer;quit?:boolean;keeper?:boolean;end?:boolean;hash:string;send:()=>Promise<void>};
-type RoomResult={state:Store;prepared?:RoomDispatch};
+type RoomResult={state:Store;prepared?:RoomDispatch;link?:string;ticket?:Ticket};
 class RoomRejected extends Error {constructor(){super("Нет подтверждения контакта или подписи сообщения.");}}
 export type Profile = "anon" | "fast";
 type Session = cryptoAccount.AccountSession;
@@ -939,12 +942,38 @@ export class AccountService {
       };
       const ownRoom=(tag:string)=>!!hosted(old,tag).group||hasRoom(person,tag);
       let envelope:{token:string;peer:Peer;tag:string;packet:Packet}|undefined;
-      if(command?.op==="watch"){
+      let link:string|undefined,pass:Ticket|undefined;
+      if(command?.op==="issueLink"){
+        const {tag,peer,minutes,role}=command;
+        const other=contact(peer);
+        state=applyEdit(old,person,tag,{op:"issue",peer,minutes,role,nonce:crypto.randomUUID()});
+        const h=hosted(state,tag);
+        const t=ticket(h,h.passes!.find(x=>samePeer(x,peer))!);
+        const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,t);
+        if(typeof token!=="string")throw new RoomRejected();
+        link=linkPrefix+token.slice("alt://community/v1/".length);
+        guard();
+      }else if(command?.op==="useLink"){
+        const {peer,link}=command,other=contact(peer);
+        if(!link.startsWith(linkPrefix)||link.length>4700)throw new RoomRejected();
+        const claim="alt://community/v1/"+link.slice(linkPrefix.length);
+        const t=await cryptoAccount.roomExchange(session,profile,other,peer.device,false,claim).catch(()=>{throw new RoomRejected();});
+        if(typeof t==="string"||t.kind!=="ticket"||t.expires<=Date.now())throw new RoomRejected();
+        const board=boardFrom(old,t.tag,peer);
+        if(board&&board.role!=="removed")throw Error("У вас уже есть приглашение или доступ.");
+        pass=t;state={...old,sent:Math.max(old.sent+1,Date.now())};
+        const packet:Batch={kind:"chat",tag:t.tag,seq:state.sent,epoch:t.seq,entries:[],claim};
+        const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,packet);
+        if(typeof token!=="string")throw new RoomRejected();
+        envelope={peer,packet,token,tag:t.tag};
+        guard();
+      }else if(command?.op==="watch"){
         state=watchRoom(old,command.key,command.seen,command.settings);
       }else if(command?.op==="joinGroup"){
         contact(command.peer);
         state=enrollGroup(old,command.peer,command.tag,command.epoch,command.accept);
       }else if(command?.op==="edit"){
+        if(command.edit.op==="issue")throw new RoomRejected();
         if(command.edit.op==="screen"&&command.edit.broadcast&&profile!=="fast")throw new RoomRejected();
         if((command.edit.op==="grant"&&command.edit.role!=="removed")||command.edit.op==="review")contact(command.edit.peer);
         state=applyEdit(old,person,command.tag,command.edit);
@@ -954,7 +983,15 @@ export class AccountService {
         const packet=await cryptoAccount.roomExchange(session,profile,other,device,false,token).catch(()=>{throw new RoomRejected();});
         if(typeof packet==="string")throw new RoomRejected();
         guard();
-        if(packet.kind==="mirror"){
+        if(packet.kind==="ticket")throw new RoomRejected();
+        if(packet.kind==="chat"&&packet.claim){
+          const t=await cryptoAccount.roomExchange(session,profile,other,device,true,packet.claim).catch(()=>{throw new RoomRejected();});
+          if(typeof t==="string"||t.kind!=="ticket")throw new RoomRejected();
+          state=redeem(old,person,peer,packet,t);
+        }else if(packet.kind==="chat"&&packet.relay){
+          state=await collectRelay(old,person,peer,packet,(source,value)=>
+            cryptoAccount.roomExchange(session,profile,contact(source),source.device,false,value)).catch(()=>{throw new RoomRejected();});
+        }else if(packet.kind==="mirror"){
           if(!available(packet.root,packet.tag))throw new RoomRejected();
           state=await receiveMirror(old,peer,packet,value=>cryptoAccount.communityData(session,profile,"read",value,"channel-history"));
         }else state=packet.kind==="chat"?receiveBatch(old,person,peer,packet):mergeLetter(old,{...peer,packet});
@@ -983,7 +1020,12 @@ export class AccountService {
         if(command.root){
           const k=keeperFor(old,tag,command.root,peer);
           if(!k||!mirrorReady(old,k)||!available(command.root,tag))throw new RoomRejected();
-          packet=await makeMirror(old,k,value=>cryptoAccount.communityData(session,profile,"write",value,"channel-history"));
+          packet=await makeMirror(old,k,value=>cryptoAccount.communityData(session,profile,"write",value,"channel-history"),
+            async batch=>{
+              const inner=await cryptoAccount.roomExchange(session,profile,contact(k.root),k.root.device,true,batch);
+              if(typeof inner!=="string")throw new RoomRejected();
+              return inner;
+            });
         }else packet=s&&readyPacket(old,s);
         if(packet){
           if(packet.kind!=="mirror"&&(host?(!person.primary||!ownRoom(tag)):!available(peer,tag)))throw new RoomRejected();
@@ -1015,7 +1057,7 @@ export class AccountService {
           packet={kind:"chat",tag,epoch:board.epoch,seq:state.sent,entries:[],quit:true};
         }else if(command.connect){
           const board=boardFrom(old,tag,peer);
-          if(!available(peer,tag)||board?.chat===undefined||(!board.cinema?.audience&&!["writer","moderator"].includes(board.role)))throw new RoomRejected();
+          if(!available(peer,tag)||board?.chat===undefined||(!board.cinema?.audience&&!canConnect(board)))throw new RoomRejected();
           const s=streamFor(old,tag,peer,false);
           state={...old,sent:Math.max(old.sent+1,Date.now())};
           packet={kind:"chat",tag,epoch:board.epoch,seq:state.sent,entries:s?.pending.slice(0,8)??[]};
@@ -1058,14 +1100,15 @@ export class AccountService {
         }).catch(()=>window.dispatchEvent(new Event("altnet:copy-paused")));
         guard();
       }
-      if(!envelope)return {state:visible};
+      if(!envelope)return {state:visible,link};
       const {token,peer,tag,packet}=envelope;
       const quit=packet.kind==="chat"&&!!packet.quit;
-      const automatic=packet.kind==="mirror"||packet.kind==="chat"&&!quit||packet.kind==="board"&&packet.chat!==undefined;
+      const automatic=packet.kind==="mirror"||packet.kind==="chat"&&!quit&&!packet.claim||packet.kind==="board"&&packet.chat!==undefined;
       const hash=await digest(token),stream=await digest([owner,peer.id,peer.device,tag,packet.kind].join("|"));
       guard();
-      return {state:visible,prepared:{hash,peer,quit,keeper:packet.kind==="mirror",end:packet.kind==="mirror"&&packet.end,send:async()=>{
+      return {state:visible,ticket:pass,prepared:{hash,peer,quit,keeper:packet.kind==="mirror",end:packet.kind==="mirror"&&packet.end,send:async()=>{
         guard();
+        if(pass&&pass.expires<=Date.now())throw Error("Срок ссылки истёк.");
         if(window.localStorage.getItem(key)!==updated)throw Error("Доступ изменился. Подготовьте версию заново.");
         // Вызов из обработчика нажатия до первого await. Нативная панель
         // проверяет жест, а в анонимном профиле дополнительно запрашивает пароль.

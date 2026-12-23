@@ -1,3 +1,7 @@
+import {useGroupClock} from "../core/communities/useGroupClock";
+import {ManagementPanel,ParticipantSettings} from "./GroupManagement";
+import {allows,canConnect,type Ability} from "../core/communities/management";
+import {previewGroup} from "../core/communities/preview";
 import {ForumBar} from "./GroupForum";
 import {WatchButton} from "./GroupAlerts";
 import type {GroupRow} from "../core/communities/groups";
@@ -34,6 +38,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const [thread,focus]=useState(0),[filter,search]=useState("");
   const [newName,updateName]=useState("");
   const privateGroup="group" in row;
+  const now=useGroupClock(privateGroup);
   const [selected,select]=useState(1),[peerKey,choose]=useState("");
   const [choice,chooseMesh]=useState<boolean>();
   const [liveChoice,changeLive]=useState<boolean>();
@@ -45,7 +50,11 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const room=hosted(state,tag),admin=row.mine&&owner.primary;
   const letter=receivedBoard(state,row);
   const board=letter?.packet.kind==="board"?letter.packet:undefined;
-  const feed=admin?room:board;
+  const marks=accountService.getSnapshot().reputation?.[profile]??[];
+  const peers=owner.contacts.filter(c=>!marks.some(m=>m.id===c.id&&m.mark==="blocked")).flatMap(c=>
+    c.devices.filter(d=>!d.revoked).map(d=>({id:c.id,device:d.id,key:c.id+":"+d.id,label:c.callsign+" · "+d.label+" · "+d.id.slice(0,8)})));
+  const preview=board?.group&&letter?previewGroup(state,board,letter,peers,now):undefined;
+  const feed=admin?room:preview?.feed??board;
   if(!feed||board?.role==="removed")return <div className="cr-note" data-room-access={board?.role??"waiting"}>
     <LockKeyhole size={17}/>{row.mine?"Управление каналами доступно на основном устройстве.":board?
       "Владелец закрыл доступ к каналам. Подписка на страницу сохранена.":
@@ -60,9 +69,6 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const matches=(p:{topic?:number;text:string;author:string})=>(p.topic??0)===tid&&
     (p.author+" "+p.text).toLowerCase().includes(filter.trim().toLowerCase());
   const posts=feed.posts.filter(p=>p.channel===channel?.id&&matches(p));
-  const marks=accountService.getSnapshot().reputation?.[profile]??[];
-  const peers=owner.contacts.filter(c=>!marks.some(m=>m.id===c.id&&m.mark==="blocked")).flatMap(c=>
-    c.devices.filter(d=>!d.revoked).map(d=>({id:c.id,device:d.id,key:c.id+":"+d.id,label:c.callsign+" · "+d.label+" · "+d.id.slice(0,8)})));
   const target=peers.find(x=>x.key===peerKey)??(!peerKey?peers[0]:undefined);
   const peer:Peer|undefined=admin?(target&&{id:target.id,device:target.device}):letter&&{id:letter.id,device:letter.device};
   const grant=peer&&room.members.find(m=>samePeer(m,peer));
@@ -72,13 +78,16 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const stream=peer&&streamFor(state,tag,peer,admin);
   const automatic=admin?room.members.filter(m=>m.chat!==undefined&&streamFor(state,tag,m,true)?.epoch===m.epoch).length:0;
   const chat=admin?automatic>0:board?.chat!==undefined;
-  const canWrite=admin||board?.role==="writer"||board?.role==="moderator";
+  const allowedTo=(k:Ability)=>admin||(board?.access?allows(board.access,k,now):
+    board?.role==="moderator"||board?.role==="writer"&&!(["topics","erase","manage"] as string[]).includes(k));
+  const canWrite=allowedTo("post"),connectable=board&&canConnect(board);
+  const paused=!!board?.access&&board.access.until>now;
   const waiting=stream?.pending.filter(e=>e.channel===channel?.id)??[];
   const links=peer&&board&&stream?(board.links??[]).flatMap(l=>{
     const contact=peers.find(x=>samePeer(x,l));
     return contact?[{contact,link:l,k:keeperFor(state,tag,peer,l)}]:[];
   }):[];
-  const direct=links.flatMap(({contact,k})=>k?.saved.filter(e=>e.channel===channel?.id)
+  const direct=links.flatMap(({contact,k})=>k?.saved.filter(e=>!e.move&&e.channel===channel?.id)
     .map(e=>({...e,key:contact.key+e.id,author:owner.contacts.find(c=>c.id===contact.id)!.callsign}))??[]);
   const recent=[...direct,...waiting.filter(e=>!e.move).map(e=>({...e,key:"w"+e.id,author:owner.callsign}))].filter(matches).sort((a,b)=>a.id-b.id);
   const active=links.filter(x=>x.k?.seen&&x.link.channels.includes(channel?.id)).length;
@@ -160,7 +169,8 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
       stage(prepared);
       const label=peers.find(p=>samePeer(p,dest))?.label;
       tell(action==="stop"?"Остановить обмен с "+label+" и убрать временные копии этой пары?":
-        "Разрешить обмен с "+label+"? Собеседник сможет читать сообщения общих каналов. Резерв открывает только исходное устройство.");
+        "Разрешить обмен с "+label+"? Собеседник сможет читать сообщения общих каналов. "+
+        (privateGroup?"Он также сможет передать владельцу зашифрованную очередь, в том числе ваши голоса, даже если вы офлайн.":"Резерв открывает только исходное устройство."));
     });
   }
   function send(){
@@ -178,8 +188,11 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
     <header><Hash size={20}/><h2>Каналы</h2><span>{admin?"Владелец":board&&roles[board.role]}</span></header>
     {chat&&<div className="cr-live" data-room-live={admin?automatic:stream?"active":"invited"}>
       <span/>Групповой чат · {profile==="fast"?"Yggdrasil":"Tor"}
-      <small>{admin?"Автодоставка · "+automatic:active?"Хранителей · "+active:stream?"Через владельца":canWrite?"Можно подключиться":"Только чтение"}</small>
+      <small>{admin?"Автодоставка · "+automatic:active?"Хранителей · "+active:stream?"Через владельца":connectable&&!paused?"Можно подключиться":"Только чтение"}</small>
     </div>}
+    {admin&&privateGroup&&<ManagementPanel room={room} owner={owner} edit={edit} busy={busy}/>}
+    {paused&&<p role="status">Только чтение до {new Date(board!.access!.until).toLocaleString("ru-RU")}</p>}
+    {board?.group&&!!board.links?.length&&(!board.expires||now>=board.expires)&&<p role="status">Автономный обмен приостановлен. Ждём обновления прав от владельца.</p>}
     {channel&&watch&&!privateGroup&&<CinemaLobby key={channel.id} hub={hub} row={row} channel={channel} watch={watch}/>}
     <div className="cr-grid" data-single={feed.channels.length===1}>
       <nav aria-label="Выбор канала">
@@ -193,7 +206,18 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
         {channel&&<>
           <WatchButton key={"watch"+channel.id} hub={hub} target={{id:row.person.id,tag,channel:channel.id}} feed={feed}/>
           <ForumBar key={draftKey} channel={channel.id} feed={feed} topic={tid} choose={id=>{focus(id);search("");write("");reset();}}
-            write={admin||!!stream&&canWrite} moderator={admin||!!stream&&board?.role==="moderator"} disabled={busy} send={move}/>
+            write={admin||!!stream&&!!connectable&&!paused} allow={allowedTo} disabled={busy} send={move}/>
+          {!!preview?.count&&<small>До сверки с владельцем изменения участников показаны предварительно.</small>}
+          {preview?.drafts.map(({actor,entry})=>{
+            const m=entry.move;
+            if(entry.channel!==channel.id||!m||!("topic" in m?m.topic===tid:tid===0))return null;
+            if(m.kind!=="poll"&&m.kind!=="tasks"&&m.kind!=="topic")return null;
+            return <section className="gc-card gc-preview" key={actor+":"+entry.id}>
+              <small>{actor?owner.contacts.find(c=>c.id===actor)?.callsign:"Вы"} · Ожидает подтверждения</small>
+              <strong>{m.kind==="topic"?"Тема · "+m.name:m.title}</strong>
+              {m.kind!=="topic"&&<ul>{(m.kind==="tasks"?m.items:m.options).map(x=><li key={x}>{x}</li>)}</ul>}
+            </section>;
+          })}
           {board?.declined&&<p role="alert">Последняя доставка содержит отклонённое действие. Проверьте права, состояние темы и список задач.</p>}
           {waiting.some(e=>e.move)&&<small>Ожидают подтверждения · {waiting.filter(e=>e.move).length}</small>}
           <input type="search" className="gc-search" aria-label="Поиск в теме" placeholder="Поиск в теме" value={filter} onChange={e=>search(e.target.value)}/>
@@ -202,7 +226,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
         <Conversation key={channel?.id+":"+tid}>
         {posts.slice(-64).map(post=><article key={post.id} data-room-post>
           <strong dir="auto">{post.author}</strong><p dir="auto">{post.text}</p>
-          {(admin||board?.role==="moderator"&&(!chat||!!stream))&&<button className="an-text-action" disabled={busy}
+          {(admin||allowedTo("erase")&&(!chat||!!stream))&&<button className="an-text-action" disabled={busy}
             onClick={()=>admin?edit({op:"erase",id:post.id}):chat?void move({kind:"erase",id:post.id}):prepare(post.id)}>{admin||chat?"Удалить":"Запросить удаление"}</button>}
         </article>)}
         {recent.map(e=>{
@@ -217,7 +241,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
         {channel&&(admin||letter)&&<RoomFiles key={tag+channel.id} profile={profile} owner={owner} tag={tag} state={state}
           channel={channel.id} root={admin?{id:owner.id,device:owner.deviceId}:{id:letter!.id,device:letter!.device}}/>}
         {admin&&channel&&channel.id!==1&&!feed.posts.some(p=>p.channel===channel.id)&&!tid&&<button className="an-text-action" disabled={busy} onClick={()=>edit({op:"drop",channel:channel.id})}>Удалить пустой канал</button>}
-        {!admin&&chat&&canWrite&&!stream&&!pending&&<button className="cm-btn cm-primary" data-room-connect disabled={busy} onClick={()=>prepare(0,true)}>Подключиться к чату</button>}
+        {!admin&&chat&&connectable&&!stream&&!pending&&<button className="cm-btn cm-primary" data-room-connect disabled={busy} onClick={()=>prepare(0,true)}>Подключиться к чату</button>}
         {channel&&canWrite&&!topic?.closed&&(!tid||admin||stream)&&(admin||!chat||stream)&&<form onSubmit={e=>{e.preventDefault();post();}}>
           <input data-room-text placeholder={topic?"Сообщение в "+topic.name:chat?"Сообщение в #"+channel.name:admin?"Написать в канал":"Предложить сообщение"} aria-label="Сообщение" maxLength={800}
             value={text} onChange={e=>{reset();write(e.target.value);}}/>
@@ -229,6 +253,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
       <summary data-room-storage><ShieldCheck size={16}/> Переписка без владельца
         <small>{links.filter(x=>x.k?.seen).length} из {links.length}</small></summary>
       <p>Выберите проверенный контакт. После согласия обоих устройств сообщения общих каналов пойдут друг другу. Зашифрованные копии хранятся до подтверждения владельцем.</p>
+      {privateGroup&&<p>После обновления прав можно ещё 48 часов обмениваться сообщениями, темами и задачами без владельца. Собеседник может переслать владельцу зашифрованную очередь. Он не увидит ваш выбор в опросах и сообщения недоступных ему каналов.</p>}
       {links.map(({contact,k,link})=><div key={contact.key} className="cr-pair">
         <strong dir="auto">{contact.label}</strong>
         <small>{board?.channels.filter(c=>link.channels.includes(c.id)).map(c=>"#"+c.name).join(" · ")}</small>
@@ -276,7 +301,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
         return <button type="button" className="cm-btn" key={m.id} disabled={busy||!found} aria-pressed={!!peer&&samePeer(peer,m)}
           onClick={()=>{reset();choose(found!.key);setRole(undefined);changeLive(undefined);chooseMesh(undefined);}}>
           <bdi>{owner.contacts.find(c=>c.id===m.id)?.callsign??"Недоступен"}</bdi>
-          <small>{roles[m.role]}{streamFor(state,tag,m,true)?.epoch===m.epoch?" · Автодоставка":""}</small>
+          <small>{roles[m.role]}{streamFor(state,tag,m,true)?.epoch===m.epoch?" · Автодоставка":m.role!=="removed"&&room.group?" · Отправьте приглашение":""}</small>
         </button>;
       })}</div>}
       {!peers.length?<p>Для приглашения добавьте проверенный контакт в этом профиле.</p>:<>
@@ -290,13 +315,15 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
           <select data-room-role aria-label="Новая роль" value={role} onChange={e=>{reset();setRole(e.target.value as Role);}}>{options(!!grant)}</select>
           <button className="cm-btn" data-room-grant disabled={busy||!peer||grant?.role===role&&live===(grant.chat!==undefined)&&mesh===!!grant.mesh||(!grant&&role==="removed")}>Сохранить роль</button>
         </form>
+        {privateGroup&&peer&&<ParticipantSettings key={peer.id+peer.device+role+":"+grant?.epoch} profile={profile} room={room} owner={owner}
+          peer={peer} role={role} edit={edit} busy={busy}/>}
         {role!=="removed"&&!privateGroup&&<label className="cr-toggle"><input data-room-auto type="checkbox" checked={live} disabled={busy}
           onChange={e=>{reset();changeLive(e.target.checked);}}/>Групповой чат с автодоставкой</label>}
         {live&&role!=="reader"&&<label className="cr-toggle"><input data-room-mesh type="checkbox" checked={mesh} disabled={busy}
           onChange={e=>{reset();chooseMesh(e.target.checked);}}/>Разрешить взаимное хранение без владельца</label>}
         {mesh&&<p>Участники этой группы получат идентификаторы профиля и устройства друг друга. Для обмена нужны проверенные контакты и согласие с обеих сторон.</p>}
         <p data-room-granted={grant?.role}>{grant?"Действующая роль · "+roles[grant.role]:"Доступ ещё не выдан"}. {live?
-          "После отправки приглашения новые сообщения передаются автоматически. Авторы и модераторы пишут без предварительной проверки. Читатели только получают сообщения.":
+          "После отправки приглашения новые сообщения передаются автоматически. Доступные действия определяются правами роли.":
           "Передавайте обновления вручную. Автор предлагает сообщения, модератор также может запросить удаление."}</p>
         <p>Исключение закрывает новые публикации. Ранее отправленные копии могут остаться у получателя.</p>
       </>}

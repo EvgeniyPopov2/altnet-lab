@@ -1,6 +1,7 @@
 // Только родительский процесс. В очередь попадает хеш явно выбранной версии.
 // Новая личная отметка не даёт разрешения на отправку другой версии.
 import {permitsMirror} from "../../../ui/altnet-ui/src/core/communities/keepers.ts";
+import {canConnect} from "../../../ui/altnet-ui/src/core/communities/management.ts";
 import {hasRoom} from "../../../ui/altnet-ui/src/core/communities/rooms.ts";
 import {roomExchange,invitation,isPrimaryAccount,contactMeetingKeys,ownTorMeeting,openContactMailbox,sealContactMailbox,sealReputationData,signReputationV2,updateInvitation,sealAccountData}
   from "../../../ui/altnet-ui/src/core/identity/account.ts";
@@ -133,13 +134,20 @@ async function mirrorAllowed(session,live,state,p,body,send){
 // Для закрытой группы основанием служит персональная подписанная версия от
 // проверенного устройства. Одной метки из исходящей команды недостаточно.
 async function roomAllowed(session,p,other,body){
+  if(body.kind==="ticket")return false;
   if(body.kind==="board")return body.group?isPrimaryAccount(session):hasRoom(session.personas.anon,body.tag);
   if(body.kind!=="chat")return hasRoom(other,body.tag);
+  if(body.claim){
+    const t=await roomExchange(session,"anon",other,p.device,false,body.claim);
+    return t.kind==="ticket"&&t.tag===body.tag&&t.seq===body.epoch&&t.expires>Date.now();
+  }
   const letter=p.letters?.find(l=>l.tag===body.tag&&l.kind==="board");
   if(!letter)return false;
   const invite=await roomExchange(session,"anon",other,p.device,false,letter.token);
   return invite.kind==="board"&&invite.epoch===body.epoch&&invite.chat!==undefined&&
-    (body.quit?!!invite.group:(!!invite.group||hasRoom(other,body.tag))&&["writer","moderator"].includes(invite.role))&&
+    (body.quit?!!invite.group:(!!invite.group||hasRoom(other,body.tag))&&canConnect(invite))&&
+    (!body.relay||invite.group&&invite.expires>Date.now()&&invite.links?.some(l=>
+      l.id===body.relay.author.id&&l.device===body.relay.author.device))&&
     body.entries.every(e=>invite.channels.some(c=>c.id===e.channel));
 }
 export async function planMailAction(session,row,state,d,generate,guard){
@@ -210,9 +218,9 @@ export async function planMailAction(session,row,state,d,generate,guard){
     const other=live.cards.anon.find(x=>x.id===p.issuer);
     const body=await roomExchange(session,"anon",other,p.device,true,d.packet);
     check(body.tag===d.id);
-    const automatic=body.kind==="mirror"||body.kind==="chat"&&!body.quit||body.kind==="board"&&body.chat!==undefined;
+    const automatic=body.kind==="mirror"||body.kind==="chat"&&!body.quit&&!body.claim||body.kind==="board"&&body.chat!==undefined;
     if(body.kind==="mirror"){
-      check(d.chat===(body.end?"stop":"mirror")&&!body.entries.length&&!body.copies.length&&await mirrorAllowed(session,live,state,p,body,true));
+      check(d.chat===(body.end?"stop":"mirror")&&!body.entries.length&&!body.copies.length&&!body.parcel&&await mirrorAllowed(session,live,state,p,body,true));
     }else{
       check(await roomAllowed(session,p,other,body));
       check(automatic?d.chat==="on":!d.chat);
@@ -405,7 +413,7 @@ export async function applyMailEvent(session,row,state,event,signal){
       check(isPrimaryAccount(session)&&!!body.group===!!prior.group&&await roomAllowed(session,p,other,body)&&body.role===prior.role&&
         body.chat!==undefined&&body.chat>=prior.chat);
     }else{
-      check(body.kind==="chat"&&!body.quit&&await roomAllowed(session,p,other,body));
+      check(body.kind==="chat"&&!body.quit&&!body.claim&&await roomAllowed(session,p,other,body));
     }
     signal.throwIfAborted();
     if(prior.seq===body.seq){
@@ -436,9 +444,10 @@ export async function applyMailEvent(session,row,state,event,signal){
     const other=live.cards.anon.find(x=>x.id===p.issuer);
     const body=await roomExchange(session,"anon",other,p.device,false,event.token);
     const {tag,kind,seq}=body;
+    if(kind==="ticket")return null;
     if(kind==="mirror"){
       if(!await mirrorAllowed(session,live,state,p,body,false))return null;
-      if(body.entries.length||body.copies.length){
+      if(body.entries.length||body.copies.length||body.parcel){
         const approved=p.jobs.find(j=>j.kind==="community"&&j.id===tag&&j.automatic);
         if(!approved)return null;
         const prior=await roomExchange(session,"anon",other,p.device,true,approved.token);
