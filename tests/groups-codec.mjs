@@ -4,6 +4,7 @@ import {createInterface} from "node:readline";
 import {createServer,connect,isIPv6} from "node:net";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
+import {channelTargets} from "../ui/altnet-ui/src/core/communities/channelFiles";
 import {ticket} from "../ui/altnet-ui/src/core/communities/management";
 import {previewGroup} from "../ui/altnet-ui/src/core/communities/preview";
 import {hello,sentMirror,makeMirror,receiveMirror,keeperFor} from "../ui/altnet-ui/src/core/communities/keepers";
@@ -15,7 +16,7 @@ import {enrollGroup,watchRoom} from "../ui/altnet-ui/src/core/communities/groups
 import {defaults,eventRows,notify} from "../ui/altnet-ui/src/core/communities/alerts";
 const tag="c123456789012345",peer=({person,device})=>({id:person.id,device});
 let i,ips,profile,onion,port,session,owner,peers,server,s=emptyRooms();
-let vault,secret,frozen,sidePort,sideOnion;
+let helper,vault,secret,frozen,sidePort,sideOnion;
 const packets=[],answers=[];
 const host=()=>hosted(s,tag);
 const edit=e=>{s=applyEdit(s,owner,tag,e);};
@@ -385,6 +386,137 @@ async function autonomy(q){
       for(const action of ["claim","pause","resume","policy","denied","pin"])assert(host().log.some(l=>l.action===action));
       return publishMesh();
     }
+    case "extra":{
+      const name="Маяк";
+      helper=(await createAccount({name,callsign:name,fastName:name,fastCallsign:name,password:randomUUID(),deviceName:"Стенд"})).session;
+      return {person:helper.personas[profile],device:helper.deviceIds[profile]};
+    }
+    case "admissions":{
+      peers.push(q.extra);
+      owner={...owner,contacts:[...owner.contacts,q.extra.person]};
+      edit({op:"delegate",peer:me(1),allow:["admit","review","restrict"]});
+      edit({op:"issue",peer:me(3),role:"writer",review:true,minutes:60,nonce:randomUUID()});
+      packets[2]=await seal(3,ticket(host(),host().passes[0]));
+      return true;
+    }
+    case "applicant":{
+      const claim=await wire("B2");
+      await assert.rejects(open(0,claim));
+      const exchange=(send,value)=>roomExchange(helper,profile,peers[0].person,root().device,send,value);
+      const t=await exchange(false,claim);
+      assert(t.review&&t.kind==="ticket");
+      const b={kind:"chat",claim,tag,epoch:t.epoch,seq:Date.now(),entries:[]};
+      assert.equal(await wire("R2"+await exchange(true,b)),"ok");
+      return true;
+    }
+    case "pending":{
+      const p=await open(3,answers[2]);
+      const t=await roomExchange(session,profile,peers[3].person,peers[3].device,true,p.claim);
+      s=redeem(s,owner,me(3),p,t);
+      assert.equal(s,redeem(s,owner,me(3),p,t));
+      assert(!host().members.some(m=>m.id===me(3).id));
+      const desk=snapshotFor(host(),me(1)).desk;
+      assert.equal(desk.requests.length,1);
+      assert(!JSON.stringify(desk).includes(me(3).id));
+      assert(!snapshotFor(host(),me(2)).desk);
+      return publishMesh();
+    }
+    case "admit":{
+      const b=await readBoard(),d=b.desk;
+      assert.equal(d.requests[0].name,"Маяк");
+      s=enqueueText(s,tag,root(),1,"",0,undefined,{kind:"admit",id:d.requests[0].id,accept:true,revision:d.revision});
+      await toOwner();return true;
+    }
+    case "accepted":{
+      await collect(1);
+      assert.equal(snapshotFor(host(),me(3)).role,"writer");
+      assert(!host().passes.length);
+      // Вторая должность выдана только владельцем. Её набор прав отличается.
+      edit({op:"grant",peer:me(3),role:"moderator"});
+      edit({op:"delegate",peer:me(3),allow:["admit"]});
+      assert.equal(host().members.filter(m=>m.office).length,2);
+      edit({op:"guard",strict:true});
+      return publishMesh();
+    }
+    case "flood":{
+      const b=await readBoard();
+      assert(!b.desk&&b.strict);
+      for(const text of ["Реклама","РЕКЛАМА","Не должно пройти"])s=enqueueText(s,tag,root(),1,text);
+      await toOwner();return true;
+    }
+    case "guarded":{
+      await collect(2);
+      assert(host().log.some(l=>l.action==="spam"));
+      assert(host().members.find(m=>m.id===me(2).id).pause.until>Date.now());
+      assert.equal(host().posts.filter(p=>p.text.toLowerCase()==="реклама").length,1);
+      const log=host().log;
+      const refusals=log.filter(l=>l.action==="denied"&&l.actor===me(2).id);
+      assert(refusals.length>0&&refusals.every((l,j)=>!j||l.at-refusals[j-1].at>=60000));
+      const muted=channelTargets(s,owner,root(),tag,1).find(x=>x.id===me(2).id);
+      assert(muted.canSend&&!muted.canReceive);
+      assert(!host().posts.some(p=>p.text==="Не должно пройти"));
+      const b=snapshotFor(host(),me(3));
+      s=activate(s,me(3),b);
+      packets[2]=await seal(3,b);
+      return true;
+    }
+    case "complain":{
+      const exchange=(send,value)=>roomExchange(helper,profile,peers[0].person,root().device,send,value);
+      const packet=await exchange(false,await wire("B2"));
+      assert.deepEqual(packet.desk.allow,["admit"]);
+      let state=mergeLetter(emptyRooms(),{...root(),packet});
+      state=activate(state,root(),{kind:"chat",tag,epoch:packet.epoch,seq:1,entries:[]});
+      const post=packet.posts.find(p=>p.text==="Реклама");
+      state=enqueueText(state,tag,root(),1,"",0,undefined,{kind:"report",id:post.id,reason:"spam"});
+      const batch=readyPacket(state,streamFor(state,tag,root(),false));
+      assert.equal(await wire("R2"+await exchange(true,batch)),"ok");return true;
+    }
+    case "privateReport":{
+      const p=await open(3,answers[2]);
+      s=receiveBatch(s,owner,me(3),p);
+      assert.equal(receiveBatch(s,owner,me(3),p),s);
+      assert.equal(host().reports.length,1);
+      const d=snapshotFor(host(),me(1)).desk;
+      assert(d.reports.length===1&&!JSON.stringify(d).includes(me(3).id));
+      assert(!d.reports[0].by&&!snapshotFor(host(),me(2)).receipts);
+      assert.equal(snapshotFor(host(),me(3)).desk.reports.length,0);
+      return publishMesh();
+    }
+    case "quiet":{
+      const b=await readBoard();
+      const meHere={...peers[2].person,deviceId:me(2).device,contacts:[peers[0].person]};
+      const dest=channelTargets(s,meHere,root(),tag,1).find(x=>x.id===root().id);
+      assert(b.access.until>Date.now()&&dest.canReceive&&!dest.canSend&&!b.desk&&!b.receipts);
+      assert(!JSON.stringify(b).includes("Маяк"));
+      return true;
+    }
+    case "moderate":{
+      const d=(await readBoard()).desk;
+      assert.equal(d.reports[0].reason,"spam");
+      s=enqueueText(s,tag,root(),1,"",0,undefined,{kind:"review",id:d.reports[0].id,revision:d.revision,result:"erase"});
+      await toOwner();return true;
+    }
+    case "revoked":{
+      edit({op:"delegate",peer:me(1),allow:[]});
+      await collect(1);
+      assert(host().reports[0].state==="open"&&host().posts.some(p=>p.text==="Реклама"));
+      edit({op:"delegate",peer:me(1),allow:["review","restrict"]});
+      return publishMesh();
+    }
+    case "resolved":{
+      await collect(1);
+      assert(!host().posts.some(p=>p.text==="Реклама")&&host().reports[0].state==="erase");
+      for(const action of ["delegate","request","approve","spam","report","revoke","uphold"])assert(host().log.some(l=>l.action===action));
+      packets[2]=await seal(3,snapshotFor(host(),me(3)));
+      await persist();return true;
+    }
+    case "receiptReport":{
+      const b=await roomExchange(helper,profile,peers[0].person,root().device,false,await wire("B2"));
+      assert.equal(b.receipts[0].state,"erase");
+      assert(!b.reports&&!b.log&&!b.posts.some(p=>p.text==="Реклама"));
+      lockAccount(helper);helper=undefined;
+      return true;
+    }
     case "finish":{
       const b=await readBoard();
       assert.equal(streamFor(s,tag,root(),false).pending.length,0);
@@ -415,6 +547,6 @@ async function main(){
       try{console.log(JSON.stringify(await step(JSON.parse(line))));}
       catch(e){console.log(JSON.stringify({error:e.name,location:e.stack.split("\n").filter(l=>l.trim().startsWith("at ")).slice(0,4)}));}
     }
-  }finally{server?.close();if(session)lockAccount(session);}
+  }finally{server?.close();if(helper)lockAccount(helper);if(session)lockAccount(session);}
 }
 main().catch(()=>process.exitCode=1);

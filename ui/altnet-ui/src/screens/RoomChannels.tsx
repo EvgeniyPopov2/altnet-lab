@@ -1,4 +1,6 @@
 import {useGroupClock} from "../core/communities/useGroupClock";
+import {AdminTools,PostActions} from "./GroupGovernance";
+import {outcomes,type Control} from "../core/communities/governance";
 import {ManagementPanel,ParticipantSettings} from "./GroupManagement";
 import {allows,canConnect,type Ability} from "../core/communities/management";
 import {previewGroup} from "../core/communities/preview";
@@ -89,7 +91,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   }):[];
   const direct=links.flatMap(({contact,k})=>k?.saved.filter(e=>!e.move&&e.channel===channel?.id)
     .map(e=>({...e,key:contact.key+e.id,author:owner.contacts.find(c=>c.id===contact.id)!.callsign}))??[]);
-  const recent=[...direct,...waiting.filter(e=>!e.move).map(e=>({...e,key:"w"+e.id,author:owner.callsign}))].filter(matches).sort((a,b)=>a.id-b.id);
+  const recent=[...direct,...waiting.filter(e=>!e.move&&!e.control).map(e=>({...e,key:"w"+e.id,author:owner.callsign}))].filter(matches).sort((a,b)=>a.id-b.id);
   const active=links.filter(x=>x.k?.seen&&x.link.channels.includes(channel?.id)).length;
   const remote=status?.peers.find(p=>p.issuer===peer?.id&&p.device===peer.device&&p.cards&&p.state==="paired");
   const job=remote?.roomJobs?.find(j=>j.tag===tag);
@@ -109,7 +111,9 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
       if(edit.op==="channel"){rename("");switchChannel(hosted(result.state,tag).seq);}
       if(edit.op==="rename")updateName("");
       if(edit.op==="post")write("");
-      if(edit.op==="grant"){
+      if(edit.op==="decide"&&edit.decision.kind==="admit"){
+        tell(edit.decision.accept?"Заявка одобрена. Выберите участника и отправьте ему первую версию каналов.":"Заявка отклонена. Ссылка больше не действует.");
+      }else if(edit.op==="grant"){
         setRole(undefined);changeLive(undefined);chooseMesh(undefined);
         tell(!peers.some(x=>samePeer(x,edit.peer))?"Доступ отозван локально. Устройство недоступно для уведомления.":"Роль сохранена. Подготовьте и отправьте "+(edit.role==="removed"?"отзыв.":"приглашение."));
       }else if(!automatic)tell("Сохранено у вас. Чтобы обновить каналы у участника, передайте ему новую версию.");
@@ -133,6 +137,16 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
       return true;
     }catch(e){fail(e instanceof Error?e.message:"Не удалось сохранить.");return false;}
     finally{wait(false);}
+  }
+  const actions=stream?.pending.flatMap(e=>e.control?[e.control.id]:[])??[];
+  function submitControl(control:Control){
+    if(!peer||!channel||!board||!stream||busy||admin)return;
+    const dest=control.kind==="admit"||control.kind==="review"?1:channel.id;
+    reset();
+    void perform(async()=>{
+      await accountService.rooms(profile,owner.id,{op:"say",tag,peer,channel:dest,text:"",control});
+      tell("Действие в очереди. Ждём подтверждения владельца.");
+    });
   }
   function post(){
     if(busy||!text.trim()||!channel||topic?.closed)return;
@@ -191,6 +205,14 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
       <small>{admin?"Автодоставка · "+automatic:active?"Хранителей · "+active:stream?"Через владельца":connectable&&!paused?"Можно подключиться":"Только чтение"}</small>
     </div>}
     {admin&&privateGroup&&<ManagementPanel room={room} owner={owner} edit={edit} busy={busy}/>}
+    {!admin&&board?.desk&&!paused&&board.expires!>now&&(stream?
+      <AdminTools desk={{...board.desk,requests:board.desk.requests.filter(r=>r.expires>now)}} pending={actions} send={submitControl} busy={busy} erase={allowedTo("erase")}/>:
+      <p>Вам выданы полномочия администратора. Подключитесь к чату, чтобы рассматривать обращения.</p>)}
+    {!admin&&board?.desk&&board.expires!<=now&&<p role="status">Для управления группой обновите права у владельца.</p>}
+    {!!board?.receipts?.length&&<div className="gc-admin"><details>
+      <summary>Мои жалобы · {board.receipts.length}</summary>
+      {board.receipts.slice().reverse().map(r=><p key={r.post}>№ {r.post} · {outcomes[r.state]}</p>)}
+    </details></div>}
     {paused&&<p role="status">Только чтение до {new Date(board!.access!.until).toLocaleString("ru-RU")}</p>}
     {board?.group&&!!board.links?.length&&(!board.expires||now>=board.expires)&&<p role="status">Автономный обмен приостановлен. Ждём обновления прав от владельца.</p>}
     {channel&&watch&&!privateGroup&&<CinemaLobby key={channel.id} hub={hub} row={row} channel={channel} watch={watch}/>}
@@ -218,7 +240,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
               {m.kind!=="topic"&&<ul>{(m.kind==="tasks"?m.items:m.options).map(x=><li key={x}>{x}</li>)}</ul>}
             </section>;
           })}
-          {board?.declined&&<p role="alert">Последняя доставка содержит отклонённое действие. Проверьте права, состояние темы и список задач.</p>}
+          {board?.declined&&<p role="alert">Часть действий отклонена. Проверьте права, ограничения антиспама и актуальность записи.</p>}
           {waiting.some(e=>e.move)&&<small>Ожидают подтверждения · {waiting.filter(e=>e.move).length}</small>}
           <input type="search" className="gc-search" aria-label="Поиск в теме" placeholder="Поиск в теме" value={filter} onChange={e=>search(e.target.value)}/>
         </>}
@@ -226,6 +248,9 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
         <Conversation key={channel?.id+":"+tid}>
         {posts.slice(-64).map(post=><article key={post.id} data-room-post>
           <strong dir="auto">{post.author}</strong><p dir="auto">{post.text}</p>
+          {board&&stream&&"reportable" in post&&post.reportable&&!paused&&!admin&&
+            <PostActions now={now} board={board} post={post} busy={busy} pending={actions.includes(post.id)} send={submitControl}/>}
+
           {(admin||allowedTo("erase")&&(!chat||!!stream))&&<button className="an-text-action" disabled={busy}
             onClick={()=>admin?edit({op:"erase",id:post.id}):chat?void move({kind:"erase",id:post.id}):prepare(post.id)}>{admin||chat?"Удалить":"Запросить удаление"}</button>}
         </article>)}
@@ -252,6 +277,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
     {!!links.length&&<details className="cr-backup">
       <summary data-room-storage><ShieldCheck size={16}/> Переписка без владельца
         <small>{links.filter(x=>x.k?.seen).length} из {links.length}</small></summary>
+      {links.some(l=>(l.k?.filter?.until??0)>now)&&<p role="status">Антиспам приостановил показ частых публикаций до сверки с владельцем.</p>}
       <p>Выберите проверенный контакт. После согласия обоих устройств сообщения общих каналов пойдут друг другу. Зашифрованные копии хранятся до подтверждения владельцем.</p>
       {privateGroup&&<p>После обновления прав можно ещё 48 часов обмениваться сообщениями, темами и задачами без владельца. Собеседник может переслать владельцу зашифрованную очередь. Он не увидит ваш выбор в опросах и сообщения недоступных ему каналов.</p>}
       {links.map(({contact,k,link})=><div key={contact.key} className="cr-pair">

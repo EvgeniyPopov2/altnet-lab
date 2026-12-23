@@ -148,7 +148,10 @@ async function roomAllowed(session,p,other,body){
     (body.quit?!!invite.group:(!!invite.group||hasRoom(other,body.tag))&&canConnect(invite))&&
     (!body.relay||invite.group&&invite.expires>Date.now()&&invite.links?.some(l=>
       l.id===body.relay.author.id&&l.device===body.relay.author.device))&&
-    body.entries.every(e=>invite.channels.some(c=>c.id===e.channel));
+    body.entries.every(e=>invite.channels.some(c=>c.id===e.channel)&&
+      // Читатель подключается для жалоб. Текст, администрирование
+      // и создание карточек через этот допуск запрещены.
+      (invite.role!=="reader"||e.control?.kind==="report"||e.move?.kind==="vote"||e.move?.kind==="tick"));
 }
 export async function planMailAction(session,row,state,d,generate,guard){
   const live=await readBook(session,row),now=seconds();

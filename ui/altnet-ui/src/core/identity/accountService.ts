@@ -32,13 +32,14 @@ import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJour
 
 export type KeeperGroups={strict:boolean;refresh?:boolean;devices:Record<string,{network:number;machine:number;metered?:boolean}>};
 
+import type {Control} from "../communities/governance";
 import {ticket,linkPrefix,canConnect,type MemberRole,type Ticket} from "../communities/management";
 import {collectRelay,redeem,audiencePulse} from "../communities/rooms";
 import {enrollGroup,joined,watchRoom} from "../communities/groups";
 import type {RoomKey,Settings} from "../communities/alerts";
 import type {Move} from "../communities/forum";
 type RoomCommand=
-  | {op:"issueLink";tag:string;peer:Peer;role:MemberRole;minutes:number}
+  | {op:"issueLink";review?:true;tag:string;peer:Peer;role:MemberRole;minutes:number}
   | {op:"useLink";peer:Peer;link:string}
   | {op:"joinGroup";tag:string;peer:Peer;epoch:number;accept:boolean}
   | {op:"watch";key:RoomKey;seen?:number;settings?:Settings}
@@ -47,7 +48,7 @@ type RoomCommand=
   | {op:"incoming";id:string;device:string;token:string}
   | {op:"enable";peer:Peer;packet:Board|Batch|Mirror}
   | {op:"restore";tag:string;peer:Peer;root:Peer}
-  | {op:"say";tag:string;peer:Peer;channel:number;text:string;topic?:number;move?:Move}
+  | {op:"say";tag:string;peer:Peer;channel:number;text:string;topic?:number;move?:Move;control?:Control}
   | {op:"sync";tag:string;peer:Peer;host:boolean;root?:Peer}
   | {op:"prepare";tag:string;peer:Peer;quit?:true;root?:Peer;end?:boolean;connect?:boolean;reply?:{channel:number;text:string;remove:number}};
 export type RoomDispatch={peer:Peer;quit?:boolean;keeper?:boolean;end?:boolean;hash:string;send:()=>Promise<void>};
@@ -941,12 +942,15 @@ export class AccountService {
         return b?.group?b.role!=="removed"&&joined(old,peer,tag,b.epoch):hasRoom(c,tag);
       };
       const ownRoom=(tag:string)=>!!hosted(old,tag).group||hasRoom(person,tag);
+      // Владелец повторно проверяет доступность адресата при решении администратора.
+      const eligible=()=>({...person,contacts:person.contacts.filter(c=>
+        !live.book.reputation?.[profile].some(m=>m.id===c.id&&m.mark==="blocked"))});
       let envelope:{token:string;peer:Peer;tag:string;packet:Packet}|undefined;
       let link:string|undefined,pass:Ticket|undefined;
       if(command?.op==="issueLink"){
         const {tag,peer,minutes,role}=command;
         const other=contact(peer);
-        state=applyEdit(old,person,tag,{op:"issue",peer,minutes,role,nonce:crypto.randomUUID()});
+        state=applyEdit(old,person,tag,{op:"issue",peer,minutes,role,review:command.review,nonce:crypto.randomUUID()});
         const h=hosted(state,tag);
         const t=ticket(h,h.passes!.find(x=>samePeer(x,peer))!);
         const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,t);
@@ -976,7 +980,7 @@ export class AccountService {
         if(command.edit.op==="issue")throw new RoomRejected();
         if(command.edit.op==="screen"&&command.edit.broadcast&&profile!=="fast")throw new RoomRejected();
         if((command.edit.op==="grant"&&command.edit.role!=="removed")||command.edit.op==="review")contact(command.edit.peer);
-        state=applyEdit(old,person,command.tag,command.edit);
+        state=applyEdit(old,command.edit.op==="decide"?eligible():person,command.tag,command.edit);
       }else if(command?.op==="incoming"){
         const {id,device,token}=command;
         const peer={id,device},other=contact(peer);
@@ -989,12 +993,12 @@ export class AccountService {
           if(typeof t==="string"||t.kind!=="ticket")throw new RoomRejected();
           state=redeem(old,person,peer,packet,t);
         }else if(packet.kind==="chat"&&packet.relay){
-          state=await collectRelay(old,person,peer,packet,(source,value)=>
+          state=await collectRelay(old,eligible(),peer,packet,(source,value)=>
             cryptoAccount.roomExchange(session,profile,contact(source),source.device,false,value)).catch(()=>{throw new RoomRejected();});
         }else if(packet.kind==="mirror"){
           if(!available(packet.root,packet.tag))throw new RoomRejected();
           state=await receiveMirror(old,peer,packet,value=>cryptoAccount.communityData(session,profile,"read",value,"channel-history"));
-        }else state=packet.kind==="chat"?receiveBatch(old,person,peer,packet):mergeLetter(old,{...peer,packet});
+        }else state=packet.kind==="chat"?receiveBatch(old,eligible(),peer,packet):mergeLetter(old,{...peer,packet});
       }else if(command?.op==="enable"){
         contact(command.peer);
         if(command.packet.kind==="mirror"){
@@ -1012,7 +1016,7 @@ export class AccountService {
       }else if(command?.op==="say"){
         const {tag,peer,channel,text}=command;
         if(!available(peer,tag))throw Error("Сервер недоступен.");
-        state=enqueueText(old,tag,peer,channel,text,command.topic,command.move);
+        state=enqueueText(old,tag,peer,channel,text,command.topic,command.move,command.control);
       }else if(command?.op==="sync"){
         const {tag,peer,host}=command,other=contact(peer);
         const s=streamFor(old,tag,peer,host);

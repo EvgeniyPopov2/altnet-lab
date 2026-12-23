@@ -319,6 +319,23 @@ describe("Почтовый ящик Tor",()=>{
       await b.receive(event(await board(4,"removed")));
       expect((await b.routes()).routes[0].jobs).toEqual([]);
       expect(await queue(b,vote)).toBe("invalid");
+      await b.action("cardsOn");
+      const reader=await roomExchange(a.own.session,"anon",b.own.session.personas.anon,a.peer.device,true,{
+        kind:"board",seq:now,epoch:now,role:"reader",tag,group,posts:[],channels:[{name:"Общий",id:1,min:"reader"}],
+        access:{revision:1,allow:[],until:0},chat:0,expires:now+48*3600000,
+      });
+      await b.receive(event(reader));
+      const sendAsReader=(seq,entries)=>roomExchange(b.own.session,"anon",a.own.session.personas.anon,b.peer.device,true,{
+        kind:"chat",tag,seq,epoch:now,entries,
+      });
+      const grant=await sendAsReader(now+1,[]);
+      expect(await queue(b,grant)).toBe("unchanged");
+      await b.receive({type:"saved",index:0,hash:event(grant).hash});
+      const entry={id:now+2,text:"Действие",policy:1,channel:1};
+      const submit=async e=>b.receive(event(await sendAsReader(entry.id,[{...entry,...e}]),"channel"));
+      await expect(submit({text:"Не разрешено"})).rejects.toThrow();
+      await expect(submit({control:{kind:"admit",id:1,revision:1,accept:true}})).rejects.toThrow();
+      expect(await submit({control:{kind:"report",id:1,reason:"spam"}})).toBe("channel");
       await a.vault.close();await b.vault?.close();
     },false),false);
   },60000);

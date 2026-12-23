@@ -93,7 +93,11 @@ for(const [kind,browser] of Object.entries({chromium,firefox})){
     g.on("pageerror",e=>errors.push(e.message));
     try{
       await register(g,"Маяк","Сигнал");
-      await invitation(p,g);
+      const r=await client.newPage({locale:"ru-RU",viewport:{width:1360,height:910},reducedMotion:"reduce"});
+      r.setDefaultTimeout(9000);
+      r.on("pageerror",e=>errors.push(e.message));
+      await register(r,"Долина","Луна");
+      await invitation(p,g,r);
     }catch(error){
       console.error("Участник",await g.locator("[data-group-chat]").innerText({timeout:500}).catch(()=>"Группа недоступна"));
       throw error;
@@ -109,8 +113,7 @@ for(const [kind,browser] of Object.entries({chromium,firefox})){
 
 // Между изолированными профилями переносится только штатный зашифрованный
 // конверт. Проверка реальных сетевых маршрутов выполняется в verify-groups.py.
-async function invitation(host,guest){
-  const button=(page,name)=>page.getByRole("button",{name,exact:true});
+async function trust(host,guest){
   for(const [from,to] of [[host,guest],[guest,host]]){
     const card=await from.evaluate(async()=>{
       const {accountService:a}=await import("/src/core/identity/accountService.ts");
@@ -121,6 +124,11 @@ async function invitation(host,guest){
       await a.trustContact("anon",token,id);
     },card);
   }
+}
+
+async function invitation(host,guest,reader){
+  await trust(host,guest);
+  const button=(page,name)=>page.getByRole("button",{name,exact:true});
   async function relay(from,to,quit=false){
     await from.evaluate(async()=>{
       const {accountService:a}=await import("/src/core/identity/accountService.ts");
@@ -199,7 +207,25 @@ async function invitation(host,guest){
   await guest.getByLabel("Вставьте ссылку").fill(link);
   await button(guest,"Проверить ссылку").click();
   await guest.locator(".gc-join").getByText("Волна",{exact:true}).waitFor();
+  await guest.getByText(/Вход после одобрения/).waitFor();
   await relay(guest,host,"claim");
+  await host.locator("[data-gc-applications] summary").filter({hasText:"· 1"}).click();
+  assert.equal(await host.locator("[data-room-granted=writer]").count(),0);
+  await host.locator("summary").filter({hasText:"Антиспам"}).click();
+  await host.locator(".gc-modes button").filter({hasText:"Строгий"}).click();
+  await host.locator(".gc-modes button[aria-pressed=true]").filter({hasText:"Строгий"}).waitFor();
+  for(const width of [1360,320]){
+    await host.setViewportSize({width,height:850});
+    await host.locator("[data-gc-applications]").evaluate(e=>e.scrollIntoView({block:"start"}));
+    const visible=host.locator(".gc-admin").first();
+    assert(await visible.evaluate(e=>[e,...e.querySelectorAll(".gc-case,.gc-modes,details[open]")].every(x=>
+      x.getBoundingClientRect().right<=innerWidth+1&&x.scrollWidth<=x.clientWidth+1)));
+    if(folder)await host.screenshot({path:join(folder,host.context().browser().browserType().name()+"-requests-"+width+".png"),animations:"disabled"});
+  }
+  await button(host,"Одобрить").click();
+  await host.setViewportSize({width:1360,height:910});
+  await host.locator("summary").filter({hasText:"Антиспам"}).click();
+  await host.locator("[data-gc-applications] summary").click();
   await host.locator("[data-room-granted=writer]").waitFor();
   await host.locator("summary").filter({hasText:"Временно ограничить"}).click();
   await button(host,"Ограничить запись").click();
@@ -208,7 +234,7 @@ async function invitation(host,guest){
   await host.getByLabel("Создавать опросы").uncheck();await button(host,"Сохранить права").click();
   await host.locator(".gc-history").getByText(/Изменены права роли/).waitFor({state:"attached"});
   await host.locator("summary").filter({hasText:"Журнал модерации"}).click();
-  assert.equal(await host.locator(".gc-history").getByText(/Ссылка использована/).count(),1);
+  assert.equal(await host.locator(".gc-history").getByText(/Заявка одобрена/).count(),1);
   await host.locator(".gc-admin").first().evaluate(e=>e.scrollIntoView({block:"start"}));
   if(folder)await host.screenshot({path:join(folder,host.context().browser().browserType().name()+"-management.png"),animations:"disabled"});
   await host.setViewportSize({width:320,height:820});
@@ -233,4 +259,85 @@ async function invitation(host,guest){
   assert.equal(await button(guest,"Опрос").count(),0);
   await button(guest,"Список задач").waitFor();
   console.log("Одноразовая ссылка, срок, журнал, снятие ограничения и настройка роли OK");
+  // Третий профиль получает только каналы читателя, сообщает о публикации
+  // и видит собственную квитанцию после решения владельца.
+  async function deliverPending(page){
+    const packet=await page.evaluate(async()=>{
+      const {accountService:a}=await import("/src/core/identity/accountService.ts");
+      const own=a.getSnapshot().profiles.anon;
+      const {state}=await a.rooms("anon",own.id);
+      const letter=state.inbox.find(x=>x.packet.group?.name==="Волна");
+      const {prepared}=await a.rooms("anon",own.id,{op:"prepare",tag:letter.packet.tag,peer:{id:letter.id,device:letter.device},connect:true});
+      const mailbox=a.mailbox;
+      let envelope;
+      a.mailbox=async action=>{
+        if(action.op!=="queue")return mailbox.call(a,action);
+        envelope={id:own.id,device:own.deviceId,token:action.packet};
+        return "unchanged";
+      };
+      try{await prepared.send();return envelope;}finally{a.mailbox=mailbox;}
+    });
+    await host.evaluate(async delivery=>{
+      const {accountService:a}=await import("/src/core/identity/accountService.ts");
+      await a.rooms("anon",a.getSnapshot().profiles.anon.id,{op:"incoming",...delivery});
+    },packet);
+  }
+  await guest.locator("[data-room-text]").fill("Проверка жалобы");
+  await guest.locator("[data-room-post-add]").click();
+  await guest.locator("[data-room-waiting]").waitFor();
+  await deliverPending(guest);
+  await host.locator("[data-room-post]").filter({hasText:"Проверка жалобы"}).waitFor();
+  await trust(host,reader);
+  await host.locator("[data-room-peer]").selectOption({index:1});
+  await host.locator("[data-room-role]").selectOption("reader");
+  await host.locator("[data-room-grant]").click();
+  await host.locator("[data-room-prepare]").click();
+  await relay(host,reader);
+  await reader.locator("[data-group-row]").filter({hasText:"Волна"}).click();
+  await button(reader,"Принять приглашение").click();
+  await reader.locator("[data-room-connect]").click();
+  await relay(reader,host);
+  await reader.locator("summary").filter({hasText:"Пожаловаться"}).click();
+  assert.equal(await reader.locator("[data-room-text]").count(),0);
+  await reader.getByLabel("Причина жалобы").selectOption("fraud");
+  await button(reader,"Отправить жалобу").click();
+  await reader.getByText("Действие в очереди",{exact:true}).waitFor();
+  await deliverPending(reader);
+  await host.locator("[data-gc-reports] summary").filter({hasText:"· 1"}).click();
+  await host.locator("[data-gc-reports]").getByText("Мошенничество").waitFor();
+  await host.locator("[data-gc-reports]").evaluate(e=>e.scrollIntoView({block:"start"}));
+  if(folder)await host.screenshot({path:join(folder,host.context().browser().browserType().name()+"-reports-320.png"),animations:"disabled"});
+  await button(host,"Удалить сообщение").click();
+  await host.locator("[data-gc-reports] summary").filter({hasText:"· 0"}).waitFor();
+  assert.equal(await host.locator("[data-room-post]").count(),0);
+  await host.locator("[data-room-prepare]").click();
+  await relay(host,reader);
+  await reader.locator("summary").filter({hasText:"Мои жалобы"}).click();
+  await reader.getByText(/Сообщение удалено/).waitFor();
+  assert.equal(await reader.locator("[data-room-post]").count(),0);
+  await host.locator("[data-room-peer]").selectOption({index:0});
+  await host.locator("[data-room-role]").selectOption("moderator");
+  await host.locator("[data-room-grant]").click();
+  await host.locator("summary").filter({hasText:"Полномочия администратора"}).click();
+  await host.getByLabel("Рассматривать заявки").check();
+  await host.getByLabel("Разбирать жалобы").check();
+  await button(host,"Сохранить полномочия").click();
+  await host.locator("[data-gc-admins] summary").filter({hasText:"· 1"}).click();
+  await host.locator("[data-room-prepare]").click();
+  await relay(host,guest);
+  await button(guest,"Принять приглашение").click();
+  await guest.locator("[data-room-connect]").click();
+  await relay(guest,host);
+  await guest.locator(".gc-desk [data-gc-applications]").waitFor();
+  await guest.locator(".gc-desk [data-gc-reports]").waitFor();
+  assert.equal(await guest.locator("[data-gc-admins]").count(),0);
+  assert.equal(await guest.locator("[data-room-grant]").count(),0);
+  await button(host,"Отозвать полномочия").click();
+  await host.locator("[data-gc-admins] summary").filter({hasText:"· 0"}).waitFor();
+  await host.locator("[data-room-prepare]").click();
+  await relay(host,guest);
+  await guest.locator(".gc-desk").waitFor({state:"detached"});
+  await guest.locator("[data-room-access=moderator]").waitFor();
+  assert(!await reader.evaluate(()=>JSON.stringify(localStorage).includes("Проверка жалобы")));
+  console.log("Три профиля, жалоба читателя, решение, квитанция и отзыв полномочий OK");
 }

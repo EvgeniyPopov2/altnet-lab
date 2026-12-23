@@ -1,4 +1,5 @@
 import {fields,requireValue} from "../identity/accountCrypto";
+import {flood,publication} from "./governance";
 import {permitted} from "./management";
 import {writable} from "./forum";
 import {shareable,boardFrom,checkedStore,checkEntries,parsePacket,samePeer,streamFor,
@@ -74,7 +75,7 @@ function waiting(state:Store,k:Keeper){
   const b=boardFrom(state,k.tag,k.root);
   return streamFor(state,k.tag,k.root,false)?.pending.filter(e=>b&&e.id>k.ack&&allowedCopy(b,k,e,true))??[];
 }
-const received=(k:Keeper)=>Math.max(k.reported,k.saved.at(-1)?.id??0);
+const received=(k:Keeper)=>Math.max(k.reported,k.filter?.seen??0,k.saved.at(-1)?.id??0);
 export function mirrorReady(state:Store,k:Keeper){
   const board=boardFrom(state,k.tag,k.root);
   if(!k.seen||board?.group&&(!board.expires||board.expires<=Date.now()))return false;
@@ -147,8 +148,23 @@ export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Pro
   const link=b.links!.find(x=>samePeer(x,peer))!;
   const floor=Math.max(link.chat,received(k));
   const saved=k.saved.slice(),boxes=k.boxes.slice();
+  // Автономный просмотр фильтруем по локальным часам, не по присланным
+  // меткам. Непрозрачную очередь владельца по-прежнему доставляем целиком.
+  const now=Date.now();
+  const filter={until:k.filter?.until??0,seen:k.filter?.seen??0,times:k.filter?.times.filter(t=>t.at>=now-30000)??[]};
   for(const [i,e] of p.entries.entries()){
     if(e.id<=floor)continue;
+    if(b.group&&publication(e)){
+      filter.seen=e.id;
+      if(filter.until>now)continue;
+      const recent=new Set(filter.times.map(t=>t.id));
+      if(flood(!!b.strict,filter.times.filter(t=>t.at>=now-10000).map(t=>t.at),
+        saved.filter(x=>!x.move&&recent.has(x.id)),e)){
+        filter.until=now+300000;
+        continue;
+      }
+      filter.times=[...filter.times.slice(-63),{id:e.id,at:now}];
+    }
     saved.push(e);boxes.push(p.boxes[i]);
   }
   // Номер подтверждения влияет только на повторы этому хранителю.
@@ -160,7 +176,7 @@ export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Pro
     parcels.push(p.parcel);
   }
   const ackedParcel=p.receivedParcel===k.offeredParcel&&p.receivedParcel?p.receivedParcel:k.ackedParcel??0;
-  const next={...k,parcels,ackedParcel,seen:p.seq,ack:p.ack<=k.offered?Math.max(k.ack,p.ack):k.ack,
+  const next={...k,...(b.group?{filter}:{}),parcels,ackedParcel,seen:p.seq,ack:p.ack<=k.offered?Math.max(k.ack,p.ack):k.ack,
     saved,boxes,wants:p.ask,offset:p.after};
   let result=state;
   if(k.ask&&k.ask===p.answer){

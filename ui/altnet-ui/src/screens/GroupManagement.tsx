@@ -1,3 +1,4 @@
+import {Delegate,OwnerTools} from "./GroupGovernance";
 import {useState} from "react";
 import {useGroupClock} from "../core/communities/useGroupClock";
 import {BookOpenCheck,Clock3,Copy,Link2,ShieldCheck,X} from "lucide-react";
@@ -27,11 +28,12 @@ export function ManagementPanel(props:Management){
   const {room,owner,busy,edit}=props;
   const [role,set]=useState<MemberRole>("writer"),[filter,search]=useState("");
   const now=useGroupClock(!!room.passes?.length);
-  const links=room.passes?.filter(t=>t.expires>now)??[];
+  const links=room.passes?.filter(t=>!t.applied&&t.expires>now)??[];
   const history=room.log?.slice().reverse().map(l=>({l,title:[auditTitles[l.action],stamp(owner,l.actor),
-    l.target&&"→ "+stamp(owner,l.target),l.role&&roles[l.role],l.until&&"до "+time(l.until),l.object?"№ "+l.object:undefined]
+    l.target&&"→ "+stamp(owner,l.target),l.role&&roles[l.role],l.until&&"до "+time(l.until),l.object?"№ "+l.object.toString(36).toUpperCase():undefined]
       .filter(Boolean).join(" · ")})).filter(({title})=>title.toLowerCase().includes(filter.toLowerCase()))??[];
   return <div className="gc-admin">
+    <OwnerTools {...props}/>
     <details><summary><ShieldCheck size={16}/>Права ролей</summary>
       <div className="gc-row">{choices.map(r=><button type="button" key={r} aria-pressed={r===role} onClick={()=>set(r)}>{roles[r]}</button>)}</div>
       <RuleEditor key={role+":"+room.policy?.[role]?.revision} role={role} {...props}/>
@@ -55,6 +57,7 @@ export function ManagementPanel(props:Management){
 export function ParticipantSettings({room,owner,profile,edit,peer,role,busy}:Management&{peer:Peer;role:keyof typeof roles;profile:Profile}){
   const grant=room.members.find(m=>samePeer(m,peer)),until=grant?.pause?.until??0;
   const now=useGroupClock(true);
+  const [review,requireReview]=useState(true);
   const [duration,pick]=useState(60),[lifetime,limit]=useState(1440),[saving,wait]=useState(false);
   const [issued,issue]=useState<{seq:number;link:string}>(),[note,report]=useState("");
   const active=room.passes?.find(p=>samePeer(p,peer)&&p.seq===issued?.seq&&p.expires>now);
@@ -62,7 +65,7 @@ export function ParticipantSettings({room,owner,profile,edit,peer,role,busy}:Man
     if(role==="removed")return;
     wait(true);report("");
     try{
-      const {state,link}=await accountService.rooms(profile,owner.id,{op:"issueLink",tag:room.tag,peer,role,minutes:lifetime});
+      const {state,link}=await accountService.rooms(profile,owner.id,{op:"issueLink",tag:room.tag,peer,role,review:review?true:undefined,minutes:lifetime});
       const pass=state.hosted.find(h=>h.tag===room.tag)?.passes?.find(t=>samePeer(t,peer));
       if(!link||!pass)throw Error();
       issue({seq:pass.seq,link});
@@ -70,6 +73,7 @@ export function ParticipantSettings({room,owner,profile,edit,peer,role,busy}:Man
     finally{wait(false);}
   }
   if(grant&&grant.role!=="removed")return <div className="gc-admin">
+    {grant.role==="moderator"&&<Delegate key={grant.office?.revision??0} current={grant.office?.allow??[]} peer={peer} busy={busy} edit={edit}/>}
     <details><summary><Clock3 size={16}/>{until>now?"Запись ограничена до "+time(until):"Временно ограничить участника"}</summary>
       <p>Чтение сохранится. Сообщения, голоса и действия участника будут отклоняться. Ранее выданные автономные разрешения у других устройств действуют до обновления или истечения срока.</p>
       <div className="gc-row">
@@ -86,13 +90,15 @@ export function ParticipantSettings({room,owner,profile,edit,peer,role,busy}:Man
   return <div className="gc-admin">
     <details><summary><Link2 size={16}/>Персональная ссылка</summary>
       <p>Только для выбранного устройства. Новая ссылка заменит прежнюю. В ней нет истории. После получения заявки отправьте участнику первую версию каналов.</p>
+      <label className="cr-toggle"><input type="checkbox" checked={review} onChange={e=>{requireReview(e.target.checked);issue(undefined);}}/>Нужно одобрение заявки</label>
+      <small>{review?"Заявку рассмотрит владелец или уполномоченный администратор. Назначение модератора подтверждает только владелец.":"После проверки ссылки роль будет выдана автоматически."}</small>
       <div className="gc-row">
         <select aria-label="Срок ссылки" value={lifetime} onChange={e=>limit(+e.target.value)}>
           <option value={15}>15 минут</option><option value={60}>1 час</option><option value={1440}>Сутки</option><option value={10080}>Неделя</option></select>
         <button disabled={busy||saving} onClick={()=>void create()}>Создать ссылку</button>
       </div>
       {active&&issued&&<>
-        <small>{roles[active.role]} · до {time(active.expires)}</small>
+        <small>{roles[active.role]} · № {active.seq.toString(36).toUpperCase()} · до {time(active.expires)}</small>
         <input readOnly aria-label="Ссылка группы" value={issued.link} onFocus={e=>e.target.select()}/>
         <div className="gc-row"><button onClick={async()=>{
           try{await navigator.clipboard.writeText(issued.link);report("Скопировано");}
@@ -120,7 +126,7 @@ export function JoinLink({hub}:{hub:Communities}){
     try{
       if(ready){
         await ready.send.send();fill("");set(undefined);
-        tell("Заявка поставлена в очередь. После отправки владельцем группа появится в списке приглашений.");
+        tell(ready.ticket.review?"Заявка отправлена на рассмотрение. После одобрения дождитесь приглашения владельца.":"Вход поставлен в очередь. Дождитесь приглашения владельца.");
       }else{
         const {ticket,prepared}=await accountService.rooms(profile,owner.id,{op:"useLink",peer:{id:target.id,device:target.device},link:link.trim()});
         if(ticket&&prepared)set({ticket,send:prepared});
@@ -137,7 +143,8 @@ export function JoinLink({hub}:{hub:Communities}){
           {peers.map(p=><option key={p.key} value={p.key}>{p.name}</option>)}</select>
         <input aria-label="Вставьте ссылку" maxLength={4700} placeholder={linkPrefix+"…"} value={link} spellCheck={false}
           autoComplete="off" disabled={busy} onChange={e=>{fill(e.target.value);reset();}}/>
-        {ready&&<strong><bdi>{ready.ticket.name}</bdi> · {roles[ready.ticket.role]} · до {time(ready.ticket.expires)}</strong>}
+        {ready?.ticket.review&&<small>Вход после одобрения. Уполномоченные администраторы увидят ваш позывной и запрошенную роль.</small>}
+        {ready&&<strong><bdi>{ready.ticket.name}</bdi> · {roles[ready.ticket.role]} · № {ready.ticket.seq.toString(36).toUpperCase()} · до {time(ready.ticket.expires)}</strong>}
         <button className="cm-btn" disabled={busy||!target||!link.trim()}>{ready?"Запросить вход":"Проверить ссылку"}</button>
       </>}
       {status&&<small role="status">{status}</small>}

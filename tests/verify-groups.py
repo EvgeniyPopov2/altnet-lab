@@ -101,10 +101,19 @@ def main(out, profile):
             assert op(1, "courier") and op(0, "reconcile", count=count)
         assert op(2, "resume") and op(1, "finish") and op(2, "finish")
         print(profile, "очередь доставлена при закрытом отправителе, состояние сверено", flush=True)
+        extra = op(2, "extra")
+        assert op(0, "admissions", extra=extra) and op(2, "applicant")
+        assert op(0, "pending") and op(1, "admit") and op(0, "accepted")
+        print(profile, "заявка подтверждена, два администратора с разными правами", flush=True)
+        assert op(2, "flood") and op(0, "guarded") and op(2, "complain")
+        assert op(0, "privateReport") and op(2, "quiet") and op(1, "moderate") and op(0, "revoked")
+        assert op(1, "moderate") and op(0, "resolved") and op(2, "receiptReport")
+        print(profile, "антиспам, жалоба, отзыв прав и квитанция проверены", flush=True)
     with report.open("x") as f:
         json.dump(dict(vmByParticipant=nodes, synthetic=True, profile=profile, testBundle=hashes[0],
                        basePackage=version, transport="Tor authorized onions" if profile == "anon" else "Yggdrasil test sockets",
-                       independentRoles=True, filteredChannels=True, pinnedTopic=True, messages=2, moderatedRemoval=True,
+                       adminScopes=2, fourthProfileOn=3, admissionReviewed=True, spamStopped=True, denialRateChecked=True, attachmentsPaused=True, privateReport=True,
+                       staleOfficerRejected=True, reportReceipt=True, independentRoles=True, filteredChannels=True, pinnedTopic=True, messages=2, moderatedRemoval=True,
                        deviceTicketOnce=True, permissionCheck=True, pauseRejected=True, ownerLocked=True,
                        peerPreview=True, offlineMessages=8, forwardedSegments=2, senderLockedOnRelay=True, encryptedBallot=True, audit=True, convergence=True,
                        pollCounts=[[1, 1], [0, 1]], tasksCompleted=2, protectedPreferences=True, lockTopic=True,

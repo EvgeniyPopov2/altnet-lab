@@ -22,16 +22,18 @@ const actions={
   grant:"Доступ изменён",quit:"Участник вышел",policy:"Изменены права роли",pause:"Ограничение записи",resume:"Ограничение снято",
   erase:"Сообщение удалено",topic:"Тема создана или изменена",pin:"Закрепление изменено",lock:"Состояние темы изменено",
   delete:"Тема или карточка удалена",close:"Опрос завершён",issue:"Ссылка выпущена",cancel:"Ссылка отозвана",
-  claim:"Ссылка использована",denied:"Действие отклонено",
+  delegate:"Назначены права администратора",revoke:"Права администратора отозваны",request:"Заявка на вступление",
+  approve:"Заявка одобрена",reject:"Заявка отклонена",report:"Подана жалоба",dismiss:"Жалоба отклонена",uphold:"Жалоба принята",
+  guard:"Изменена защита от спама",spam:"Ограничение за спам",claim:"Ссылка использована",denied:"Действие отклонено",
 };
 export const auditTitles=actions;
 export type RecordLine={at:number;action:keyof typeof actions;actor:string;target?:string;role?:Role;until?:number;object?:number};
-export type Pass=Peer&{seq:number;expires:number;role:MemberRole;nonce:string};
-export type Ticket={kind:"ticket";tag:string;seq:number;epoch:number;expires:number;role:MemberRole;nonce:string;name:string};
+export type Pass=Peer&{review?:true;applied?:string;seq:number;expires:number;role:MemberRole;nonce:string};
+export type Ticket={review?:true;kind:"ticket";tag:string;seq:number;epoch:number;expires:number;role:MemberRole;nonce:string;name:string};
 export type Admin=
  |{op:"policy";role:MemberRole;allow:Ability[]}
  |{op:"pause";peer:Peer;minutes:number}
- |{op:"issue";peer:Peer;role:MemberRole;minutes:number;nonce:string}
+ |{op:"issue";review?:true;peer:Peer;role:MemberRole;minutes:number;nonce:string}
  |{op:"cancel";seq:number}
  |{op:"renew"};
 export const linkPrefix="alt://group/v1/";
@@ -41,7 +43,8 @@ const positive=(n:number)=>Number.isSafeInteger(n)&&n>0;
 const nonce=(s:string)=>typeof s==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s);
 const roleOk=(r:string)=>typeof r==="string"&&Object.hasOwn(ceilings,r);
 export function checkTicket(t:Ticket){
-  fields(t,["kind","tag","epoch","seq","nonce","expires","role","name"]);
+  fields(t,["kind","tag","epoch","seq","nonce","expires","role","name",...("review" in t?["review"]:[])]);
+  if("review" in t)check(t.review===true);
   check(t.epoch===t.seq&&nonce(t.nonce)&&roleOk(t.role)&&positive(t.expires)&&t.expires>t.seq&&t.expires<=t.seq+7*86400000);
   boundedText(t.name,48,"Группа");
 }
@@ -64,7 +67,7 @@ export function allows(r:Rights|undefined,k:Ability,now=Date.now()){
   return !!r&&r.until<=now&&r.allow.includes(k);
 }
 export function canConnect(b:Board){
-  return b.role==="moderator"||b.role==="writer"||b.role==="reader"&&!!b.access?.allow.length;
+  return b.role==="moderator"||b.role==="writer"||b.role==="reader"&&!!b.group&&!!b.access;
 }
 export function permitted(r:Rights,e:Pick<Entry,"move"|"policy">,mine=false,now=Date.now()){
   if((e.policy??1)!==r.revision||r.until>now)return false;
@@ -75,6 +78,9 @@ export function permitted(r:Rights,e:Pick<Entry,"move"|"policy">,mine=false,now=
   return r.allow.includes(m.kind);
 }
 export function record(h:Hosted,line:Omit<RecordLine,"at">):Hosted{
+  // При потоке запрещённых команд журнал остаётся полезным. Приём
+  // и отклонение каждой операции выполняются независимо от записи в журнал.
+  if(line.action==="denied"&&h.log?.some(r=>r.action==="denied"&&r.actor===line.actor&&h.seq-r.at<60000))return h;
   return h.group?{...h,log:[...(h.log??[]).slice(-199),{at:h.seq,...line}]}:h;
 }
 export function moderation(m:Move){
@@ -97,7 +103,9 @@ export function checkManagement(h:Hosted){
   if(h.passes){
     check(Array.isArray(h.passes)&&h.passes.length<=32&&new Set(h.passes.map(t=>t.id)).size===h.passes.length);
     for(const t of h.passes){
-      fields(t,["id","device","seq","nonce","expires","role"]);
+      fields(t,["id","device","seq","nonce","expires","role",...("review" in t?["review"]:[]),...("applied" in t?["applied"]:[])]);
+      if("review" in t)check(t.review===true);
+      if("applied" in t){check(t.review);boundedText(t.applied,32,"Позывной");}
       check(id(t.id)&&id(t.device)&&nonce(t.nonce)&&roleOk(t.role)&&positive(t.seq)&&t.seq<=h.seq&&
         positive(t.expires)&&t.expires>t.seq&&t.expires<=t.seq+7*86400000);
     }
@@ -135,11 +143,11 @@ export function administer(h:Hosted,actor:string,a:Admin):Hosted{
   }
   check(!h.members.some(m=>m.id===a.peer.id&&m.role!=="removed"),"У участника уже есть доступ.");
   check(Number.isInteger(a.minutes)&&a.minutes>=5&&a.minutes<=10080&&nonce(a.nonce)&&roleOk(a.role));
-  const pass:Pass={id:a.peer.id,device:a.peer.device,seq,role:a.role,expires:seq+a.minutes*60000,nonce:a.nonce};
+  const pass:Pass={...(a.review?{review:true}:{}),id:a.peer.id,device:a.peer.device,seq,role:a.role,expires:seq+a.minutes*60000,nonce:a.nonce};
   return record({...h,passes:[...open.filter(t=>t.id!==pass.id),pass]},
     {actor,target:pass.id,action:"issue",role:pass.role,until:pass.expires});
 }
 export function ticket(h:Hosted,p:Pass):Ticket{
   check(h.group&&p.expires>Date.now());
-  return {kind:"ticket",seq:p.seq,epoch:p.seq,nonce:p.nonce,expires:p.expires,tag:h.tag,role:p.role,name:h.group.name};
+  return {kind:"ticket",...(p.review?{review:true}:{}),seq:p.seq,epoch:p.seq,nonce:p.nonce,expires:p.expires,tag:h.tag,role:p.role,name:h.group.name};
 }

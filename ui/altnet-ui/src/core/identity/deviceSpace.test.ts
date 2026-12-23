@@ -1,3 +1,4 @@
+import {base64url} from "jose";
 import {blankSlide} from "./storySeries";
 import {prepareMessage,transcribe} from "../security/cdr";
 import {enqueue,setPrefs,packet} from "./dialog";
@@ -15,6 +16,17 @@ import type {MailBook} from "../mail/mailbox";
 const password="local-test-password-550";
 const opts={name:"Профиль",fastName:"Север",fastCallsign:"N",callsign:"Z",deviceName:"Станция",password};
 const fake=new Map<string,string>();
+// Четыре символа OggS могут случайно встретиться внутри длинного шифротекста.
+// Ищем сигнатуру вместе с частью тестового звука до и после кодирования.
+function expectProtectedAudio(raw:Uint8Array,...labels:string[]){
+  const stored=JSON.stringify([...fake]);
+  for(const sample of [raw.subarray(0,30),raw.subarray(-30)]){
+    for(const text of [new TextDecoder().decode(sample),base64url.encode(sample)]){
+      expect(stored.includes(text),"В хранилище обнаружен фрагмент тестового аудио").toBe(false);
+    }
+  }
+  for(const label of labels)expect(stored.includes(label),"В хранилище открытые подписи").toBe(false);
+}
 let current:Profile;
 beforeEach(()=>{
   fake.clear();current="fast";
@@ -389,7 +401,7 @@ describe("Личная медиатека",()=>{
     expect(slots()).toHaveLength(3);
     const [one,two]=slots(),before=fake.get(one)!;
     fake.set(one,fake.get(two)!);await expect(open()).rejects.toThrow();fake.set(one,before);
-    expect(JSON.stringify([...fake])).not.toMatch(/Личный кадр|Только мелодия|OggS/);
+    expectProtectedAudio(raw,"Личный кадр","Только мелодия");
     await settings(b,false);expect(slots()).toHaveLength(0);await expect(open()).rejects.toThrow();
     await settings(b,true);await sync(7);expect((await mirror())[0].ready).toBe(true);
     await a.storyArchive(current,{op:"remove",id:key});await sync(1);
@@ -441,7 +453,7 @@ describe("Личная медиатека",()=>{
     const read=()=>a.storyArchive("fast",{op:"read",id:key});
     const slots=[...fake.keys()].filter(k=>k.startsWith("altnet.stories.")&&k.includes(key));
     expect(slots).toHaveLength(2);
-    expect(JSON.stringify([...fake])).not.toMatch(/Только у меня|Песня|OggS/);
+    expectProtectedAudio(raw,"Только у меня","Песня");
     const first=fake.get(slots[0])!;
     fake.set(slots[0],fake.get(slots[1])!);
     await expect(read()).rejects.toThrow();
