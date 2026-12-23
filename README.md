@@ -2,6 +2,8 @@
 
 Мини-репозиторий для стенда из 3 нод (Vagrant): systemd-юниты, env-конфиги (/etc/default), Tor-конфиги, служебные скрипты и правила коммита.
 
+[Установка, обновление и восстановление AltNet Desktop для Windows и Ubuntu](docs/desktop-setup-ru.md)
+
 ## Что тут хранится
 - `systemd/` — шаблоны юнитов и drop-in (`*.service`, `*/override.conf.example`).
 - `etc-default/` — шаблоны env-файлов (`*.example`). Живые файлы НЕ коммитим.

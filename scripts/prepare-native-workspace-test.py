@@ -87,6 +87,32 @@ def bundle_chrome(target, work):
             new.writestr(entry, data)
     replacement.replace(archive)
 
+def add_workspace(target, created, assets, active, mail_tor, mail_seed, client=None, factory=True):
+    archive = target / "omni.ja"
+    replacement = created / "workspace-omni.new"
+    modules = {"moz-src/browser/components/abouttor/" + name: (ROOT / "browser/tor-browser/native" / name).read_bytes() for name in MODULES}
+    if mail_tor:
+        from windows_mail_bundle import bundle
+        manifest=bundle(target,mail_tor.resolve(strict=True),mail_seed.resolve(strict=True),client=client)
+        active["altnet-native/mail.json"]=json.dumps(manifest,sort_keys=True).encode("ascii")
+    modules["moz-src/browser/components/abouttor/PasswordRotation.sys.mjs"] = password_module()
+    with zipfile.ZipFile(archive, "r") as old, zipfile.ZipFile(replacement, "w") as new:
+        names = old.namelist()
+        if any(names.count(name) > 1 or (not factory and name.endswith("/NativeWorkspaceShell.sys.mjs") and name not in names) for name in modules) or any(name.startswith((PREFIX, "altnet-native/")) for name in names):
+            raise ValueError("Нужна исходная тестовая сборка с нативными модулями")
+        for entry in old.infolist():
+            new.writestr(entry, modules[entry.filename] if entry.filename in modules else old.read(entry.filename))
+        for name, data in modules.items():
+            if name not in names:
+                new.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
+        for name, data in active.items():
+            new.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
+        for file, name in assets:
+            new.write(file, name, compress_type=zipfile.ZIP_DEFLATED)
+    replacement.replace(archive)
+    bundle_chrome(target, created)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
@@ -172,30 +198,8 @@ def main():
             raise OSError("На диске H: недостаточно места для изолированной копии")
         if not args.archive:
             shutil.copytree(source, target, ignore=ignore, symlinks=False)
-        archive = target / "omni.ja"
-        replacement = created / "workspace-omni.new"
-        modules = {"moz-src/browser/components/abouttor/" + name: (ROOT / "browser/tor-browser/native" / name).read_bytes() for name in MODULES}
-        if args.mail_tor:
-            from windows_mail_bundle import bundle
-            client=json.loads(active["altnet-native/installed.json"]) if args.installed_client else None
-            manifest=bundle(target,args.mail_tor.resolve(strict=True),args.mail_seed.resolve(strict=True),client=client)
-            active["altnet-native/mail.json"]=json.dumps(manifest,sort_keys=True).encode("ascii")
-        modules["moz-src/browser/components/abouttor/PasswordRotation.sys.mjs"] = password_module()
-        with zipfile.ZipFile(archive, "r") as old, zipfile.ZipFile(replacement, "w") as new:
-            names = old.namelist()
-            if any(names.count(name) > 1 or (not args.archive and name.endswith("/NativeWorkspaceShell.sys.mjs") and name not in names) for name in modules) or any(name.startswith((PREFIX, "altnet-native/")) for name in names):
-                raise ValueError("Нужна исходная тестовая сборка с нативными модулями")
-            for entry in old.infolist():
-                new.writestr(entry, modules[entry.filename] if entry.filename in modules else old.read(entry.filename))
-            for name, data in modules.items():
-                if name not in names:
-                    new.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
-            for name, data in active.items():
-                new.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
-            for file, name in assets:
-                new.write(file, name, compress_type=zipfile.ZIP_DEFLATED)
-        replacement.replace(archive)
-        bundle_chrome(target, created)
+        client=json.loads(active["altnet-native/installed.json"]) if args.installed_client else None
+        add_workspace(target, created, assets, active, args.mail_tor, args.mail_seed, client, bool(args.archive))
     except BaseException:
         print("Тестовая копия сохранена для диагностики:", created)
         raise

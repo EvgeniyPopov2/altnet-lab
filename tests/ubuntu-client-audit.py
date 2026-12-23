@@ -62,6 +62,13 @@ for(const id of routes){
   const media={music:"Музыка",clips:"Клипы",playlists:"Плейлисты"}[id];
   await find('[data-section="'+(media?"video":id)+'"]');
   await find(media?'[data-video-tab="'+media+'"][aria-current="page"]':pages[id]);
+  // Дождаться смены экрана перед открытием браузера. Почта и плеер
+  // появляются отдельно от основного окна, пока оно завершает переход.
+  await until("section transition",()=>{
+    const page=d.querySelector(".altnet-shell main.h-full");
+    return page && win.getComputedStyle(page).opacity==="1" &&
+      !(page.getAnimations?.()||[]).some(a=>a.playState==="running");
+  });
   noFixtures();
   await tap(".altnet-reader-launch");
   await find(".bd-grid");
@@ -89,7 +96,7 @@ return sounds;
 """
 
 
-def test(home):
+def test(home, between_sessions=None):
     password = secrets.token_urlsafe(27)
     with app["session"](home, headless=False, require_tor_status=False) as browser:
         print("stage register", flush=True)
@@ -106,6 +113,8 @@ def test(home):
           await until("locked",()=>!visible("[data-security-lock]")&&!visible("[data-identity-device]"));
           return true;
         """)
+    if between_sessions is not None:
+        between_sessions()
     with app["session"](home, headless=False, require_tor_status=False) as browser:
         print("stage restart", flush=True)
         assert browser.panel(helpers + """

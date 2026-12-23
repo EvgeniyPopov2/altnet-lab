@@ -21,7 +21,12 @@ cleanup() {
 }
 trap cleanup EXIT
 release=/opt/altnet-browser
-if [ ! -L "$release" ] && [ -f "$release/BUILD-SHA256" ] && [ "$(cat "$release/BUILD-SHA256")" = "$2" ]; then
+if [ "$1" = --configure-installed ] && [ "$#" = 2 ]; then
+    # Вызов только для дерева, уже проверенного установщиком рабочего стола.
+    test ! -L "$release"
+    test -f "$release/.alt-release"
+    test "$(cat "$release/BUILD-SHA256")" = "$2"
+elif [ ! -L "$release" ] && [ -f "$release/BUILD-SHA256" ] && [ "$(cat "$release/BUILD-SHA256")" = "$2" ]; then
     printf '%s  %s\n' "$2" "$1" | sha256sum -c -
 else
     stage=$(mktemp -d /opt/.altnet-release.XXXXXXXX)
