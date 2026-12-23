@@ -64,6 +64,17 @@
   @keyframes sv-open {from{opacity:0;transform:translateY(-4px)}}
 }
 
+.sv-panel .sv-defense {background:var(--an-surface);border:1px solid var(--an-line);border-radius:14px;padding:14px}
+.sv-defense h3,.sv-duty summary {display:flex;align-items:center;gap:7px}
+.sv-defense h3 svg,.sv-duty svg {color:var(--an-accent)}
+.sv-panel .sv-defense small {font-size:13px;line-height:1.45}
+.sv-panel .sv-defense label.sv-inline {font-weight:600;color:var(--an-ink)}
+@container (max-width:360px) {
+  .sv-panel .sv-form.sv-defense {padding:10px;gap:8px}
+  .sv-panel .sv-defense select {font-size:13px}
+}
+.sv-duty .sv-line {margin-block:10px}
+.sv-note {border-left:3px solid var(--an-accent);padding:4px 12px;color:var(--an-muted);font-size:13px}
 .sv-event:only-child {grid-column:1/-1}
 .sv-poster {display:none}
 @container (min-width:640px) {

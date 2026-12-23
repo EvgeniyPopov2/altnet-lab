@@ -5,6 +5,7 @@ import {createServer,connect,isIPv6} from "node:net";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
 import {channelTargets} from "../ui/altnet-ui/src/core/communities/channelFiles";
+import {dutyPreview} from "../ui/altnet-ui/src/core/communities/server";
 import {ticket} from "../ui/altnet-ui/src/core/communities/management";
 import {previewGroup} from "../ui/altnet-ui/src/core/communities/preview";
 import {hello,sentMirror,makeMirror,receiveMirror,keeperFor} from "../ui/altnet-ui/src/core/communities/keepers";
@@ -15,7 +16,7 @@ import {renameAccount,groupCommand,recoverAccount,invitation,updateInvitation,cr
 import {applyEdit,activate,checkedStore,emptyRooms,enqueueText,hosted,mergeLetter,readyPacket,
   receiveBatch,snapshotFor,streamFor,boardFrom} from "../ui/altnet-ui/src/core/communities/rooms";
 import {enrollGroup,watchRoom} from "../ui/altnet-ui/src/core/communities/groups";
-import {defaults,eventRows,notify} from "../ui/altnet-ui/src/core/communities/alerts";
+import {defaults,eventRows,notify,reminders} from "../ui/altnet-ui/src/core/communities/alerts";
 const tag="c123456789012345",peer=({person,device})=>({id:person.id,device});
 let i,ips,profile,onion,port,session,owner,peers,server,s=emptyRooms();
 let backup,recoveryCode,lastOld;
@@ -214,6 +215,7 @@ async function step(q){
 }
 async function offline(){
   if(server?.listening){
+    if(i===1)sidePort=server.address().port;
     await new Promise((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
     assert(!server.listening);
   }
@@ -226,9 +228,9 @@ async function offline(){
 async function resume(){
   session=await unlockAccount(vault,secret);
   s=checkedStore(JSON.parse(await communityData(session,profile,"read",frozen,"channels")));
-  if(!i){
+  if(!i||i===1&&sidePort){
     server=createServer(accept);server.maxConnections=6;
-    server.listen(port,profile==="anon"?"127.0.0.1":ips[0]);await once(server,"listening");
+    server.listen(i?sidePort:port,profile==="anon"?"127.0.0.1":ips[i]);await once(server,"listening");
   }
   return true;
 }
@@ -885,6 +887,114 @@ async function serverStage(stage){
     return true;
   }
   if(stage==="after"&&i===1)proposal(undefined,"Локальный черновик",board().channels[1].id);
+  if(stage==="issueServer"){
+    change({op:"grant",peer:me(2),role:"removed"});
+    change({op:"issue",peer:me(2),role:"writer",minutes:60,nonce:randomUUID()});
+    const t=ticket(room(),room().passes[0],"Клуб");
+    assert(t.server);
+    packets[2]=await seal(2,t);await persist();return true;
+  }
+  if(stage==="claimServer"){
+    const claim=await wire("B2"),t=await open(0,claim);
+    assert(t.server&&t.role==="writer"&&t.tag===key);
+    const p={kind:"chat",tag:key,seq:t.seq+1,epoch:t.epoch,entries:[],claim};
+    return await wire("R2"+await seal(0,p))==="ok";
+  }
+  if(stage==="defense"){
+    const p=await open(2,answers[2]),t=await roomExchange(session,profile,peers[2].person,me(2).device,true,p.claim);
+    s=redeem(s,owner,me(2),p,t);
+    assert.equal(room().passes.length,0);
+    assert.equal(redeem(s,owner,me(2),p,t),s);
+    assert.equal(room().members.find(m=>m.id===me(2).id).role,"writer");
+    configure({type:"defense",strict:true,autonomous:true});
+    return send();
+  }
+  const receive=async j=>{
+    const incoming=await open(0,await wire("B"+i));
+    s=mergeLetter(s,{...root(),packet:incoming});
+    const b=board();assert.equal(b.seq,incoming.seq);
+    s=activate(s,root(),{kind:"chat",tag:key,seq:1,epoch:b.epoch,entries:[]});
+    if(j)assert.equal(b.links[0].id,me(j).id);
+    return b;
+  };
+  if(stage==="spam"){
+    await receive();
+    proposal(undefined,"Встречаемся сегодня");
+    proposal(undefined,"  ВСТРЕЧАЕМСЯ    сегодня");
+    return flush();
+  }
+  if(stage==="lift"){
+    await collect(2);
+    assert.equal(room().posts.filter(x=>x.text==="Встречаемся сегодня").length,1);
+    assert(room().server.seats.some(x=>x.until>Date.now())&&room().server.audit.at(-1).action==="spam");
+    configure({type:"restrict",epoch:room().members.find(m=>m.id===me(2).id).epoch,minutes:0,reason:"Тест завершён"});
+    for(const j of [1,2])change({op:"grant",peer:me(j),role:j===1?"moderator":"writer",chat:true,mesh:true});
+    const lead=room().members.find(m=>m.id===me(1).id);
+    configure({type:"assign",epoch:lead.epoch,roles:[room().server.roles[0].id]});
+    for(const j of [1,2]){
+      const b=snapshotFor(room(),me(j));assert(b.portal.duty);
+      packets[j]=await seal(j,b);s=activate(s,me(j),b);
+    }
+    await persist();return true;
+  }
+  const incomingMirror=async(j,token)=>{
+    const m=await open(j,token),next=await receiveMirror(s,me(j),m,()=>assert.fail("restore"));
+    assert.notEqual(next,s);s=next;
+  };
+  if(stage==="dutyJoin"){
+    const j=3-i;
+    await receive(j);
+    const p=hello(s,key,root(),me(j));s=sentMirror(s,me(j),p);
+    if(i===1){packets[2]=await seal(2,p);return true;}
+    await incomingMirror(1,await wire("B2",true));
+    assert.equal(await wire("R2"+await seal(1,p),true),"ok");
+    proposal(undefined,"Для дежурного");return flush();
+  }
+  if(stage==="dutyAccept"){
+    await incomingMirror(2,answers[2]);return true;
+  }
+  if(stage==="dutySync"){
+    await collect(2);
+    for(const j of [1,2]){
+      const b=snapshotFor(room(),me(j));
+      assert.equal(b.posts.at(-1).text,"Для дежурного");
+      packets[j]=await seal(j,b);s=activate(s,me(j),b);
+    }
+    return true;
+  }
+  if(stage==="dutyRead"){await receive(3-i);await persist();return true;}
+  if(stage==="patrol"){
+    const b=board(),post=b.posts.at(-1);
+    assert(post.subject);
+    for(const act of ["erase","mute"])proposal({type:"patrol",act,subject:post.subject,id:act==="mute"?0:post.id,end:Date.now()+1800000});
+    const k=keeperFor(s,key,root(),me(2));
+    const m=await makeMirror(s,k,v=>communityData(session,profile,"write",v,"channel-history"),batch=>seal(0,batch));
+    assert.equal(m.entries.length,2);assert(m.parcel);
+    packets[2]=await seal(2,m);s=sentMirror(s,me(2),m);
+    await persist();return true;
+  }
+  if(stage==="enforce"){
+    await incomingMirror(1,await wire("B2",true));
+    const b=board(),preview=dutyPreview(s,b,root());
+    assert(preview.hidden.has(b.posts.at(-1).id)&&preview.until.get(b.epoch)>Date.now());
+    assert.throws(()=>proposal(undefined,"Запрещено"));
+    await persist();return true;
+  }
+  if(stage==="relayPatrol"){
+    const b=readyPacket(s,streamFor(s,key,root(),false));
+    assert(b.relay&&b.relay.author.id===me(1).id);
+    assert.equal(await wire("R2"+await seal(0,b)),"ok");
+    s=activate(s,root(),b);return true;
+  }
+  if(stage==="verifyPatrol"){
+    const p=await open(2,answers[2]),read=(author,token)=>open(1,token);
+    s=await collectRelay(s,owner,me(2),p,read);
+    assert(!room().posts.some(p=>p.text==="Для дежурного"));
+    assert(room().server.seats.some(x=>x.epoch===room().members.find(m=>m.id===me(2).id).epoch&&x.until>Date.now()));
+    assert.deepEqual(room().server.audit.slice(-2).map(x=>x.action),["erase","mute"]);
+    assert.equal(await collectRelay(s,owner,me(2),p,read),s);
+    await persist();return true;
+  }
   if(stage==="delayed"){
     proposal(undefined,"Устаревший текст");
     return flush();
@@ -908,12 +1018,17 @@ async function serverStage(stage){
   }
   if(stage==="moderate"){
     assert.equal(b.portal.events[0].count,2);
+    const at=new Date(b.portal.events[0].start-10*60000);
+    assert.equal(reminders(b,1,defaults,"",at).length,1);
+    assert.equal(reminders(b,1,{...defaults,reminder:5},"",at).length,0);
+    assert.equal(reminders(b,1,{...defaults,mode:"none"},"",at).length,0);
     const id=b.posts.at(-1).id;
     assert(b.portal.targets.includes(id));
     proposal({type:"mute",id,minutes:10,reason:"Временное ограничение"});return flush();
   }
   assert.equal(stage,"after");
   assert(b.portal.events[0].cancelled&&b.portal.events[0].count===2&&!b.portal.until);
+  assert.equal(reminders(b,1,defaults,"",new Date(b.portal.events[0].start-5000)).length,0);
   assert.equal(b.channels.length,1);
   assert.equal(b.portal.badges.length,0);
   if(i===1){

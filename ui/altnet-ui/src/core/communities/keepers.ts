@@ -1,8 +1,9 @@
 import {fields,requireValue} from "../identity/accountCrypto";
+import {patrolAllowed} from "./server";
 import {flood,publication} from "./governance";
 import {permitted} from "./management";
 import {writable} from "./forum";
-import {offlineUntil,shareable,boardFrom,checkedStore,checkEntries,parsePacket,samePeer,streamFor,
+import {currentEntry,offlineUntil,shareable,boardFrom,checkedStore,checkEntries,parsePacket,samePeer,streamFor,
   type Batch,type Parcel,type Board,type Entry,type Keeper,type Mirror,type Peer,type Store} from "./rooms";
 
 // Резерв хранится у собеседника до подтверждения владельцем. Кроме доступного
@@ -28,7 +29,10 @@ export function changeKeeper(state:Store,k:Keeper,restore:boolean){
 export function allowedCopy(board:Board,peer:Peer,e:Entry,send:boolean,now=Date.now()){
   const link=board.links?.find(x=>samePeer(x,peer));
   if(!link||!link.channels.includes(e.channel)||!shareable(e))return false;
-  if(!board.group)return !e.move&&!e.control&&(!board.portal||e.policy===board.portal.rev);
+  if(e.srv)return e.srv.type==="patrol"&&e.policy===board.portal?.rev&&
+    patrolAllowed(board,send?board.epoch:link.epoch,e.channel,e.srv,e.id,now);
+  if(!board.group)return !e.move&&!e.control&&(!board.portal||e.policy===board.portal.rev&&
+    (!board.portal.duty||board.portal.duty.expires>now));
   const r=send?board.access:link.access;
   if(!r||!board.expires||now>=board.expires)return false;
   const c=e.control;
@@ -55,7 +59,8 @@ export function permitsMirror(board:Board|undefined,peer:Peer,p:Mirror,send:bool
   return !!(board&&link&&board.tag===p.tag&&board.chat!==undefined&&
     board.epoch===(send?p.epoch:p.target)&&link.epoch===(send?p.target:p.epoch)&&
     (p.end||(!board.group||board.expires!>Date.now()&&board.access&&link.access)&&
-      (!p.parcel||board.group)&&p.entries.every(e=>allowedCopy(board,peer,e,send))));
+      (!board.portal?.duty||board.portal.duty.expires>Date.now())&&
+      (!p.parcel||board.group||board.portal?.duty)&&p.entries.every(e=>allowedCopy(board,peer,e,send))));
 }
 export function hello(state:Store,tag:string,root:Peer,peer:Peer,end=false):Mirror{
   const b=boardFrom(state,tag,root),link=b?.links?.find(x=>samePeer(x,peer));
@@ -88,7 +93,8 @@ const received=(k:Keeper)=>Math.max(k.reported,k.filter?.seen??0,k.saved.at(-1)?
 export function mirrorReady(state:Store,k:Keeper){
   const board=boardFrom(state,k.tag,k.root);
   if(!k.seen||board?.group&&(!board.expires||board.expires<=Date.now()))return false;
-  if(board?.group&&((k.parcels?.at(-1)?.upto??0)>(k.reportedParcel??0)||
+  if(board?.portal?.duty&&board.portal.duty.expires<=Date.now())return false;
+  if((board?.group||board?.portal?.duty)&&((k.parcels?.at(-1)?.upto??0)>(k.reportedParcel??0)||
     !k.ask&&k.wants<=k.answered&&relayEntries(state,k).length))return true;
   const entries=waiting(state,k);
   return !k.notified||received(k)>k.reported||k.ask>k.cursor||k.wants>k.answered||
@@ -97,16 +103,20 @@ export function mirrorReady(state:Store,k:Keeper){
 const context=(k:Keeper)=>[k.root.id,k.root.device,k.tag,k.epoch,k.id,k.device,k.target].join("|");
 function relayEntries(state:Store,k:Keeper){
   const b=boardFrom(state,k.tag,k.root);
-  if(!b?.access||b.access.until>Date.now()||!b.expires||b.expires<=Date.now())return [];
+  const duty=b?.portal?.duty;
+  if(!b||(duty?duty.expires<=Date.now()||b.portal!.until>Date.now():
+     !b.access||b.access.until>Date.now()||!b.expires||b.expires<=Date.now()))return [];
   const after=Math.max(b.chat??0,k.ackedParcel??0);
   // Сегмент отправляется только после сохранения предыдущего на второй стороне.
   if((k.offeredParcel??0)>after)return [];
-  const head=streamFor(state,k.tag,k.root,false)?.pending.filter(e=>e.id>after).slice(0,8)??[];
+  const head=streamFor(state,k.tag,k.root,false)?.pending.filter(e=>e.id>after&&currentEntry(e)).slice(0,8)??[];
   // Никогда не обходим начало очереди. Даже голос или скрытый канал
   // передаётся только внутри второго конверта для владельца.
   let size=0;
   const list=[];
   for(const entry of head){
+    // Даже во внутреннем конверте не передаём хранителю частные команды сервера.
+    if(duty&&!allowedCopy(b,k,entry,true))break;
     size+=new TextEncoder().encode(JSON.stringify(entry)).length+1;
     if(size>3200)break;
     list.push(entry);
@@ -165,11 +175,11 @@ export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Pro
   for(const [i,e] of p.entries.entries()){
     if(e.id<=floor)continue;
     if(muted){filter.seen=e.id;continue;}
-    if(b.group&&publication(e)){
+    if((b.group||b.portal)&&!e.srv&&publication(e)){
       filter.seen=e.id;
       if(filter.until>now)continue;
       const recent=new Set(filter.times.map(t=>t.id));
-      if(flood(!!b.strict,filter.times.filter(t=>t.at>=now-10000).map(t=>t.at),
+      if(flood(!!(b.portal?.strict??b.strict),filter.times.filter(t=>t.at>=now-10000).map(t=>t.at),
         saved.filter(x=>!x.move&&recent.has(x.id)),e)){
         filter.until=now+300000;
         continue;
@@ -187,7 +197,7 @@ export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Pro
     parcels.push(p.parcel);
   }
   const ackedParcel=p.receivedParcel===k.offeredParcel&&p.receivedParcel?p.receivedParcel:k.ackedParcel??0;
-  const next={...k,...(b.group?{filter}:{}),parcels,ackedParcel,seen:p.seq,ack:p.ack<=k.offered?Math.max(k.ack,p.ack):k.ack,
+  const next={...k,...(b.group||b.portal?{filter}:{}),parcels,ackedParcel,seen:p.seq,ack:p.ack<=k.offered?Math.max(k.ack,p.ack):k.ack,
     saved,boxes,wants:p.ask,offset:p.after};
   let result=state;
   if(k.ask&&k.ask===p.answer){
@@ -200,7 +210,7 @@ export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Pro
       checkEntries([e]);
       requireValue(shareable(e)&&backup.context===context(k)&&e.id>last&&e.id<=state.sent&&link.channels.includes(e.channel));
       last=e.id;
-      if(e.id<=b.chat!)continue;
+      if(e.id<=b.chat!||b.portal&&!allowedCopy(b,k,e,true))continue;
       const prior=pending.find(x=>x.id===e.id);
       if(prior)requireValue(JSON.stringify(prior)===JSON.stringify(e));
       else pending.push(e);

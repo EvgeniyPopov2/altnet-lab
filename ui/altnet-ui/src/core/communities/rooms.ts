@@ -1,4 +1,4 @@
-import {canMirror,canRequest,checkPortal,checkRequest,checkServer,editServer,portalWrite,reconcileServer,rememberPost,serverEntry,serverView,visible,writes,
+import {dutyPreview,initialServer,serverSpam,canMirror,canRequest,checkPortal,checkRequest,checkServer,editServer,portalWrite,reconcileServer,rememberPost,serverEntry,serverView,visible,writes,
   type Portal,type Server,type ServerEdit,type ServerRequest} from "./server";
 import {ackFor,archiveFields,checkArchive,checkCopies,checkSlice,checkStored,confirmCopy,
   type Archive,type Copy,type Stamp,type Slice,type Stored} from "./groupArchive";
@@ -92,7 +92,7 @@ function checkContent(content:Content&{seq:number},role:Role,local=false){
   }
   for(const post of posts){
     fields(post,["id","channel","author","text",...extra(post,"topic","self"),...(local?extra(post,"sender"):extra(post,"subject","reportable","restrictable"))]);
-    if("subject" in post)requireValue(content.group&&number(post.subject));
+    if("subject" in post)requireValue((content.group||("portal" in content&&(content as Board).portal?.duty))&&number(post.subject));
     if("reportable" in post)requireValue(content.group&&post.reportable===true&&!post.self);
     if("restrictable" in post)requireValue(post.reportable&&post.restrictable===true&&role==="moderator");
     if("sender" in post)requireValue(validId(post.sender));
@@ -278,7 +278,7 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
   const forum=g.role!=="removed"?visibleForum(h,channels,peer.id):undefined;
   const posts:Post[]=[];
   const encoder=new TextEncoder();
-  const portal=serverView(h,g,channels);
+  const portal=serverView(h,g,channels,links);
   const privateData={...(portal?{portal}:{}),...panelFor(h,peer),...deskFor(h,g),...transferFields(h,peer)};
   if(h.outgoing){
     requireValue(privateData.offer,"Управление уже передано другому устройству.");
@@ -294,7 +294,8 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
     const canRestrict=canReport&&privateData.desk?.allow.includes("restrict")&&h.members.some(m=>
       m.id===sender&&m.epoch<=row.id&&(m.role==="reader"||m.role==="writer")&&(!m.pause||m.pause.until<=Date.now()));
     // Ссылка на срок членства доступна только участникам взаимного хранения.
-    const author=group&&links&&sender?h.members.find(m=>m.id===sender&&m.role==="writer"&&m.mesh&&m.epoch<=row.id):undefined;
+    const author=portal?.duty&&sender?(sender===g.id&&g.epoch<=row.id?g:links?.find(l=>l.id===sender&&l.epoch<=row.id&&l.channels.includes(row.channel))):
+      group&&links&&sender?h.members.find(m=>m.id===sender&&m.role==="writer"&&m.mesh&&m.epoch<=row.id):undefined;
     const visible=author?{...row,subject:author.epoch}:row;
     const post=sender===peer.id&&!own?{...visible,self:true as const}:{...visible,
       ...(canReport?{reportable:true as const}:{}),...(canRestrict?{restrictable:true as const}:{})};
@@ -308,7 +309,8 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
 export function allowed(h:Hosted,peer:Peer,p:Proposal){
   const grant=h.members.find(m=>samePeer(m,peer)),channel=h.channels.find(c=>c.id===p.channel);
   return !!(!h.group&&grant&&channel&&p.tag===h.tag&&p.epoch===grant.epoch&&p.seq>grant.seen&&
-    level[grant.role]>=level.writer&&p.rev===h.server?.rev&&writes(h,grant,channel)&&(!p.remove||!h.server&&
+    level[grant.role]>=level.writer&&p.rev===h.server?.rev&&writes(h,grant,channel)&&
+    (!h.server||!serverSpam(h,grant,{id:p.seq,channel:p.channel,text:p.text},Date.now()))&&(!p.remove||!h.server&&
     (grant.role==="moderator"&&h.posts.some(post=>post.id===p.remove&&post.channel===p.channel))));
 }
 
@@ -327,7 +329,7 @@ export function mergeLetter(state:Store,incoming:Letter):Store{
     streams=streams.flatMap(s=>{
       if(s.host||!samePeer(s,incoming)||s.tag!==p.tag)return [s];
       if(p.chat===undefined||s.epoch!==p.epoch)return [];
-      const pending=s.pending.filter(e=>e.id>p.chat!);
+      const pending=s.pending.filter(e=>e.id>p.chat!&&currentEntry(e));
       if(!p.portal)return [{...s,pending:pending.filter(e=>p.channels.some(c=>c.id===e.channel))}];
       // Не подписываем старый текст для новой аудитории. Убираем его из
       // сетевой очереди и оставляем только у автора до явного удаления.
@@ -390,7 +392,13 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
     Object.assign(next,govern(next,owner,action));
   }else if(action.op==="policy"||action.op==="pause"||action.op==="issue"||action.op==="cancel"||action.op==="renew"){
     if(action.op==="issue")requireValue(active(owner.contacts.find(c=>c.id===action.peer.id),action.peer));
+    if(!h.group){
+      requireValue(action.op==="issue"||action.op==="cancel"||action.op==="renew"&&h.server?.autonomous);
+      if(action.op==="issue")requireValue(!action.review&&action.role!=="moderator","Ссылка даёт доступ только читателю или автору.");
+      next.server=h.server??initialServer(seq);
+    }
     Object.assign(next,administer(next,actor,action));
+    if(next.server&&action.op!=="renew")Object.assign(next,reconcileServer(next,action.op==="issue"?"issue":"cancelPass",action.op==="cancel"?action.seq:seq));
   }else if(action.op==="forum"){
     Object.assign(next,changeForum(next,action.channel,action.move,owner.id,"owner"));
     const event=moderation(action.move);
@@ -425,6 +433,7 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
     const mesh=!!action.mesh&&chat&&level[role]>=level.writer;
     requireValue(!mesh||h.members.filter(m=>m.mesh&&m.id!==peer.id).length<8,"В группе взаимного хранения уже восемь участников.");
     requireValue((prior?.role!==role||chat!==(prior.chat!==undefined)||mesh!==!!prior.mesh)&&(role!=="removed"||prior));
+    if(next.server&&h.passes)next.passes=h.passes.filter(t=>t.id!==peer.id);
     if(h.group){
       next.passes=h.passes?.filter(t=>t.id!==peer.id)??[];
       Object.assign(next,record(next,{actor,action:"grant",role,target:peer.id}));
@@ -476,8 +485,13 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
 }
 
 // Личный выбор и содержание адресной книги не уходят к другим участникам.
+// Истёкшие временные решения больше не действуют. Они не должны
+// удерживать за собой сообщения при повторном подключении через Tor.
+export function currentEntry(e:Entry,now=Date.now()){
+  return e.srv?.type!=="patrol"||e.srv.end>now;
+}
 export function shareable(e:Entry){
-  if(e.srv)return false;
+  if(e.srv)return e.srv.type==="patrol";
   if(e.control)return e.control.kind==="restrict";
   const m=e.move;
   return !m||m.kind==="tick"||m.kind==="poll"||m.kind==="tasks"||m.kind==="topic"||
@@ -547,6 +561,7 @@ export function audiencePulse(state:Store,tag:string,peer:Peer,session:number,pr
   return setStream({...state,sent:seq},{...s,pulse:{...presence,session,seq}});
 }
 export function offlineUntil(state:Store,b:Board,root:Peer,subject:number,now=Date.now()){
+  if(b.portal?.duty)return dutyPreview(state,b,root,now).until.get(subject)??0;
   if(!b.expires||b.expires<=now||!b.links?.length)return 0;
   let until=0;
   function collect(entries:Entry[],rev?:number){
@@ -572,8 +587,9 @@ export function enqueueText(state:Store,tag:string,peer:Peer,channel:number,text
     board.channels.some(c=>c.id===channel),"Сначала включите чат в этом канале.");
   requireValue(!topic||writable(board.forum,channel,topic),"Тема закрыта.");
   requireValue(offlineUntil(state,board,peer,board.epoch)<=Date.now(),"Администратор временно ограничил запись.");
+  const pending=s.pending.filter(e=>currentEntry(e));
   if(board.portal){
-    requireValue(s.pending.length+(s.unsent?.length??0)<128,"Разберите неотправленные сообщения.");
+    requireValue(pending.length+(s.unsent?.length??0)<128,"Разберите неотправленные сообщения.");
     const route=board.portal.routes.find(x=>x.channel===channel);
     if(!srv&&route?.slow)requireValue(!s.pending.some(e=>e.channel===channel&&!e.srv),"Дождитесь подтверждения предыдущего сообщения.");
   }
@@ -601,7 +617,7 @@ export function enqueueText(state:Store,tag:string,peer:Peer,channel:number,text
     if(["topic","pin","lock","erase"].includes(move.kind))requireValue(board.role==="moderator","Недостаточно прав.");
   }
   const id=Math.max(Date.now(),state.sent+1,s.cursor+1,board.chat+1);
-  return setStream({...state,sent:id},{...s,pending:[...s.pending,{id,channel,...(srv?{srv}:{}),...(board.portal?{policy:board.portal.rev}:{}),...(board.access?{policy:board.access.revision}:{}),...(control?{control}:{}),text:srv||move||control?"Действие":text.trim(),...(topic?{topic}:{}),...(move?{move}:{})}]});
+  return setStream({...state,sent:id},{...s,pending:[...pending,{id,channel,...(srv?{srv}:{}),...(board.portal?{policy:board.portal.rev}:{}),...(board.access?{policy:board.access.revision}:{}),...(control?{control}:{}),text:srv||move||control?"Действие":text.trim(),...(topic?{topic}:{}),...(move?{move}:{})}]});
 }
 export function readyPacket(state:Store,s:Stream):Board|Batch|undefined{
   if(s.host){
@@ -611,13 +627,15 @@ export function readyPacket(state:Store,s:Stream):Board|Batch|undefined{
     if(g?.epoch===s.epoch&&g.chat!==undefined)return snapshotFor(h,s);
     return;
   }
-  const b=boardFrom(state,s.tag,s),entries=s.pending.slice(0,8),seq=entries.at(-1)?.id??0;
+  const b=boardFrom(state,s.tag,s),entries=s.pending.filter(e=>currentEntry(e)).slice(0,8),seq=entries.at(-1)?.id??0;
   if(b?.offer)return;
   const pulse=s.pending.length<=8&&s.pulse&&s.pulse.session===b?.cinema?.session&&live(b.cinema)?s.pulse:undefined;
   const version=Math.max(seq,pulse?.seq??0);
   // Сначала требуется подтверждение своих сообщений. Чужой конверт не
   // заменяет собственную неподтверждённую очередь в транспорте.
-  if(!entries.length&&!pulse&&b?.access&&b.expires!>Date.now()&&b.epoch===s.epoch&&b.access.until<=Date.now()){
+  if(!entries.length&&!pulse&&b&&b.epoch===s.epoch&&
+    (b.access&&b.expires!>Date.now()&&b.access.until<=Date.now()||
+     b.portal?.duty&&b.portal.duty.expires>Date.now()&&b.portal.until<=Date.now())){
     const k=state.keepers?.find(k=>samePeer(k.root,s)&&k.tag===s.tag&&k.parcels?.length&&k.parcels[0].upto>(k.forwarded??0));
     if(k?.parcels?.length)return {kind:"chat",tag:s.tag,epoch:s.epoch,seq:Math.max(s.cursor+1,Date.now()),entries:[],
       relay:{author:{id:k.id,device:k.device},parcel:k.parcels[0]}};
@@ -636,7 +654,7 @@ export function redeem(state:Store,owner:ProfileView,peer:Peer,p:Batch,t:Ticket)
   parsePacket(p);parsePacket(t);
   const h=hosted(state,p.tag);
   const slot=h.passes?.find(x=>samePeer(x,peer)&&x.seq===t.seq);
-  if(h.outgoing||!owner.primary||!active(owner.contacts.find(c=>c.id===peer.id),peer)||!p.claim||!h.group||t.tag!==p.tag||t.seq!==p.epoch||!slot||slot.nonce!==t.nonce||
+  if(h.outgoing||!owner.primary||!active(owner.contacts.find(c=>c.id===peer.id),peer)||!p.claim||(!h.group&&(!h.server||!hasRoom(owner,p.tag)))||!!h.group===!!t.server||t.tag!==p.tag||t.seq!==p.epoch||!slot||slot.nonce!==t.nonce||
     slot.applied||slot.review!==t.review||slot.expires!==t.expires||slot.role!==t.role||t.expires<=Date.now()||
     h.members.some(m=>m.id===peer.id&&m.role!=="removed"))return state;
   if(slot.review){
@@ -647,7 +665,7 @@ export function redeem(state:Store,owner:ProfileView,peer:Peer,p:Batch,t:Ticket)
       {actor:peer.id,action:"request",role:slot.role,object:slot.seq});
     return checkedStore({...state,hosted:state.hosted.map(r=>r===h?pending:r)});
   }
-  const accepted=applyEdit(state,owner,p.tag,{op:"grant",peer,role:slot.role});
+  const accepted=applyEdit(state,owner,p.tag,{op:"grant",peer,role:slot.role,chat:true});
   return checkedStore({...accepted,hosted:accepted.hosted.map(r=>r.tag===p.tag?
     record(r,{actor:peer.id,action:"claim",role:slot.role}):r)});
 }
@@ -660,12 +678,15 @@ export async function collectRelay(state:Store,owner:ProfileView,courier:Peer,p:
   if(!p.relay)return state;
   const {author,parcel}=p.relay,h=hosted(state,p.tag);
   const c=h.members.find(m=>samePeer(m,courier)),a=h.members.find(m=>samePeer(m,author));
-  if(!owner.primary||!h.group||!c?.mesh||!a?.mesh||a===c||c.epoch!==p.epoch||c.pause&&c.pause.until>Date.now()||
+  if(!owner.primary||(!h.group&&!h.server?.autonomous)||!c?.mesh||!a?.mesh||a===c||c.epoch!==p.epoch||c.pause&&c.pause.until>Date.now()||
     a.chat!<parcel.after||a.chat!>=parcel.upto||!active(owner.contacts.find(x=>x.id===courier.id),courier)||
     streamFor(state,p.tag,courier,true)?.epoch!==c.epoch)return state;
+  if(h.server&&(!h.channels.some(ch=>canMirror(h,c,ch)&&canMirror(h,a,ch))||h.seq+lease<=Date.now()))return state;
   const inner=await read(author,parcel.token);
   if(typeof inner==="string"||inner.kind!=="chat"||inner.tag!==p.tag||inner.relay||inner.claim||inner.quit||inner.pulse||
     inner.after!==parcel.after||inner.entries.at(-1)?.id!==parcel.upto||inner.seq!==parcel.upto)return state;
+  if(h.server&&inner.entries.some(e=>!shareable(e)||e.move||e.control||e.policy!==h.server?.rev||
+    !h.channels.some(ch=>ch.id===e.channel&&canMirror(h,c,ch)&&canMirror(h,a,ch))))return state;
   return receiveBatch(state,owner,author,inner);
 }
 export function receiveBatch(state:Store,owner:ProfileView,peer:Peer,p:Batch):Store{
@@ -718,6 +739,7 @@ export function receiveBatch(state:Store,owner:ProfileView,peer:Peer,p:Batch):St
     if(h.server){
       try{
         const result=serverEntry(updates,grant,e,seq,person.callsign);
+        if(!e.srv&&result.posts===updates.posts)grant.declined=e.id;
         if(e.srv?.type==="schedule")checkServer({...result,seq});
         updates=result;
       }

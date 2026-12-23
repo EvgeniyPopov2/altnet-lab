@@ -1,3 +1,4 @@
+import {JoinLink} from "./GroupManagement";
 import {MediaDoors,type MediaTab} from "./MediaShelf";
 import { useState } from "react";
 import {receivedBoard} from "../core/communities/useChannels";
@@ -62,6 +63,7 @@ export default function ExploreDiscover({hub,demo,onMedia,onOpenServer,openProfi
       {owner.primary&&<button type="button" className="cm-btn cm-primary" data-community-create aria-expanded={creating} onClick={()=>create(!creating)}><Plus size={16}/>Создать сообщество</button>}
     </div>
     {onMedia&&<MediaDoors open={onMedia}/>}
+    <JoinLink hub={hub} server key={hub.scope}/>
     {creating&&owner.primary&&<CommunityEditor key={owner.revision} owner={owner} profile={hub.profile}
       cancel={()=>create(false)} done={id=>{create(false);if(id)onOpenServer(id);}}/>}
     {hub.error&&<p role="alert">Список серверов недоступен. <button className="an-text-action" onClick={hub.retry}>Повторить</button></p>}

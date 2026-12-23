@@ -1,5 +1,7 @@
 import {boundedText,bytes,fields,requireValue as check} from "../identity/accountCrypto";
-import type {Board,Channel,Entry,Hosted,Role} from "./rooms";
+import {lease} from "./management";
+import {flood} from "./governance";
+import type {Board,Channel,Entry,Hosted,Role,Peer,Store} from "./rooms";
 
 // Объявление остаётся в подписанной карточке. Полный состав, отметки о
 // посещении и журнал живут только в защищённом документе владельца.
@@ -12,18 +14,20 @@ type Grant=Hosted["members"][number];
 export type Badge={id:number;name:string;tone:number;allow:Power[]};
 type Category={id:number;name:string;gate:number};
 type Route={channel:number;category:number;gate:number;locked:boolean;slow:number};
-type Seat={epoch:number;roles:number[];until:number;last:{channel:number;at:number}[]};
+type Seat={hits?:number[];epoch:number;roles:number[];until:number;last:{channel:number;at:number}[]};
 export type Look={mood:number;tone:number;about:string;rules:string};
 export type EventSpec={title:string;kind:number;start:number;duration:number;detail:string};
 type Scheduled=EventSpec&{id:number;channel:number;version:number;cancelled:boolean};
 type EventRow=Scheduled&{by:number;guests:number[]};
 export type ServerRequest=
+  |Patrol
   |{type:"rsvp";id:number;version:number;going:boolean}
   |{type:"schedule";event:EventSpec}
   |{type:"cancel";id:number;version:number}
   |{type:"report"|"erase";id:number;reason:string}
   |{type:"mute";id:number;minutes:number;reason:string};
 export type ServerChange=
+  |{type:"defense";strict:boolean;autonomous:boolean}
   |{type:"look";look:Look}
   |{type:"badge";badge:Badge}
   |{type:"order";id:number;step:1|-1}
@@ -38,16 +42,16 @@ export type ServerChange=
   |{type:"revise";id:number;event:EventSpec}
   |{type:"event";channel:number;request:Extract<ServerRequest,{type:"schedule"|"cancel"|"rsvp"}>};
 export type ServerEdit={op:"server";version:number;change:ServerChange};
-const actions={clearEvent:"Удаление события",look:"Оформление",badge:"Роль",order:"Порядок ролей",forget:"Удаление роли",assign:"Назначение ролей",
+const actions={defense:"Защита сервера",spam:"Автоматическая пауза",issue:"Ссылка выдана",cancelPass:"Ссылка отозвана",clearEvent:"Удаление события",look:"Оформление",badge:"Роль",order:"Порядок ролей",forget:"Удаление роли",assign:"Назначение ролей",
  category:"Категория",uncategorize:"Удаление категории",route:"Права канала",restrict:"Ограничение",resolve:"Разбор жалобы",
  revise:"Изменение встречи",schedule:"Новое событие",cancel:"Отмена события",erase:"Удаление записи",mute:"Ограничение записи",
  report:"Жалоба",grant:"Допуск",drop:"Удаление канала",rename:"Название канала",channel:"Новый канал"};
 export const auditName=(k:keyof typeof actions)=>actions[k];
 type Case={id:number;post:number;by:number;reason:string};
 type Audit={at:number;actor:number;action:keyof typeof actions;object:number;note:string};
-export type Server={rev:number;look:Look;roles:Badge[];seats:Seat[];categories:Category[];routes:Route[];
+export type Server={autonomous?:boolean;strict?:boolean;rev:number;look:Look;roles:Badge[];seats:Seat[];categories:Category[];routes:Route[];
  events:EventRow[];cases:Case[];audit:Audit[]};
-export type Portal={rev:number;look:Look;badges:{name:string;tone:number}[];until:number;
+export type Portal={duty?:Duty;strict?:boolean;rev:number;look:Look;badges:{name:string;tone:number}[];until:number;
  categories:{id:number;name:string}[];routes:{channel:number;category:number;post:boolean;files:boolean;slow:number;next:number}[];
  events:(Scheduled&{count:number;going:boolean;manage:boolean})[];allow:Power[];targets:number[]};
 export const initialServer=(rev:number):Server=>({rev,look:{mood:0,tone:0,about:"",rules:""},roles:[],seats:[],
@@ -98,20 +102,104 @@ export function portalWrite(b:Board,ch:number,files=false,now=Date.now()){
   const r=b.portal.routes.find(x=>x.channel===ch);
   return !!r&&(files?r.files:r.post)&&b.portal.until<=now&&r.next<=now;
 }
+function eligibleAuthor(h:Hosted,g:Grant,c:Channel){
+  const route=routeFor(h.server!,g,c.id);
+  return visible(h,g,c)&&order[g.role]>=2&&route.post&&!route.slow;
+}
 export function canMirror(h:Hosted,g:Grant,c:Channel){
   if(!h.server)return visible(h,g,c);
-  return writes(h,g,c)&&!routeFor(h.server,g,c.id).slow;
+  return eligibleAuthor(h,g,c)&&(seat(h.server,g)?.until??0)<=Date.now();
 }
 function target(h:Hosted,g:Grant,post:number){
   const p=h.posts.find(x=>x.id===post);
   const other=p?.sender&&h.members.find(x=>x.id===p.sender&&x.epoch<=post&&x.role!=="removed");
   return other&&h.server&&higher(h.server,g,other)?other:undefined;
 }
-export function serverView(h:Hosted,g:Grant,channels:Channel[]):Portal|undefined{
+
+// Автономные действия разрешены только внутри согласованного круга
+// взаимного хранения. Список старшинства вычисляет владелец, а не инициатор.
+type Duty={expires:number;grants:{actor:number;erase:boolean;mute:boolean;targets:number[]}[]};
+export type Patrol={type:"patrol";act:"mute"|"erase";subject:number;id:number;end:number};
+function dutyFor(h:Hosted,g:Grant,links:NonNullable<Board["links"]>):Duty{
+  const s=h.server!;
+  const circle=h.members.filter(m=>m===g||links.some(l=>l.epoch===m.epoch));
+  return {expires:h.seq+lease,grants:circle.flatMap(actor=>{
+    const a=capabilities(s,actor),erase=a.includes("erase"),mute=a.includes("mute");
+    if(!erase&&!mute)return [];
+    const targets=circle.filter(t=>higher(s,actor,t)).map(t=>t.epoch);
+    return targets.length?[{actor:actor.epoch,erase,mute,targets}]:[];
+  })};
+}
+function dutyCheck(b:Board,d:Duty){
+  fields(d,["expires","grants"]);
+  check(b.chat!==undefined&&b.links&&d.expires===b.seq+lease&&num(d.expires)&&list(d.grants,8)&&unique(d.grants.map(x=>x.actor)));
+  const circle=[b.epoch,...b.links!.map(l=>l.epoch)];
+  for(const g of d.grants){
+    fields(g,["actor","erase","mute","targets"]);
+    check(circle.includes(g.actor)&&yes(g.erase)&&yes(g.mute)&&(g.erase||g.mute)&&list(g.targets,7)&&unique(g.targets)&&
+      g.targets.every(n=>n!==g.actor&&circle.includes(n)));
+  }
+  for(const p of b.posts)if(p.subject)check(circle.includes(p.subject));
+}
+export function patrolAllowed(b:Board,actor:number,ch:number,r:Patrol,stamp:number,now=Date.now()){
+  const d=b.portal?.duty;
+  if(!d||now>=d.expires||stamp<b.portal!.rev||stamp>now+30000||r.end<=now||
+    r.end>Math.min(d.expires,stamp+(r.act==="mute"?3600000:lease)))return false;
+  const connected=(n:number)=>n===b.epoch||b.links?.some(l=>l.epoch===n&&l.channels.includes(ch));
+  if(!b.channels.some(c=>c.id===ch)||!connected(actor)||!connected(r.subject))return false;
+  if(!d.grants.some(g=>g.actor===actor&&g[r.act]&&g.targets.includes(r.subject)))return false;
+  return r.act==="mute"&&!r.id||b.posts.some(p=>p.id===r.id&&p.channel===ch&&p.subject===r.subject);
+}
+export function dutyPreview(state:Store,b:Board,root:Peer,now=Date.now()){
+  const hidden=new Set<number>(),until=new Map<number,number>();
+  const matches=(p:Peer)=>p.id===root.id&&p.device===root.device;
+  function collect(actor:number,entries:Entry[]){
+    for(const e of entries){
+      const r=e.srv;
+      if(r?.type!=="patrol"||e.policy!==b.portal?.rev||!patrolAllowed(b,actor,e.channel,r,e.id,now))continue;
+      if(r.act==="erase")hidden.add(r.id);
+      else until.set(r.subject,Math.max(until.get(r.subject)??0,r.end));
+    }
+  }
+  if(b.portal?.duty&&b.portal.duty.expires>now){
+    const mine=state.streams?.find(s=>!s.host&&s.tag===b.tag&&s.epoch===b.epoch&&matches(s));
+    if(mine)collect(b.epoch,mine.pending);
+    for(const k of state.keepers??[])if(k.tag===b.tag&&k.epoch===b.epoch&&matches(k.root)&&
+      b.links?.some(l=>l.id===k.id&&l.device===k.device&&l.epoch===k.target))collect(k.target,k.saved);
+  }
+  return {hidden,until};
+}
+function applyPatrol(h:Hosted,g:Grant,e:Entry,r:Patrol,s:Server,c:Channel,seq:number){
+  const other=h.members.find(x=>x.epoch===r.subject),now=Date.now();
+  check(s.autonomous&&g.mesh&&other?.mesh&&higher(s,g,other)&&capabilities(s,g).includes(r.act)&&
+    // Уже полученная пауза запрещает автору писать, но не мешает другому
+    // модератору скрыть его прежнюю запись в рамках той же версии прав.
+    canMirror(h,g,c)&&eligibleAuthor(h,other,c)&&e.id>=s.rev&&e.id<=now+30000&&r.end>now&&
+    r.end<=Math.min(h.seq+lease,e.id+(r.act==="mute"?3600000:lease)));
+  if(r.id)check(target(h,g,r.id)===other&&h.posts.some(p=>p.id===r.id&&p.channel===c.id));
+  if(r.act==="mute"){
+    const m=slot(s,other.epoch);
+    m.until=Math.max(m.until,r.end);
+    log(s,seq,g.epoch,"mute",other.epoch,"Автономное решение");
+    return h.posts;
+  }
+  check(r.id);
+  log(s,seq,g.epoch,"erase",r.id,"Автономное решение");
+  return h.posts.filter(p=>p.id!==r.id);
+}
+
+// Ограничение повторов использует местные часы. Внешним сервисам текст не уходит.
+export function serverSpam(h:Hosted,g:Grant,e:Entry,seq:number){
+  const s=h.server!;
+  const recent=h.posts.slice(-256).filter(p=>p.sender===g.id&&p.id>=seq-30000);
+  return flood(!!s.strict,(seat(s,g)?.hits??[]).filter(n=>n>=seq-10000),recent,e);
+}
+
+export function serverView(h:Hosted,g:Grant,channels:Channel[],links?:Board["links"]):Portal|undefined{
   const s=h.server;if(!s||g.role==="removed")return;
   const routes=channels.map(c=>routeFor(s,g,c.id)),allow=capabilities(s,g);
   const sees=(channel:number)=>channels.some(x=>x.id===channel);
-  return {rev:s.rev,look:s.look,badges:badges(s,g).map(({name,tone})=>({name,tone})),until:seat(s,g)?.until??0,
+  return {...(links&&s.autonomous?{duty:dutyFor(h,g,links)}:{}),strict:!!s.strict,rev:s.rev,look:s.look,badges:badges(s,g).map(({name,tone})=>({name,tone})),until:seat(s,g)?.until??0,
     categories:s.categories.filter(k=>routes.some(r=>r.category===k.id)).map(({id,name})=>({id,name})),routes,allow,
     events:s.events.filter(e=>sees(e.channel)).map(({by,guests,...x})=>({...x,count:guests.length,
       going:guests.includes(g.epoch),manage:by===g.epoch&&allow.includes("events")})),
@@ -137,6 +225,10 @@ function rows<T extends {id:number}>(xs:T[],limit:number){
   check(list(xs,limit)&&unique(xs.map(x=>x.id))&&xs.every(x=>num(x.id,1)),"Проверьте количество и номера записей.");
 }
 export function checkRequest(r:ServerRequest){
+  if(r.type==="patrol"){
+    fields(r,["type","act","id","subject","end"]);
+    check((r.act==="mute"?r.id===0:r.act==="erase"&&num(r.id,1))&&num(r.subject,1)&&num(r.end,1));return;
+  }
   if(r.type==="schedule"){fields(r,["type","event"]);fields(r.event,eventKeys);spec(r.event);return;}
   check(num(r.id,1));
   if(r.type==="rsvp"||r.type==="cancel"){
@@ -154,7 +246,9 @@ export function checkPortal(b:Board){
   if(!("portal" in b))return;
   const p=b.portal!;
   check(!b.group&&b.role!=="removed"&&p&&num(p.rev,1,b.seq));
-  fields(p,["rev","look","badges","until","categories","routes","events","allow","targets"]);
+  if("strict" in p)check(yes(p.strict!));
+  if("duty" in p)dutyCheck(b,p.duty!);
+  fields(p,[...("duty" in p?["duty"]:[]),...("strict" in p?["strict"]:[]),"rev","look","badges","until","categories","routes","events","allow","targets"]);
   checkLook(p.look);checkPowers(p.allow);check(num(p.until)&&list(p.badges,12));
   for(const x of p.badges){fields(x,["name","tone"]);named(x);}
   rows(p.categories,10);
@@ -176,7 +270,9 @@ export function checkServer(h:Hosted){
   if(!("server" in h))return;
   const s=h.server!;
   check(!h.group&&s&&num(s.rev,1,h.seq));
-  fields(s,["rev","look","roles","categories","routes","seats","cases","events","audit"]);
+  if("strict" in s)check(yes(s.strict!));
+  if("autonomous" in s)check(yes(s.autonomous!));
+  fields(s,[...("strict" in s?["strict"]:[]),...("autonomous" in s?["autonomous"]:[]),"rev","look","roles","categories","routes","seats","cases","events","audit"]);
   checkLook(s.look);
   rows(s.roles,12);rows(s.categories,10);
   const known=(id:number)=>s.roles.some(r=>r.id===id);
@@ -194,7 +290,8 @@ export function checkServer(h:Hosted){
   const member=(id:number)=>h.members.some(m=>m.epoch===id&&m.role!=="removed");
   check(list(s.seats,256)&&unique(s.seats.map(m=>m.epoch)));
   for(const m of s.seats){
-    fields(m,["epoch","roles","until","last"]);
+    fields(m,["epoch","roles","until","last",...("hits" in m?["hits"]:[])]);
+    if("hits" in m)check(list(m.hits!,20)&&m.hits!.every(n=>num(n,1,h.seq)));
     check(member(m.epoch)&&list(m.roles,12)&&unique(m.roles)&&m.roles.every(known)&&num(m.until)&&list(m.last,12)&&unique(m.last.map(x=>x.channel)));
     for(const l of m.last){fields(l,["channel","at"]);check(channel(l.channel)&&num(l.at,1,h.seq));}
   }
@@ -251,6 +348,8 @@ export function editServer(h:Hosted,a:ServerEdit,previous:number){
   const result={...h,server:s};
   let object=0,note="";
   switch(x.type){
+    case "defense":
+      check(yes(x.strict)&&yes(x.autonomous));s.strict=x.strict;s.autonomous=x.autonomous;s.rev=seq;break;
     case "look":s.look=x.look;break;
     case "badge":s.roles=replace(s.roles,x.badge,seq);object=x.badge.id||seq;note=x.badge.name;s.rev=seq;break;
     case "order":{
@@ -299,12 +398,15 @@ export function reconcileServer(h:Hosted,action?:string,id=0){
   s.events=s.events.filter(e=>exists(e.channel));
   for(const e of s.events)e.guests=e.guests.filter(n=>!n||live.some(g=>g.epoch===n&&visible(h,g,h.channels.find(c=>c.id===e.channel)!)));
   s.cases=s.cases.filter(x=>h.posts.some(p=>p.id===x.post));
+  if(s.autonomous&&action==="grant")s.rev=h.seq;
+  if(action==="issue"||action==="cancelPass")log(s,h.seq,0,action,id);
   if(action==="grant"||action==="drop"||action==="erase"||action==="channel"||action==="rename")log(s,h.seq,0,action,id);
   return {...h,server:s};
 }
 export function canRequest(b:Board,r:ServerRequest,ch:number){
   const p=b.portal;
   if(!p||p.until>Date.now()||!b.channels.some(c=>c.id===ch))return false;
+  if(r.type==="patrol")return patrolAllowed(b,b.epoch,ch,r,Date.now());
   if(r.type==="schedule")return p.allow.includes("events");
   if(r.type==="cancel"||r.type==="rsvp")return p.events.some(e=>e.channel===ch&&e.id===r.id&&e.version===r.version&&!e.cancelled&&(r.type==="rsvp"||e.manage));
   return b.posts.some(x=>x.channel===ch&&x.id===r.id&&!x.self)&&(r.type==="report"||p.targets.includes(r.id)&&p.allow.includes(r.type));
@@ -312,6 +414,7 @@ export function canRequest(b:Board,r:ServerRequest,ch:number){
 export function rememberPost(h:Hosted,g:Grant,ch:number,at:number){
   if(!h.server)return h;
   const s=structuredClone(h.server),m=slot(s,g.epoch);
+  m.hits=[...(m.hits??[]).filter(n=>n>=at-10000).slice(-19),at];
   m.last=[...m.last.filter(x=>x.channel!==ch),{channel:ch,at}];
   return {...h,server:s};
 }
@@ -321,12 +424,20 @@ export function serverEntry(h:Hosted,g:Grant,e:Entry,seq:number,callsign:string)
     (seat(h.server,g)?.until??0)<=Date.now());
   if(!r){
     check(writes(h,g,c));
+    if(serverSpam(h,g,e,seq)){
+      const s=structuredClone(h.server),m=slot(s,g.epoch);
+      m.until=seq+300000;m.hits=[];
+      log(s,seq,0,"spam",g.epoch,"5 минут");
+      return {...h,server:s};
+    }
     const updated=rememberPost(h,g,c.id,seq);
     return {...updated,posts:[...h.posts,{id:seq,channel:c.id,author:callsign,text:e.text,sender:g.id}]};
   }
   checkRequest(r);
   const s=structuredClone(h.server),actor=g.epoch,allow=capabilities(s,g),out={...h,server:s};
-  if(r.type==="schedule"||r.type==="rsvp"||r.type==="cancel"){
+  if(r.type==="patrol"){
+    out.posts=applyPatrol(h,g,e,r,s,c,seq);
+  }else if(r.type==="schedule"||r.type==="rsvp"||r.type==="cancel"){
     check(r.type==="rsvp"||allow.includes("events"));
     eventAction(s,seq,actor,c.id,r);
   }else{

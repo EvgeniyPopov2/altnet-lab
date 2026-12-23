@@ -1,6 +1,6 @@
 import {useState,type FormEvent,type CSSProperties} from "react";
 import {ArrowDown,ArrowUp,CalendarDays,Check,ChevronRight,FolderTree,Palette,ShieldCheck,UsersRound,Flag,LockKeyhole} from "lucide-react";
-import {auditName,badges,capabilities,colors,initialServer,kinds,moods,powers,visible,type Badge,type Look,type Power,type Server,type ServerChange,type ServerRequest} from "../core/communities/server";
+import {auditName,badges,patrolAllowed,capabilities,colors,initialServer,kinds,moods,powers,visible,type Badge,type Look,type Power,type Server,type ServerChange,type ServerRequest} from "../core/communities/server";
 import {roles,type Board,type Channel,type Hosted} from "../core/communities/rooms";
 import type {ProfileView} from "../core/identity/accountService";
 import "./serverStudio.css";
@@ -129,6 +129,17 @@ function Safety({s,room,save,name}:OwnerProps){
   const members=room.members.filter(m=>m.role!=="removed");
   return <div className="sv-grid">
     <section>
+      <form className="sv-form sv-defense" data-sv-defense key={s.rev} onSubmit={submit(d=>save({type:"defense",strict:d.get("spam")==="strict",autonomous:d.has("autonomous")}))}>
+        <h3><ShieldCheck size={18}/> Защита сервера</h3>
+        <label>Антиспам<select name="spam" defaultValue={s.strict?"strict":"normal"}>
+          <option value="normal">Обычный · до 20 за 10 секунд</option>
+          <option value="strict">Строгий · до 10 за 10 секунд</option>
+        </select></label>
+        <small>Пауза на 5 минут за превышение лимита или 3 одинаковых сообщения за 30 секунд. В строгом режиме хватит двух.</small>
+        <label className="sv-inline"><input type="checkbox" name="autonomous" defaultChecked={s.autonomous}/>Модерация без владельца</label>
+        <small>При взаимном хранении модераторы могут скрывать записи и ограничивать авторов. Допуск действует 48 часов. Отзыв прав вступит в силу после синхронизации.</small>
+        <button className="cm-btn cm-primary">Применить защиту</button>
+      </form>
       <h3>Жалобы · {s.cases.length}</h3>
       {!s.cases.length&&<p>Новых обращений нет. Текст жалоб виден только владельцу.</p>}
       {s.cases.map(c=>{
@@ -152,8 +163,9 @@ function Safety({s,room,save,name}:OwnerProps){
     </section>
     <section><h3>Журнал владельца</h3>
       <div className="sv-audit">{[...s.audit].reverse().map(a=><div key={a.at}>
-        <small>{format(a.at)} · {name(a.actor)}</small><strong>{auditName(a.action)}</strong>
-        {!!a.object&&<small>{a.action==="mute"||a.action==="restrict"||a.action==="assign"?name(a.object):"№ "+a.object}</small>}
+        <small>{format(a.at)} · {a.action==="spam"?"Антиспам":name(a.actor)}</small><strong>{auditName(a.action)}</strong>
+        {!!a.object&&<small>{a.action==="mute"||a.action==="spam"||a.action==="restrict"||a.action==="assign"?name(a.object):
+          a.action==="category"&&a.note?null:a.action==="route"?room.channels.find(c=>c.id===a.object)?.name||"№ "+a.object:"№ "+a.object}</small>}
         {a.note&&<span>{a.note}</span>}
       </div>)}</div>
     </section>
@@ -244,6 +256,20 @@ export function ServerStudio(props:Props){
   </fieldset>;
 }
 
+export function DutyActions({board,channel,subject,id,now,send,busy}:{board:Board;channel:number;subject:number;id:number;now:number;send:(r:ServerRequest)=>void;busy:boolean}){
+  const expires=board.portal?.duty?.expires;
+  if(!expires||expires<=now)return null;
+  const actions=(["mute","erase"] as const).flatMap(act=>{
+    const r={type:"patrol" as const,act,subject,id:act==="mute"?0:id,end:Math.min(expires,now+(act==="mute"?3600000:48*3600000))};
+    return patrolAllowed(board,board.epoch,channel,r,now,now)?[r]:[];
+  });
+  if(!actions.length)return null;
+  return <details className="sv-duty"><summary><ShieldCheck size={15}/> Модерация без владельца</summary>
+    <small>Участники взаимного хранения получат только команду. Окончательное решение проверит владелец, когда вернётся в сеть.</small>
+    <div className="sv-line">{actions.map(r=><button type="button" className="cm-btn" key={r.act} disabled={busy}
+      onClick={()=>send(r)}>{r.act==="mute"?"Только чтение до "+format(r.end):"Скрыть и запросить удаление"}</button>)}</div>
+  </details>;
+}
 export function ServerPost({board,id,send,busy}:{board:Board;id:number;send:(r:ServerRequest)=>void;busy:boolean}){
   const p=board.portal;if(!p)return null;
   return <details><summary><Flag size={14}/> Сообщить или принять меры</summary>

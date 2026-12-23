@@ -117,6 +117,18 @@ def main(out, profile):
         assert server(1,"moderate") and server(0,"limited") and server(2,"delayed") and server(0,"stale")
         assert server(1,"after") and server(2,"after") and server(0,"resume")
         print(profile, "модерация, отложенная запись, снятие роли и отмена мероприятия проверены", flush=True)
+        assert server(0,"issueServer") and server(2,"claimServer") and server(0,"defense")
+        assert server(2,"spam") and server(0,"lift")
+        print(profile, "одноразовая серверная ссылка и антиспам проверены", flush=True)
+        assert server(1,"dutyJoin") and server(2,"dutyJoin") and server(1,"dutyAccept")
+        assert server(0,"dutySync") and server(1,"dutyRead") and server(2,"dutyRead")
+        assert op(0,"sleep")
+        assert not run(connections[0], "ss -Htnl 'sport = :"+str(port)+"'")
+        assert server(1,"patrol") and server(2,"enforce")
+        assert op(1,"sleep") and op(0,"resume")
+        assert server(2,"relayPatrol") and server(0,"verifyPatrol")
+        assert op(1,"resume")
+        print(profile, "сервер, скрытие записи и ограничение без владельца, сверка без модератора и повторная доставка проверены", flush=True)
         assert op(0, "councilSetup") and op(1, "councilVote") and op(2, "councilVote")
         assert op(0, "councilApply")
         chunks = []
@@ -161,7 +173,7 @@ def main(out, profile):
         json.dump(dict(vmByParticipant=nodes, synthetic=True, profile=profile, testBundle=hashes[0],
                        basePackage=version, transport="Tor authorized onions" if profile == "anon" else "Yggdrasil test sockets",
                        quorum=True, duplicateVoteIgnored=True, singleVoteRejected=True, earlyElectionRejected=True,
-                       serverQueueResumed=True, serverRsvp=2, serverRestricted=True, serverReport=True, serverRevoked=True, serverCancelled=True,
+                       serverReminders=True, serverPatrol=True, serverOneUse=True, serverSpam=True, serverRelay=True, serverQueueResumed=True, serverRsvp=2, serverRestricted=True, serverReport=True, serverRevoked=True, serverCancelled=True,
                        archivePosts=97, archiveChunks=chunks, joinedWithoutInvite=True, duplicateAckIgnored=True,
                        councilRecovery=True, formerCouncilSourceRejected=True, simulatedHours=49,
                        offlineRestriction=True, actingOwner=True, returned=True, transferred=True,

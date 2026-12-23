@@ -1,3 +1,6 @@
+import {patrolAllowed} from "./server";
+import {defaults,reminders} from "./alerts";
+import {ticket} from "./management";
 import {describe,expect,it} from "vitest";
 import {fixture} from "./groupFixture";
 import {activate,allowed,applyEdit,checkedStore,emptyRooms,enqueueText,forgetUnsent,hosted,mergeLetter,parsePacket,
@@ -27,6 +30,7 @@ async function club(){
   const badge=(name:string,allow:Power[])=>set({type:"badge",badge:{id:0,name,tone:2,allow}});
   const assign=(n:number,...roles:number[])=>set({type:"assign",epoch:member(n).epoch,roles});
   const send=(n:number,srv?:ServerRequest,channel=1,policy=h().server!.rev)=>{
+    id=Math.max(id,h().seq,Date.now());
     const row:Entry={id:++id,channel,policy,text:srv?"Действие":"Текст",...(srv?{srv}:{})};
     state=receiveBatch(state,owner,peer(n),{kind:"chat",tag,epoch:member(n).epoch,seq:id,entries:[row]});
     return member(n).declined!==id;
@@ -38,6 +42,122 @@ async function club(){
 }
 
 describe("Управление сообществом",()=>{
+  it("два старших модератора могут действовать одновременно, но не против друг друга",async()=>{
+    const c=await club();
+    c.grant(3,"writer");c.grant(2,"moderator");
+    const role=c.badge("Дежурный",["post","mute","erase"]);
+    c.assign(1,role);c.assign(2,role);
+    c.set({type:"defense",strict:true,autonomous:true});
+    expect(c.send(3)).toBe(true);
+    const b=c.board(3),subject=b.epoch,stamp=b.seq,id=b.posts[0].id;
+    const mute={type:"patrol" as const,act:"mute" as const,subject,id:0,end:stamp+600000};
+    const erase={...mute,act:"erase" as const,id};
+    for(const n of [1,2]){
+      const actor=c.member(n).epoch;
+      expect(patrolAllowed(b,actor,1,mute,stamp)).toBe(true);
+      expect(patrolAllowed(b,actor,1,erase,stamp)).toBe(true);
+      expect(patrolAllowed(b,actor,1,{...mute,subject:c.member(3-n).epoch},stamp)).toBe(false);
+      expect(patrolAllowed(b,actor,1,{...erase,id:id+1},stamp)).toBe(false);
+    }
+    const rev=b.portal!.rev;
+    expect(c.send(1,mute,1,rev)).toBe(true);
+    expect(c.send(2,erase,1,rev)).toBe(true);
+    expect(c.h().posts).toHaveLength(0);
+    expect(c.send(3)).toBe(false);
+    expect(c.h().server!.audit.slice(-2).map(a=>a.action)).toEqual(["mute","erase"]);
+  });
+  it("не принимает чужую команду, продление паузы и решение после отзыва",async()=>{
+    const c=await club();
+    c.assign(1,c.badge("Дежурный",["post","mute"]));
+    c.set({type:"defense",strict:false,autonomous:true});
+    const b=c.board(2),stamp=b.seq,policy=b.portal!.rev;
+    const r={type:"patrol" as const,act:"mute" as const,subject:b.epoch,id:0,end:stamp+60000};
+    const e={id:stamp,policy,srv:r,text:"Действие",channel:1};
+    expect(allowedCopy(b,c.peer(1),e,false,stamp)).toBe(true);
+    expect(allowedCopy(b,c.peer(1),e,true,stamp)).toBe(false);
+    expect(allowedCopy(b,c.peer(1),{...e,channel:55},false,stamp)).toBe(false);
+    expect(allowedCopy(b,c.peer(1),{...e,srv:{...r,end:stamp+3600001}},false,stamp)).toBe(false);
+    expect(allowedCopy(b,c.peer(1),e,false,r.end)).toBe(false);
+    expect(c.send(2,r)).toBe(false);
+    expect(c.send(1,{...r,end:stamp+7200000})).toBe(false);
+    c.set({type:"defense",strict:false,autonomous:false});
+    expect(c.board(2).portal?.duty).toBeUndefined();
+    expect(c.send(1,r,1,policy)).toBe(false);
+    expect(c.send(1,r)).toBe(false);
+    expect(c.send(2)).toBe(true);
+  });
+  it("ограничивает автономные действия кругом взаимного хранения и сроком допуска",async()=>{
+    const c=await club();
+    c.grant(3,"writer",false);
+    c.set({type:"defense",strict:false,autonomous:true});
+    expect(c.send(3)).toBe(true);
+    const b=c.board(1);
+    expect(b.posts[0].subject).toBeUndefined();
+    expect(b.portal!.duty!.grants[0].targets).toEqual([c.member(2).epoch]);
+    expect(c.board(3).portal?.duty).toBeUndefined();
+    expect(c.send(1,{type:"patrol",act:"erase",subject:c.member(3).epoch,id:b.posts[0].id,end:b.seq+60000})).toBe(false);
+    const d=b.portal!.duty!;
+    const p={id:b.seq,policy:b.portal!.rev,text:"Сообщение",channel:1};
+    expect(allowedCopy(b,c.peer(2),p,true,d.expires-1)).toBe(true);
+    expect(allowedCopy(b,c.peer(2),p,true,d.expires)).toBe(false);
+    d.expires++;
+    expect(()=>parsePacket(b)).toThrow();
+  });
+  it("истёкшая команда не мешает доставить следующую запись",async()=>{
+    const c=await club();
+    c.assign(1,c.badge("Дежурный",["post","mute"]));
+    c.set({type:"defense",strict:true,autonomous:true});
+    const local=enqueueText(c.connect(1),tag,c.peer(0),1,"Позже");
+    const s=streamFor(local,tag,c.peer(0),false)!;
+    const message=s.pending[0];
+    const old:Entry={...message,id:message.id-1,text:"Действие",srv:{
+      type:"patrol",act:"mute",subject:c.member(2).epoch,id:0,end:Date.now()-1}};
+    expect(readyPacket(local,{...s,pending:[old,message]})).toMatchObject({kind:"chat",entries:[message]});
+  });
+  it("отклоняет повторы и ставит на паузу только отправителя",async()=>{
+    const c=await club();
+    c.set({type:"defense",strict:true,autonomous:false});
+    expect(c.send(2)).toBe(true);
+    expect(c.send(2)).toBe(false);
+    expect(c.h().posts).toHaveLength(1);
+    expect(c.h().server!.audit.at(-1)?.action).toBe("spam");
+    expect(c.board(2).portal!.until).toBe(c.h().seq+300000);
+    expect(c.send(1)).toBe(true);
+    checkedStore(c.inspect());
+  });
+  it("ссылки нельзя использовать для выдачи прав модератора и после отзыва",async()=>{
+    const c=await club();
+    c.grant(3,"removed",false);
+    const issue={op:"issue" as const,peer:c.peer(3),role:"writer" as const,minutes:60,nonce:crypto.randomUUID()};
+    expect(()=>c.edit({...issue,role:"moderator"})).toThrow();
+    expect(()=>c.edit({...issue,review:true})).toThrow();
+    c.edit(issue);
+    const pass=c.h().passes![0];
+    expect(ticket(c.h(),pass,"Клуб")).toMatchObject({name:"Клуб",role:"writer",server:true});
+    c.edit({op:"cancel",seq:pass.seq});
+    expect(()=>ticket(c.h(),pass,"Клуб")).toThrow();
+  });
+  it("напоминает только после подтверждения, учитывает тишину, перенос и отмену",async()=>{
+    const c=await club();
+    const start=Date.now()+3600000;
+    const id=c.set({type:"event",channel:1,request:{type:"schedule",event:{...event(),start}}});
+    const now=new Date(start-600000);
+    const count=(options:Partial<typeof defaults>={})=>reminders(c.board(2),1,{...defaults,...options},"Маяк",now).length;
+    expect(count()).toBe(0);
+    expect(c.send(2,{type:"rsvp",id,version:id,going:true})).toBe(true);
+    expect(count()).toBe(1);
+    const minute=now.getHours()*60+now.getMinutes();
+    expect(count({quiet:true,start:(minute+1439)%1440,end:(minute+1)%1440})).toBe(0);
+    expect(count({reminder:5})).toBe(0);
+    expect(count({reminder:0})).toBe(0);
+    expect(count({mode:"none"})).toBe(0);
+    const version=c.set({type:"revise",id,event:{...event(),start:start+60000}});
+    expect(count()).toBe(0);
+    expect(c.send(2,{type:"rsvp",id,version,going:true})).toBe(true);
+    expect(count()).toBe(1);
+    c.set({type:"event",channel:1,request:{type:"cancel",id,version}});
+    expect(count()).toBe(0);
+  });
   it("скрывает категории, каналы, события и файлы до формирования конверта",async()=>{
     const c=await club(),role=c.badge("Ведущий",["post","files"]),low=c.badge("Ассистент",["post"]);
     c.assign(1,role);c.assign(2,low);

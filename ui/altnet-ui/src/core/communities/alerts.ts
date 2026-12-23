@@ -1,9 +1,10 @@
 import {boundedText,fields,requireValue as check} from "../identity/accountCrypto";
-import type {Content,Peer} from "./rooms";
+import type {Board,Hosted,Content,Peer} from "./rooms";
 
 export type RoomKey={id:string;tag:string;channel:number};
 export type Enrollment=Peer & {tag:string;epoch:number;joined:boolean};
 export type Settings={
+  reminder?:number;
   mode:"all"|"mentions"|"none";topics:number[];keywords:string;
   quiet:boolean;start:number;end:number;mute:number;
   preview:boolean;sound:boolean;cards:boolean;banner:boolean;
@@ -21,7 +22,8 @@ export function validateLocal(watches:Watch[],enroll:Enrollment[]){
     fields(w,["id","tag","channel","seen","settings"]);
     check(account(w.id)&&valid(w.tag)&&w.channel>0&&num(w.channel)&&num(w.seen));
     const s=w.settings;
-    fields(s,["mode","topics","keywords","quiet","start","end","mute","preview","sound","cards","banner"]);
+    fields(s,["mode","topics","keywords","quiet","start","end","mute","preview","sound","cards","banner",...("reminder" in s?["reminder"]:[])]);
+    if("reminder" in s)check([0,5,15,60].includes(s.reminder!));
     check(["all","mentions","none"].includes(s.mode)&&Array.isArray(s.topics)&&s.topics.length<=33&&
       s.topics.every(x=>num(x))&&new Set(s.topics).size===s.topics.length);
     check([s.quiet,s.preview,s.sound,s.cards,s.banner].every(x=>typeof x==="boolean")&&num(s.start,1439)&&
@@ -34,7 +36,11 @@ export function validateLocal(watches:Watch[],enroll:Enrollment[]){
     check(account(r.id)&&account(r.device)&&valid(r.tag)&&r.epoch>0&&num(r.epoch)&&typeof r.joined==="boolean");
   }
 }
-export function eventRows(feed:Content,channel:number){
+type Feed=Content&Pick<Board,"portal">&Pick<Hosted,"server">;
+function agenda(feed:Feed){
+  return feed.portal?.events??feed.server?.events.map(e=>({...e,going:e.guests.includes(0)}))??[];
+}
+export function eventRows(feed:Feed,channel:number){
   const events=feed.posts.filter(p=>p.channel===channel&&!p.self).map(p=>({
     seq:p.id,topic:p.topic??0,text:p.text,by:p.author,card:false,
   }));
@@ -43,7 +49,18 @@ export function eventRows(feed:Content,channel:number){
     if(item.channel===channel&&!item.self)events.push({seq:item.rev,topic:item.topic,text:item.title,
       by:"items" in item?"Задачи":"Опрос",card:true});
   }
+  for(const item of feed.portal?.events??[])if(item.channel===channel){
+    events.push({seq:item.version,topic:-1,by:item.cancelled?"Отменено":item.version===item.id?"Встреча":"Изменение встречи",text:item.title,card:true});
+  }
   return events.sort((a,b)=>a.seq-b.seq);
+}
+// Только подтверждённое участие. Смена даты сбрасывает участие в самом документе.
+export function reminders(feed:Feed,channel:number,s:Settings,name:string,now:Date){
+  const lead=s.reminder??15;
+  if(!lead||!s.cards||!s.banner&&!s.sound)return [];
+  return agenda(feed).filter(e=>e.channel===channel&&e.going&&!e.cancelled&&
+    e.start>now.getTime()&&e.start-now.getTime()<=lead*60000&&
+    notify(s,{seq:e.version,topic:-1,by:"Афиша",text:e.title,card:true},name,now));
 }
 export function notify(s:Settings,e:ReturnType<typeof eventRows>[number],name:string,now:Date){
   const m=now.getHours()*60+now.getMinutes();

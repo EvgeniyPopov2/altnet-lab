@@ -32,21 +32,22 @@ const actions={
 export const auditTitles=actions;
 export type RecordLine={at:number;action:keyof typeof actions;actor:string;target?:string;role?:Role;until?:number;object?:number};
 export type Pass=Peer&{review?:true;applied?:string;seq:number;expires:number;role:MemberRole;nonce:string};
-export type Ticket={review?:true;kind:"ticket";tag:string;seq:number;epoch:number;expires:number;role:MemberRole;nonce:string;name:string};
+export type Ticket={server?:true;review?:true;kind:"ticket";tag:string;seq:number;epoch:number;expires:number;role:MemberRole;nonce:string;name:string};
 export type Admin=
  |{op:"policy";role:MemberRole;allow:Ability[]}
  |{op:"pause";peer:Peer;minutes:number}
  |{op:"issue";review?:true;peer:Peer;role:MemberRole;minutes:number;nonce:string}
  |{op:"cancel";seq:number}
  |{op:"renew"};
-export const linkPrefix="alt://group/v1/";
+export const linkPrefix="alt://group/v1/",serverPrefix="alt://server/v1/";
 export const lease=48*3600000;
 const id=(s:string)=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 const positive=(n:number)=>Number.isSafeInteger(n)&&n>0;
 const nonce=(s:string)=>typeof s==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s);
 const roleOk=(r:string)=>typeof r==="string"&&Object.hasOwn(ceilings,r);
 export function checkTicket(t:Ticket){
-  fields(t,["kind","tag","epoch","seq","nonce","expires","role","name",...("review" in t?["review"]:[])]);
+  if("server" in t)check(t.server===true&&!t.review&&t.role!=="moderator");
+  fields(t,["kind","tag","epoch","seq","nonce","expires","role","name",...("server" in t?["server"]:[]),...("review" in t?["review"]:[])]);
   if("review" in t)check(t.review===true);
   check(t.epoch===t.seq&&nonce(t.nonce)&&roleOk(t.role)&&positive(t.expires)&&t.expires>t.seq&&t.expires<=t.seq+7*86400000);
   boundedText(t.name,48,"Группа");
@@ -91,7 +92,11 @@ export function moderation(m:Move){
     return {action:m.kind,object:m.id};
 }
 export function checkManagement(h:Hosted){
-  if(!h.group){check(!h.policy&&!h.log&&!h.passes&&h.members.every(m=>!m.pause));return;}
+  if(!h.group){
+    check(!h.policy&&!h.log&&h.members.every(m=>!m.pause));
+    if(!h.passes)return;
+    check(h.server&&Array.isArray(h.passes)&&h.passes.every(x=>!x.review&&!x.applied&&x.role!=="moderator"));
+  }
   if(h.policy){
     for(const [role,r] of Object.entries(h.policy)){
       check(roleOk(role));fields(r,["revision","allow"]);
@@ -124,7 +129,7 @@ export function checkManagement(h:Hosted){
   }
 }
 export function administer(h:Hosted,actor:string,a:Admin):Hosted{
-  check(h.group);
+  check(h.group||h.server&&(a.op==="issue"&&!a.review&&a.role!=="moderator"||a.op==="cancel"||a.op==="renew"));
   const seq=h.seq;
   if(a.op==="renew")return h;
   if(a.op==="policy"){
@@ -150,7 +155,7 @@ export function administer(h:Hosted,actor:string,a:Admin):Hosted{
   return record({...h,passes:[...open.filter(t=>t.id!==pass.id),pass]},
     {actor,target:pass.id,action:"issue",role:pass.role,until:pass.expires});
 }
-export function ticket(h:Hosted,p:Pass):Ticket{
-  check(h.group&&p.expires>Date.now());
-  return {kind:"ticket",...(p.review?{review:true}:{}),seq:p.seq,epoch:p.seq,nonce:p.nonce,expires:p.expires,tag:h.tag,role:p.role,name:h.group.name};
+export function ticket(h:Hosted,p:Pass,serverName?:string):Ticket{
+  check((h.group||h.server&&serverName)&&p.expires>Date.now()&&h.passes?.some(x=>x.seq===p.seq&&x.nonce===p.nonce));
+  return {kind:"ticket",...(p.review?{review:true}:{}),seq:p.seq,epoch:p.seq,nonce:p.nonce,expires:p.expires,tag:h.tag,role:p.role,name:h.group?.name??serverName!,...(h.server?{server:true as const}:{})};
 }

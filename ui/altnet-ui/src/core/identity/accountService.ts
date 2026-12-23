@@ -34,7 +34,7 @@ import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJour
 export type KeeperGroups={strict:boolean;refresh?:boolean;devices:Record<string,{network:number;machine:number;metered?:boolean}>};
 
 import type {Control} from "../communities/governance";
-import {ticket,linkPrefix,canConnect,type MemberRole,type Ticket} from "../communities/management";
+import {ticket,linkPrefix,serverPrefix,canConnect,type MemberRole,type Ticket} from "../communities/management";
 import {collectRelay,redeem,audiencePulse} from "../communities/rooms";
 import {enrollGroup,joined,watchRoom} from "../communities/groups";
 import type {RoomKey,Settings} from "../communities/alerts";
@@ -969,17 +969,19 @@ export class AccountService {
         const other=contact(peer);
         state=applyEdit(old,person,tag,{op:"issue",peer,minutes,role,review:command.review,nonce:crypto.randomUUID()});
         const h=hosted(state,tag);
-        const t=ticket(h,h.passes!.find(x=>samePeer(x,peer))!);
+        const t=ticket(h,h.passes!.find(x=>samePeer(x,peer))!,person.showcase?.items.map(readAnnouncement).find(a=>a?.tag===tag)?.name);
         const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,t);
         if(typeof token!=="string")throw new RoomRejected();
-        link=linkPrefix+token.slice("alt://community/v1/".length);
+        link=(t.server?serverPrefix:linkPrefix)+token.slice("alt://community/v1/".length);
         guard();
       }else if(command?.op==="useLink"){
         const {peer,link}=command,other=contact(peer);
-        if(!link.startsWith(linkPrefix)||link.length>4700)throw new RoomRejected();
-        const claim="alt://community/v1/"+link.slice(linkPrefix.length);
+        const prefix=link.startsWith(serverPrefix)?serverPrefix:linkPrefix;
+        if(!link.startsWith(prefix)||link.length>4700)throw new RoomRejected();
+        const claim="alt://community/v1/"+link.slice(prefix.length);
         const t=await cryptoAccount.roomExchange(session,profile,other,peer.device,false,claim).catch(()=>{throw new RoomRejected();});
         if(typeof t==="string"||t.kind!=="ticket"||t.expires<=Date.now())throw new RoomRejected();
+        if(!!t.server!==(prefix===serverPrefix)||t.server&&!hasRoom(other,t.tag))throw new RoomRejected();
         const board=boardFrom(old,t.tag,peer);
         if(board&&board.role!=="removed")throw Error("У вас уже есть приглашение или доступ.");
         pass=t;state={...old,sent:Math.max(old.sent+1,Date.now())};

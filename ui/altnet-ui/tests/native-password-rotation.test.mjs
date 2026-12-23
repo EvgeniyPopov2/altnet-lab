@@ -271,6 +271,35 @@ describe("Почтовый ящик Tor",()=>{
       expect((await a.routes()).routes.flatMap(r=>r.jobs).map(j=>j.token)).toEqual([sealed]);
       await a.receive(event(await board(now+1,[]),"incoming",0));
       expect((await a.routes()).routes.flatMap(r=>r.jobs)).toEqual([]);
+      // Сервер получает только конверт назначенного участника. После
+      // отзыва автономного допуска Tor должен убрать и ранее созданную задачу.
+      const serverBoard=(seq,duty)=>roomExchange(changed.session,"anon",a.own.session.personas.anon,a.own.session.deviceIds.anon,true,{
+        kind:"board",seq,role:"writer",tag,epoch:1,chat:0,posts:[],channels:[{name:"Общий",id:1,min:"reader"}],links:[link],
+        portal:{rev:now,look:{about:"",rules:"",tone:0,mood:0},until:0,allow:["post"],categories:[],badges:[],targets:[],events:[],
+          routes:[{channel:1,category:0,post:true,files:false,slow:0,next:0}],
+          ...(duty?{duty:{expires:seq+48*3600000,grants:[{actor:2,mute:true,erase:false,targets:[1]}]}}:{})}
+      });
+      const author={id:link.id,device:link.device};
+      const makeChat=body=>roomExchange(a.own.session,"anon",changed.session.personas.anon,root.device,true,{
+        kind:"chat",tag,epoch:1,seq:now+5,entries:[],...body,
+      });
+      await a.receive(event(await serverBoard(now+2,true),"incoming",0));
+      const hello=await makeChat({seq:now+3});
+      expect(await a.action("queue",{issuer:root.id,device:root.device,kind:"community",id:tag,packet:hello,chat:"on"})).toBe("unchanged");
+      await a.receive({type:"saved",index:0,hash:event(hello).hash});
+      const decision={id:now+4,channel:1,text:"Действие",policy:now,
+        srv:{type:"patrol",act:"mute",subject:1,id:0,end:now+60000}};
+      const signed=await roomExchange(b.own.session,"anon",changed.session.personas.anon,root.device,true,{
+        kind:"chat",tag,epoch:2,seq:decision.id,entries:[decision],after:0,
+      });
+      const relay=who=>makeChat({relay:{author:who,parcel:{after:0,upto:decision.id,token:signed}}});
+      await expect(a.receive(event(await relay(root),"channel",0))).rejects.toThrow();
+      const valid=await relay(author);
+      expect(await a.receive(event(valid,"channel",0))).toBe("channel");
+      expect((await a.routes()).routes.flatMap(r=>r.jobs).map(j=>j.token)).toContain(valid);
+      await a.receive(event(await serverBoard(now+6,false),"incoming",0));
+      expect((await a.routes()).routes.flatMap(r=>r.jobs).map(j=>j.token)).not.toContain(valid);
+      await expect(a.receive(event(await relay(author),"channel",0))).rejects.toThrow();
       for(const guest of [a,b,owner])await guest.vault.close();
     },false),false),false);
   },60000);

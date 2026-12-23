@@ -69,12 +69,13 @@ export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"own
   // При активном основном профиле обновляем допуск даже в тихих группах.
   useEffect(()=>{
     if(!state||!id||!owner?.primary)return;
-    const groups=state.hosted.filter(h=>h.group&&!h.outgoing&&h.members.some(m=>m.mesh||m.office));
+    const groups=state.hosted.filter(h=>(h.group||h.server?.autonomous)&&!h.outgoing&&h.members.some(m=>m.mesh||m.office));
     if(!groups.length)return;
     const tick=()=>{
       const now=Date.now();
       const elapsed=(seq:number,t?:number)=>!!t&&t>seq&&t<=now;
       const next=groups.find(h=>now-h.seq>=lease/2||h.members.some(m=>elapsed(h.seq,m.pause?.until))||
+        h.server?.seats.some(m=>elapsed(h.seq,m.until))||
         h.passes?.some(p=>p.applied&&elapsed(h.seq,p.expires)));
       if(next)void accountService.rooms(profile,id,{op:"edit",tag:next.tag,edit:{op:"renew"}}).catch(()=>{});
     };
