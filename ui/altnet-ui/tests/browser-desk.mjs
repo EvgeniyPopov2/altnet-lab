@@ -62,6 +62,14 @@ for(const engine of [chromium,firefox]){
       await page.locator(".browser-tab--active .browser-tab-close").click();
       await menu("Вернуть закрытую вкладку");
       assert.equal(await page.getByRole("tab").count(),3);
+      await menu("История и приватность");
+      const privacy=page.getByRole("dialog",{name:"История и приватность"});
+      await privacy.waitFor();
+      assert(await privacy.evaluate(d=>d.scrollWidth<=d.clientWidth+1));
+      await shot("privacy");
+      await button("Очистить историю вкладок").click();
+      await button("История вкладок очищена").waitFor();
+      await button("Закрыть настройки").click();
       if(width===1380||width===390){
         await button("Перевод сайтов").click();
         await page.getByLabel("Автоперевод сайтов Alt и IPFS").check();
@@ -112,10 +120,17 @@ for(const engine of [chromium,firefox]){
     if(width===1380){
       await page.goto(origin+"/#section/profile");
       await page.locator('[data-identity-state=absent]').waitFor();
-      await page.evaluate(async()=>{
-        const {accountService:a}=await import("/src/core/identity/accountService.ts");
-        await a.register({name:"Ветер",callsign:"Ветер-1",fastName:"Лёд",fastCallsign:"Станция-5",deviceName:"Стенд",password:crypto.randomUUID()});
-      });
+      await page.locator('[data-identity-open="register"]:visible').click();
+      const password=crypto.randomUUID();
+      const registration={name:"Ветер",callsign:"Ветер-1",fastName:"Лёд",fastCallsign:"Станция-5",deviceName:"Стенд",password,confirmPassword:password};
+      for(const [key,value] of Object.entries(registration)){
+        await page.locator('[data-identity-field="'+key+'"]:visible').fill(value);
+      }
+      await page.locator('[data-identity-action="register"]:visible').click();
+      await page.locator('[data-identity-state="unlocked"]').waitFor({timeout:30000});
+      await page.getByText("Показать код восстановления",{exact:true}).click();
+      await page.getByRole("checkbox",{name:"Я сохранил копию и код отдельно"}).check();
+      await page.locator('[data-identity-action="backup-done"]:visible').click();
       const sections=await page.locator(".altnet-reader-launch").click().then(async()=>{
         await page.locator(".bd-grid").waitFor();
         return page.locator("[data-bd-route]").evaluateAll(els=>els.map(e=>e.dataset.bdRoute));
@@ -131,9 +146,16 @@ for(const engine of [chromium,firefox]){
         await page.locator(".altnet-reader-launch").click();
       }
       await page.locator(".browser-new-tab").click();
+      await go("example.org");
+      await page.getByText("example.org",{exact:true}).waitFor();
+      assert.equal(await page.locator("[data-tor-open]").count(),0);
+      await button("Отмена").click();
       await go("https://example.invalid/");
       await page.getByText("Сетевой запрос не выполнялся.",{exact:false}).waitFor();
-      await page.evaluate(async()=>{(await import("/src/core/identity/accountService.ts")).accountService.lock();});
+      await button("Отмена").click();
+      await page.locator('[data-bd-route="profile"]').click();
+      await page.locator('[data-identity-action="lock"]:visible').click();
+      await page.locator('[data-identity-state="locked"]').waitFor();
       await page.locator(".browser-workspace").waitFor({state:"detached"});
       await page.locator(".altnet-reader-launch").click();
       await page.getByText("Для доступа к браузеру откройте профиль.").waitFor();

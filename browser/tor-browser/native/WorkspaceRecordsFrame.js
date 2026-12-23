@@ -94,6 +94,46 @@ if (!this.altNetRecordsFrameLoaded) {
     if (ok) job.resolve(Cu.cloneInto(value,job.win));
     else job.reject(new job.win.Error(voice ? "Эфир недоступен в этом профиле" : "Операция не сохранена"));
   }
+  // Только верхний документ. Нет объектов AltNet, событий или функций в контексте веб-сайта.
+  addEventListener("pageshow",event=>{
+    if(event.isTrusted&&content&&event.target===content.document&&content===content.top&&content.document.documentURI.startsWith("https://"))
+      sendAsyncMessage("AltNet:TorReady",{id:content.windowGlobalChild.innerWindowId});
+  },true);
+  addMessageListener("AltNet:TorRead",msg=>{
+    const {id,token,lang}=msg.data;
+    const doc=content?.document;
+    if(!doc||content!==content.top||id!==content.windowGlobalChild?.innerWindowId||
+      !doc.documentURI.startsWith("https://")||!doc.nodePrincipal.isContentPrincipal||doc.contentType!=="text/html")return;
+    const rows=[];
+    let budget=48000,scanned=0;
+    const root=doc.querySelector("article,main,[role=main]")||doc.body;
+    if(root){
+      const walker=doc.createTreeWalker(root,4);
+      while(walker.nextNode()&&budget>0&&rows.length<600&&++scanned<=6000){
+        const node=walker.currentNode,el=node.parentElement;
+        if(!el||el.namespaceURI!=="http://www.w3.org/1999/xhtml"||
+          el.closest("script,style,noscript,template,code,pre,nav,form,input,button,select,textarea,iframe,[hidden],[aria-hidden=true],[contenteditable],[translate=no],.notranslate")||
+          !el.getClientRects().length||content.getComputedStyle(el).visibility!=="visible")continue;
+        const declared=el.closest("[lang]")?.getAttribute("lang")?.split("-")[0]?.toLowerCase();
+        if(declared&&declared!==(lang==="ru"?"en":"ru"))continue;
+        if(!el.checkVisibility({opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true}))continue;
+        const text=node.data.slice(0,budget).trim().replace(/\s+/g," ");
+        if(!text)continue;
+        for(const row of text.match(/.{1,850}(?:\s|$)|.{1,850}/gu)||[]){
+          if(rows.length>=600)break;
+          rows.push(row);budget-=row.length;
+        }
+      }
+    }
+    sendAsyncMessage("AltNet:TorRows",{id,token,rows});
+  });
+  addMessageListener("AltNet:TorTranslate",msg=>{
+    const doc=content?.document;
+    if(!doc||content!==content.top||content.windowGlobalChild?.innerWindowId!==msg.data.inner||
+       doc.nodePrincipal.originNoSuffix!=="resource://altnet-workspace"||
+       !/^resource:\/\/altnet-workspace\/index\.html(?:#section\/[a-z0-9/-]{1,64})?$/.test(doc.documentURI))return;
+    content.dispatchEvent(new content.CustomEvent("altnet-tor-translate",{detail:Cu.cloneInto(msg.data,content)}));
+  });
   addMessageListener("AltNet:DownloadsReady",msg=>{
     if(content?.windowGlobalChild?.innerWindowId===msg.data.inner &&
        content.document.nodePrincipal.originNoSuffix==="resource://altnet-workspace"){

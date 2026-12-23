@@ -321,6 +321,7 @@ export async function verifyPrivateContact(panel,inner,issuer,device) {
   }
 }
 function revokePrivateSession() {
+  dropTorDesks();
   const active=privateSession;
   privateSession=null;
   if(!active)return stopping??Promise.resolve();
@@ -664,6 +665,7 @@ function bindSecurity(panel) {
     if(securityOwner(panel,inner))mm.sendAsyncMessage("AltNet:SecurityReply",reply);
   };
   const detach=msg=>{
+    if(!msg||msg.data?.inner===torDesks.get(panel)?.inner)dropTorDesks(panel);
     if(externalSession?.panel===panel && (!msg || msg.data?.inner===externalSession.inner))closeExternalMail();
     if(passwordChange?.panel===panel && (!msg || (msg.target===panel && msg.data?.inner===passwordChange.inner)))
       void cancelPasswordChange();
@@ -2461,6 +2463,289 @@ async function localFingerprint(msg,changes) {
   }finally{checkingFinger=false;}
 }
 
+// Список доменов живёт только в сеансе. Текст сайта никогда не вставляется в DOM сайта.
+const torDesks=new Map();
+function dropTorDesks(panel){
+  for(const [owner,desk] of torDesks)if(!panel||panel===owner)desk.destroy();
+}
+function publicHost(host){
+  return typeof host==="string"&&host.length<=253&&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(host) &&
+    !/(?:^|\.)(?:localhost|local|internal|intranet|onion|alt|arpa|test|invalid|lan|home|i2p)$/.test(host);
+}
+function torAddress(raw){
+  if(typeof raw!=="string"||raw.length>2048||!/^https:\/\/[a-z0-9.-]+(?:[/?#]|$)/.test(raw)||/[^\x21-\x7e]|\\/.test(raw))throw Error();
+  const uri=Services.io.newURI(raw);
+  if(!uri.schemeIs("https")||uri.userPass||uri.port!==-1||!publicHost(uri.asciiHost))throw Error();
+  return uri;
+}
+function ensureProxy(){
+  const prefs=Services.prefs;
+  if(prefs.getIntPref("network.proxy.type")!==1||prefs.getStringPref("network.proxy.socks")!=="127.0.0.1"||
+     prefs.getIntPref("network.proxy.socks_port")!==9050||prefs.getIntPref("network.proxy.socks_version")!==5||
+     !prefs.getBoolPref("network.proxy.socks_remote_dns")||prefs.getStringPref("network.proxy.ssl","")||
+     prefs.getStringPref("network.proxy.http","")||prefs.getBoolPref("network.proxy.failover_direct",false)||
+     prefs.getStringPref("network.proxy.no_proxies_on","").split(/[\s,]+/).some(x=>!["","localhost","127.0.0.1","::1","[::1]"].includes(x)))throw Error();
+}
+function torDesk(msg,changes){
+  const panel=msg.target,win=panel.ownerDocument.defaultView,inner=msg.data.inner;
+  const valid=()=>{
+    if(Services.appinfo.OS!=="Linux"||owners.get(win)!==panel||!securityOwner(panel,inner)||
+      confirmedViewerProfile()!=="anon"||passwordChange||stopping||
+      (protectedRows(localDatabase())&&(!privateSession?.vault||privateSession.panel!==panel||privateSession.inner!==inner||privateSession.revision!==readPolicy().revision)))throw Error();
+    ensureProxy();
+    if(!ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs").PrivateBrowsingUtils.isWindowPrivate(win))throw Error();
+  };
+  valid();
+  if(!Array.isArray(changes)||changes.length!==1)throw Error();
+  const {op,key,value}=changes[0];
+  if(op!=="read"&&op!=="put"&&(msg.data.gesture!==true||Services.focus.activeWindow!==win))throw Error();
+  if(torDesks.get(panel)?.inner!==inner)dropTorDesks(panel);
+  if(!torDesks.has(panel)){
+    if(op==="put")throw Error();
+    torDesks.set(panel,createTorDesk(win,panel,inner,valid));
+  }
+  return [torDesks.get(panel).command(op,key,value)];
+}
+
+function openTorBrowser(win,panel,tracked,uri){
+  const gb=win.gBrowser;
+  const principal=Services.scriptSecurityManager.createNullPrincipal({});
+  const tab=gb.addTab("about:blank",{triggeringPrincipal:principal,inBackground:false});
+  const b=tab.linkedBrowser;
+  tracked.add(b);
+  try{
+    gb.selectedTab=tab;
+    b.loadURI(uri,{triggeringPrincipal:principal,allowInheritPrincipal:false});
+    if(!panel.parentElement.hidden)win.document.getElementById("altnet-workspace-toggle")?.doCommand();
+  }catch(e){tracked.delete(b);gb.removeTab(tab,{skipSessionStore:true});throw e;}
+}
+function createTorDesk(win,panel,inner,valid){
+  const doc=win.document,gb=win.gBrowser,tracked=new Set(),rules=new Map(),denied=new Map();
+  let active,job,dead=false,remember=false,language="off",log=[];
+  const data=b=>b?.browsingContext?.currentWindowGlobal;
+  const eligible=(b,id)=>{
+    if(dead||!tracked.has(b)||!id||id!==data(b)?.innerWindowId||b!==gb.selectedBrowser)throw Error();
+    valid();
+    const principal=data(b).documentPrincipal;
+    const uri=torAddress(b.currentURI.spec);
+    if(!principal?.isContentPrincipal||principal.originNoSuffix!=="https://"+uri.asciiHost||
+      !principal.originAttributes.privateBrowsingId)throw Error();
+    return {host:uri.asciiHost,principal};
+  };
+  const make=(tag,style,label)=>{
+    const el=doc.createElementNS("http://www.w3.org/1999/xhtml",tag);
+    el.style.cssText=style;
+    if(label)el.textContent=label;
+    return el;
+  };
+  const card=make("div","position:fixed;z-index:5;box-sizing:border-box;overflow:auto;max-height:68vh;border:1px solid #536368;border-radius:15px;padding:12px;background:#1a2228;color:#edf4f5;box-shadow:0 10px 32px #0005;font:14px/1.5 system-ui;display:none");
+  card.id="altnet-tor-reader";
+  const bar=make("div","display:flex;align-items:center;gap:8px;flex-wrap:wrap");
+  const status=make("strong","color:#c5ed97;overflow-wrap:anywhere;flex:1");
+  const body=make("div","background:#222e36;border-radius:10px;margin-top:8px;padding:12px;max-height:38vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px;user-select:text;unicode-bidi:plaintext");
+  body.setAttribute("role","status");
+  const settings=make("div","display:none;line-height:1.5;padding-top:12px");
+  function button(label,fn,parent=bar){
+    const el=make("button","font:inherit;border:0;border-radius:8px;padding:6px 10px;color:#edfff8;background:#32434b;cursor:pointer",label);
+    el.type="button";el.addEventListener("click",event=>{
+      if(!event.isTrusted||!active)return;
+      try{eligible(active.b,active.id);fn(el);}catch{status.textContent="Действие недоступно";}
+    });
+    parent.append(el);return el;
+  }
+  bar.append(status);
+  button("На русский",()=>translate("ru"));
+  button("На английский",()=>translate("en"));
+  button("Права",()=>{settings.style.display=settings.style.display==="none"?"block":"none";permissions();});
+  button("Оригинал",()=>{cancel();body.textContent="";body.style.display=settings.style.display="none";status.textContent=active.host;});
+  button("×",()=>{cancel();compact(true);}).setAttribute("aria-label","Свернуть панель перевода");
+  const handle=button("Перевод и права",()=>compact(false),card);
+  handle.style.color="#c5ed97";
+  function compact(mini){
+    body.textContent="";
+    bar.style.display=mini?"none":"flex";
+    settings.style.display=body.style.display="none";
+    handle.style.display=mini?"block":"none";
+    card.style.padding=mini?"3px":"12px";
+    resize();
+  }
+  card.append(bar,settings,body);
+  doc.documentElement.append(card);
+  function resize(){
+    if(!active)return;
+    const rect=active.b.getBoundingClientRect();
+    card.style.width=Math.max(0,Math.min(bar.style.display==="none"?175:620,rect.width-28))+"px";
+    card.style.right=Math.max(12,win.innerWidth-rect.right+12)+"px";
+    card.style.bottom=Math.max(12,win.innerHeight-rect.bottom+12)+"px";
+    card.style.display=rect.width>160&&!doc.fullscreenElement?"block":"none";
+  }
+  function show(text){
+    body.textContent=text;body.scrollTop=0;body.style.display=text?"block":"none";resize();
+  }
+  function cancel(){
+    if(!job)return;
+    clearTimeout(job.timer);job=null;
+    try{panel.messageManager.sendAsyncMessage("AltNet:TorTranslate",{inner});}catch{}
+  }
+  function hide(){
+    cancel();active=null;card.style.display=settings.style.display="none";
+    settings.replaceChildren();body.textContent=status.textContent="";
+  }
+  function permissions(){
+    const {host,principal}=eligible(active.b,active.id);
+    settings.replaceChildren(make("div","color:#c7d6db;margin-bottom:10px","Дополнительные запреты действуют до конца сеанса. Снять их можно только до уровня защиты Tor."));
+    for(const [key,name] of [["camera","Камера"],["microphone","Микрофон"],["geo","Геопозиция"],["desktop-notification","Уведомления"]]){
+      const token=principal.origin+" "+key,pm=Services.perms,perm=pm.getPermissionObject(principal,key,true);
+      const row=make("div","display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;border-top:1px solid #40505a;line-height:1.45");
+      row.append(make("span","flex:1",name));
+      const own=denied.get(token);
+      if(own&&ours(own)){
+        button("Снять запрет AltNet",()=>{restore(own);denied.delete(token);permissions();},row);
+      }else if(perm||pm.testPermissionFromPrincipal(principal,key)===pm.DENY_ACTION){
+        row.append(make("span","",perm?.capability===pm.ALLOW_ACTION?"Задано в Tor":"Ограничено Tor"));
+      }else{
+        button("Запретить",()=>{
+          const now=eligible(active.b,active.id);
+          if(!now.principal.equals(principal)||denied.size>=128||pm.getPermissionObject(principal,key,true))throw Error();
+          pm.addFromPrincipal(principal,key,pm.DENY_ACTION,pm.EXPIRE_SESSION);
+          const item={principal,key,stamp:pm.getPermissionObject(principal,key,true)?.modificationTime};
+          if(!ours(item))throw Error();
+          denied.set(token,item);permissions();
+        },row);
+      }
+      settings.append(row);
+    }
+    button(rules.get(host)==="skip"?"Разрешить автоперевод":"Не переводить автоматически",()=>{
+      rule(host,rules.get(host)==="skip"?"default":"skip");permissions();
+    },settings);
+  }
+  function ours(item){
+    const p=Services.perms.getPermissionObject(item.principal,item.key,true);
+    return p&&p.capability===Services.perms.DENY_ACTION&&p.expireType===Services.perms.EXPIRE_SESSION&&p.modificationTime===item.stamp;
+  }
+  function restore(item){if(ours(item))Services.perms.removeFromPrincipal(item.principal,item.key);}
+  function rule(host,value){
+    if(!publicHost(host)||!["default","skip","block"].includes(value))throw Error();
+    if(value==="default")rules.delete(host);
+    else{if(!rules.has(host)&&rules.size>=128)throw Error();rules.set(host,value);}
+    if(active?.host===host&&value!=="default"){cancel();show("");}
+  }
+  function translate(lang){
+    const {b,id}=active;
+    eligible(b,id);cancel();
+    const token=Services.uuid.generateUUID().toString();
+    job={token,b,id,lang,timer:setTimeout(()=>{if(job?.token===token){cancel();show("Перевод недоступен. Оригинал сохранён.");}},65000)};
+    show("Переводим на устройстве…");
+    b.messageManager.sendAsyncMessage("AltNet:TorRead",{token,id,lang});
+  }
+  function receive(msg){
+    if(!job||job.b!==msg.target||job.token!==msg.data?.token||job.id!==msg.data?.id||job.sent)return;
+    try{
+      eligible(job.b,job.id);
+      const rows=msg.data.rows;
+      if(!Array.isArray(rows)||rows.length>600||rows.some(t=>typeof t!=="string"||t.length>1200)||rows.join("").length>48000)throw Error();
+      job.sent=true;
+      panel.messageManager.sendAsyncMessage("AltNet:TorTranslate",{inner,token:job.token,lang:job.lang,rows});
+    }catch{cancel();show("Страница недоступна для перевода.");}
+  }
+  const seen=new WeakMap();
+  function visit(b,id,record){
+    if(!tracked.has(b)||!id||id!==data(b)?.innerWindowId)return;
+    try{
+      const host=torAddress(b.currentURI.spec).asciiHost;
+      valid();
+      if(record&&remember&&seen.get(b)!==id&&data(b).documentPrincipal.originNoSuffix==="https://"+host){
+        log=[{host,at:Date.now()},...log.filter(e=>e.host!==host)].slice(0,100);seen.set(b,id);
+      }
+      if(b!==gb.selectedBrowser||active?.id===id&&active.b===b)return;
+      eligible(b,id);hide();active={b,id,host};status.textContent=host;compact(language==="off"||rules.has(host));
+      if(language!=="off"&&!rules.has(host))translate(language);
+    }catch{if(b===gb.selectedBrowser)hide();}
+  }
+  const ready=msg=>visit(msg.target,msg.data?.id,true);
+  function select(){
+    hide();
+    const b=gb.selectedBrowser;
+    if(tracked.has(b)&&!b.webProgress?.isLoadingDocument)visit(b,data(b)?.innerWindowId,false);
+  }
+  function close(event){
+    const b=event.target.linkedBrowser;
+    if(!tracked.has(b))return;
+    // Удаление вручную также не оставляет адрес для повторного открытия через меню Gecko.
+    if(event.detail&&!event.detail.adoptedBy)event.detail.skipSessionStore=true;
+    if(active?.b===b)hide();
+    tracked.delete(b);
+  }
+  const progress={onLocationChange(b,wp){
+    if(!tracked.has(b)||!wp?.isTopLevel)return;
+    if(active?.b===b&&active.id!==data(b)?.innerWindowId)hide();
+  }};
+  const check={observe(subject){
+    const channel=subject.QueryInterface(Ci.nsIHttpChannel);
+    const b=channel.loadInfo?.browsingContext?.top?.embedderElement;
+    if(!tracked.has(b))return;
+    try{
+      ensureProxy();
+      const host=torAddress(channel.URI.spec).asciiHost;
+      if(rules.get(host)==="block")throw Error();
+    }catch{channel.cancel(Cr.NS_ERROR_ABORT);}
+  }};
+  function changed(){try{ensureProxy();}catch{destroy();}}
+  function destroy(){
+    if(dead)return;
+    dead=true;torDesks.delete(panel);hide();card.remove();
+    Services.mm.removeMessageListener("AltNet:TorReady",ready);
+    Services.mm.removeMessageListener("AltNet:TorRows",receive);
+    gb.tabContainer.removeEventListener("TabSelect",select);
+    win.removeEventListener("TabClose",close,true);
+    gb.removeTabsProgressListener(progress);
+    win.removeEventListener("resize",resize);
+    doc.removeEventListener("fullscreenchange",resize);
+    Services.obs.removeObserver(check,"http-on-modify-request");
+    Services.prefs.removeObserver("network.proxy.",changed);
+    for(const item of denied.values())try{restore(item);}catch{}
+    for(const b of tracked)try{
+      const tab=gb.getTabForBrowser(b);
+      if(tab){b.stop();gb.removeTab(tab,{animate:false,skipPermitUnload:true,skipSessionStore:true});}
+    }catch{}
+    denied.clear();tracked.clear();log=[];rules.clear();
+  }
+  function command(op,key,value){
+    if(dead)throw Error();
+    if(op==="put"){
+      if(!job||!job.sent||key!==job.token)throw Error();
+      eligible(job.b,job.id);clearTimeout(job.timer);job=null;
+      show(value===null?"Не удалось перевести страницу. Доступен оригинал.":
+        typeof value==="string"&&value.length<=110000?value||"Текста для перевода не найдено.":"Текст слишком большой.");
+      return true;
+    }
+    if(op==="start"){
+      const uri=torAddress(key);
+      if(rules.get(uri.asciiHost)==="block"||tracked.size>=24)throw Error();
+      openTorBrowser(win,panel,tracked,uri);
+      return true;
+    }
+    if(op==="configure"&&key==="history"&&typeof value==="boolean"){remember=value;if(!value)log=[];}
+    else if(op==="configure"&&key==="language"&&["ru","en","off"].includes(value))language=value;
+    else if(op==="configure"&&key==="rule")rule(value?.host,value?.action);
+    else if(op==="delete"&&key==="history"&&(value===""||publicHost(value)))log=log.filter(row=>value&&row.host!==value);
+    else if(op==="stop"&&key==="reset"){destroy();return true;}
+    else if(op!=="read"||key!=="state")throw Error();
+    return {remember,language,log,rules:Array.from(rules),count:tracked.size};
+  }
+  Services.mm.addMessageListener("AltNet:TorReady",ready);
+  Services.mm.addMessageListener("AltNet:TorRows",receive);
+  gb.tabContainer.addEventListener("TabSelect",select);
+  win.addEventListener("TabClose",close,true);
+  gb.addTabsProgressListener(progress);
+  win.addEventListener("resize",resize);
+  doc.addEventListener("fullscreenchange",resize);
+  Services.obs.addObserver(check,"http-on-modify-request");
+  Services.prefs.addObserver("network.proxy.",changed);
+  return {inner,command,destroy};
+}
+
 // Только явный переход из доверенной панели в обычную вкладку системного Tor.
 // Частный SOCKS профиля, рассчитанный на onion, не является выходом в интернет.
 function mediaTab(msg,changes){
@@ -2471,14 +2756,7 @@ function mediaTab(msg,changes){
   const url=changes[0].key;
   if(typeof url!=="string"||url.length>320||!/^[!-~]+$/.test(url)||
       !/^https:\/\/(?:www\.youtube\.com\/(?:watch\?v=[\w-]{11})?|www\.tiktok\.com\/(?:@[\w.-]{1,48}\/video\/\d{8,26})?|soundcloud\.com\/(?:[\w-]{1,100}\/(?:sets\/)?[\w-]{1,140})?|www\.twitch\.tv\/(?:videos\/\d{1,20}|[\w]{2,36})?|vkvideo\.ru\/(?:video-?\d+_\d+)?|music\.yandex\.ru\/(?:album\/\d+(?:\/track\/\d+)?)?)$/.test(url))throw Error();
-  const prefs=Services.prefs;
-  if(prefs.getIntPref("network.proxy.type")!==1||prefs.getStringPref("network.proxy.socks")!=="127.0.0.1"||
-     prefs.getIntPref("network.proxy.socks_port")!==9050||prefs.getIntPref("network.proxy.socks_version")!==5||
-     !prefs.getBoolPref("network.proxy.socks_remote_dns")||prefs.getStringPref("network.proxy.ssl","")||
-     prefs.getStringPref("network.proxy.http","")||prefs.getBoolPref("network.proxy.failover_direct",false)||
-     prefs.getStringPref("network.proxy.no_proxies_on","").split(/[\s,]+/).some(x=>!["","localhost","127.0.0.1","::1","[::1]"].includes(x)))throw Error();
-  win.openWebLinkIn(url,"tab",{allowInheritPrincipal:false,triggeringPrincipal:Services.scriptSecurityManager.createNullPrincipal({})});
-  return [true];
+  return torDesk(msg,changes);
 }
 
 const listenRecords = async msg => {
@@ -2515,6 +2793,8 @@ const listenRecords = async msg => {
       reply = {inner,id,ok:true,value:await messageCapture(msg,changes)};
     } else if (role === "panel" && bucket === "document-cdr") {
       reply = {inner,id,ok:true,value:await documentCdr(msg,changes)};
+    } else if (role === "panel" && bucket === "tor-sites") {
+      reply={inner,id,ok:true,value:torDesk(msg,changes)};
     } else if (role === "panel" && bucket === "media-tab") {
       reply={inner,id,ok:true,value:mediaTab(msg,changes)};
     } else if (role === "panel" && bucket === "movie-encoder") {

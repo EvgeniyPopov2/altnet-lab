@@ -1,5 +1,6 @@
 import {Launchpad} from "./MediaShelf";
-import {mediaLink,openMediaTab} from "../core/sites/mediaLinks";
+import {BrowserPrivacy,WebVisit} from "./BrowserPrivacy";
+import {History} from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ArrowLeft, ArrowRight, BookMarked, Ellipsis, ExternalLink, Globe2, House, Pencil, Plus, RotateCw, ShieldAlert, Star, X } from "lucide-react";
 import "./browserAlt.css";
@@ -124,6 +125,8 @@ export default function BrowserAlt({
   returnTo?: { label: string; callsign?: string; action: () => void };
   securityActions?: { panic: boolean; togglePanic: () => void; openProfile: () => void };
 }) {
+  const [privacy,showPrivacy]=useState(false);
+  const [pending,setPending]=useState<{tab:string;url:string}|null>(null);
   const [downloads,showDownloads]=useState(false);
   const [tools,showTools]=useState(false);
   const importRef=useRef<HTMLDetailsElement>(null);
@@ -272,6 +275,7 @@ export default function BrowserAlt({
     selectedTabRef.current?.closest(".browser-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTab?.id]);
   useEffect(() => {
+    setPending(null);
     if (activeUrl !== undefined) setAddressValue(activeUrl);
   }, [activeTab?.id, activeUrl]);
 
@@ -303,6 +307,11 @@ export default function BrowserAlt({
     catch (error) { setNavigationError(error instanceof Error ? error.message : "Некорректный адрес."); return; }
     setNavigationError("");
     setAddressValue(nextUrl);
+    if(nextUrl.startsWith("https://")){
+      setPending({tab:activeId,url:nextUrl});
+      return;
+    }
+    setPending(null);
     setTabs((prev) =>
       prev.map((t) => {
         if (t.id !== activeId) return t;
@@ -365,6 +374,7 @@ export default function BrowserAlt({
 
   const goBack = () => {
     setNavigationError("");
+    setPending(null);
     setTabs((prev) =>
       prev.map((t) => {
         if (t.id !== activeId) return t;
@@ -378,6 +388,7 @@ export default function BrowserAlt({
 
   const goForward = () => {
     setNavigationError("");
+    setPending(null);
     setTabs((prev) =>
       prev.map((t) => {
         if (t.id !== activeId) return t;
@@ -455,6 +466,7 @@ export default function BrowserAlt({
 
       if (!ctrlOrMeta) return;
       if (k==="t" && e.shiftKey) {e.preventDefault();restore();}
+      else if(k==="h"){e.preventDefault();showPrivacy(true);}
       else if(k==="j"){e.preventDefault();showDownloads(true);}
       else if(k==="d"&&canBookmark&&currentPage){e.preventDefault();changeBookmark(activeTab.url,currentPage.title);}
       else if (k === "t") {
@@ -492,6 +504,7 @@ export default function BrowserAlt({
     submit(addressValue.trim());
   };
   function submit(candidate:string){
+    if(/^(?:[a-z0-9-]+\.)+[a-z]{2,63}(?:[/?#]|$)/i.test(candidate)&&!/^([^/?#]+)\.(?:alt|onion)(?:[/?#]|$)/i.test(candidate))candidate="https://"+candidate;
     if (onOpenContact && isContactLink(candidate)) {
       setAddressValue(""); onOpenContact(candidate); return;
     }
@@ -775,27 +788,8 @@ export default function BrowserAlt({
     );
   };
 
-  const renderExternal = (url: string) => {
-    let media="";
-    try{media=mediaLink(url);}catch{/* Остальные сайты остаются закрыты. */}
-    if(media)return <section className="browser-integration"><div><strong>{new URL(media).hostname}</strong>
-      <p>{media}</p><p>Запросов ещё не было. При переходе сайт узнает о посещении. Вход в аккаунт может раскрыть личность.</p>
-      {privacyProfile==="anon"?<button type="button" onClick={()=>void openMediaTab(media,privacyProfile)
-        .catch(()=>setNavigationError("Защищённая вкладка недоступна. Требуется клиент Ubuntu с системным Tor."))}>Открыть во вкладке Tor</button>:
-        <p>Внешние переходы отключены в быстром профиле.</p>}
-    </div></section>;
-    return (
-      <div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-white/80">
-        <div className="text-white/90 text-xl font-semibold mb-2">Внешний адрес</div>
-        <div className="text-white/70 text-sm">
-          Открытие обычных веб-сайтов пока не подключено: <span className="text-white/90">{url}</span>
-        </div>
-        <div className="text-white/50 text-xs mt-3">
-          Сетевой запрос не выполнялся. Внешний доступ требует защищённого транспорта и изоляции сайтов.
-        </div>
-      </div>
-    );
-  };
+  const renderExternal=(url:string)=><WebVisit key={url} profile={privacyProfile} address={url}
+    close={()=>{setPending(null);setAddressValue(activeTab.url);}} settings={()=>showPrivacy(true)}/>;
 
   const renderIpfs = (address: Extract<NonNullable<typeof activeAddress>, { kind: "ipfs" }>) => {
     const state = ipfsState?.root === address.root ? ipfsState : null;
@@ -939,9 +933,9 @@ export default function BrowserAlt({
           <input
             ref={addressRef}
             value={addressValue}
-            onChange={(e) => setAddressValue(e.currentTarget.value)}
+            onChange={(e) => {setPending(null);setAddressValue(e.currentTarget.value);}}
             onFocus={(e) => e.currentTarget.select()}
-            placeholder="Введите адрес Alt или IPFS"
+            placeholder="Адрес сайта, Alt или IPFS"
             aria-label="Адрес сайта"
             aria-invalid={Boolean(navigationError)}
             aria-describedby={navigationError ? "browser-address-error" : undefined}
@@ -988,6 +982,7 @@ export default function BrowserAlt({
           </select>
           <label><input type="checkbox" checked={preference.auto} onChange={e=>configure(preference.target,e.target.checked)}/> Автоперевод сайтов Alt и IPFS</label>
           {!translation&&canBookmark&&<button type="button" onClick={()=>chooseLanguage(preference.target)}>Перевести</button>}
+          {privacyProfile==="anon"&&<button type="button" onClick={()=>showPrivacy(true)}>Перевод сайтов Tor</button>}
           <small>Локально, без отправки текста</small>
         </>}
         {translation&&canBookmark&&<><span role="status">{status==="busy"?"Переводим на устройстве…":status==="failed"?"Показан оригинал. Модель недоступна или страница слишком велика.":status==="done"?"Переведено · "+(language==="ru"?"Русский":"Английский"):"Нет текста для перевода"}</span>
@@ -1017,7 +1012,14 @@ export default function BrowserAlt({
       </section>}
 
       </div>
-      <div className="browser-viewport">{renderPage()}</div>
+      <div className="browser-viewport">{pending?.tab===activeId?renderExternal(pending.url):renderPage()}</div>
+      {privacy&&<BrowserPrivacy profile={privacyProfile} closed={closedTabs.current[privacyProfile].map(t=>t.title)}
+        open={url=>{showPrivacy(false);setActiveUrl(url);}}
+        clear={()=>{
+          setPending(null);setAddressValue(activeTab.url);
+          closedTabs.current[privacyProfile]=[];
+          setTabs(list=>list.map(t=>({...t,history:[t.url],cursor:0})));
+        }} close={()=>showPrivacy(false)}/>}
 
       {downloads&&<OfflineSites profile={privacyProfile} marks={bookmarks} close={()=>showDownloads(false)}
         open={url=>{newTab(url);showDownloads(false);}}
@@ -1036,6 +1038,7 @@ export default function BrowserAlt({
             return <button key={d} className="browser-menu-action" disabled={!tabs[next]||!!tabs[next].pinned!==!!activeTab.pinned} onClick={()=>move(activeId,next)}>{d===-1?"Сдвинуть влево":"Сдвинуть вправо"}</button>;
           })}
         </div>
+        <button type="button" className="browser-menu-action" onClick={()=>{menuRef.current?.close();showPrivacy(true);}}><History size={17}/>История и приватность</button>
         {securityActions && <button type="button" className="browser-menu-action" onClick={() => { menuRef.current?.close(); securityActions.openProfile(); }}>Настройки профиля</button>}
         {onDiscover&&activeAddress?.kind==="ipfs"&&<button type="button" className="browser-menu-action"
           onClick={()=>{menuRef.current?.close();onDiscover(activeAddress.root);}}>Найти публикацию в «Путешествиях»</button>}

@@ -390,7 +390,11 @@ test("внешнее медиа открывается только из акт�
   const read=(key,fallback)=>pref[key]??fallback;
   h.ctx.Services.prefs={getIntPref:read,getStringPref:read,getBoolPref:read};
   h.ctx.Services.scriptSecurityManager={createNullPrincipal:()=>"isolated"};
-  h.ctx.win.openWebLinkIn=(...args)=>tabs.push(args);
+  h.ctx.ChromeUtils.importESModule=()=>({PrivateBrowsingUtils:{isWindowPrivate:()=>true}});
+  h.ctx.win.gBrowser.addTab=(target,options)=>({linkedBrowser:{loadURI(uri,params){tabs.push({target,options,uri,params});}}});
+  h.ctx.panel.parentElement.hidden=true;
+  h.run(`localDatabase=()=>({});protectedRows=()=>false;
+    createTorDesk=()=>({inner:23,command(op,key){openTorBrowser(win,panel,new Set(),key);return true;}});`);
   const open=(key=url,gesture=true)=>h.send({op:"start",key},h.panel,{bucket:"media-tab",gesture});
   assert.equal((await open()).ok,false);
   h.ctx.profile="anon";
@@ -410,8 +414,9 @@ test("внешнее медиа открывается только из акт�
   assert.equal(tabs.length,0);
   assert.equal((await open()).ok,true);
   assert.equal(tabs.length,1);
-  assert.equal(tabs[0][0],url);
-  assert.equal(tabs[0][1],"tab");
-  assert.equal(tabs[0][2].allowInheritPrincipal,false);
-  assert.equal(tabs[0][2].triggeringPrincipal,"isolated");
+  assert.equal(tabs[0].target,"about:blank");
+  assert.equal(tabs[0].options.triggeringPrincipal,"isolated");
+  assert.equal(tabs[0].uri,url);
+  assert.equal(tabs[0].params.allowInheritPrincipal,false);
+  assert.equal(tabs[0].params.triggeringPrincipal,"isolated");
 });

@@ -32,6 +32,7 @@ import { RoomMark } from "./design/MotifArt";
 import ContactAirWindow from "./components/rtc/ContactAirWindow";
 import {CustodyAgent} from "./components/AttachmentStorage";
 import { usePrivacyProfile } from "./core/settings/profile";
+import {bindTorReader} from "./core/sites/torWeb";
 import {SiteLinkContext} from "./components/siteLinkContext";
 import { createBrowserTab } from "./core/sites/browserNavigation";
 import { SecurityCoach } from "./core/security/coach";
@@ -169,6 +170,7 @@ export default function App() {
   const [trustedDmId,setTrustedDmId] = useState<string|null>(null);
   const trusted = account.profiles?.[profile].contacts;
   const trustedDm = trusted?.find(contact=>contact.id===trustedDmId);
+  useEffect(bindTorReader,[]);
   useEffect(()=>{void accountService.initialize();},[]);
   useEffect(()=>{
     if(lastAccountState.current==="unlocked" && account.status!=="unlocked") {

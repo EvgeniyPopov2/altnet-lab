@@ -30,7 +30,7 @@ export function StartPage({profile,links,submit,marks,open,downloads,discover,bo
       <div className="bd-route"><Globe2 size={16}/> AltNet <span>·</span> {profile==="anon"?"Анонимный · Tor":"Быстрый · Yggdrasil"}</div>
       <h1>Новая вкладка</h1>
       <form onSubmit={e=>{e.preventDefault();if(q)submit(query.trim());}}>
-        <Search size={19}/><input aria-label="Поиск на стартовой странице" placeholder="Адрес Alt, CID, поиск" autoComplete="off" spellCheck={false}
+        <Search size={19}/><input aria-label="Поиск на стартовой странице" placeholder="Сайт, Alt, CID, поиск" autoComplete="off" spellCheck={false}
           value={query} onChange={e=>search(e.target.value)}/>
         <button type="submit" disabled={!q} aria-label="Открыть со стартовой страницы"><ArrowRight size={19}/></button>
       </form>
