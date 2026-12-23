@@ -61,7 +61,7 @@ export function GroupSuccession({hub,open,row}:Base&{row:GroupRow}){
     <small>При смене управления очередь остановлена. Перед повторной отправкой проверьте историю и адресата.</small>
     {drafts.map((d,i)=><p key={i}><bdi>{d.text}</bdi></p>)}
   </details>:null;
-  if(!row.mine&&!offer&&board?.role!=="moderator")return saved;
+  if(room.council||board?.council||!row.mine&&!offer&&board?.role!=="moderator")return saved;
   const marks=accountService.getSnapshot().reputation?.[hub.profile]??[];
   const contact=(p:Peer)=>me.contacts.find(c=>c.id===p.id&&!marks.some(m=>m.id===p.id&&m.mark==="blocked")&&c.devices.some(d=>d.id===p.device&&!d.revoked));
   const candidates=room.members.filter(m=>m.role==="moderator"&&contact(m)?.devices.find(d=>!d.revoked)?.id===m.device&&(!m.pause||m.pause.until<=Date.now()));

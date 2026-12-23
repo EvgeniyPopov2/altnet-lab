@@ -1,3 +1,4 @@
+import {checkBallot,checkCouncil,checkEndorsements,panelFor,propose,type Ballot,type Council,type Panel,type Release,type Endorsements} from "./council";
 import {checkAuthority,checkRetired,transferFields,retired,canAct} from "./succession";
 import {checkControl,checkDesk,checkGovernance,deskFor,govern,moderate,publication,receiveControl,reconcile,
   type Complaint,type Control,type Desk,type GovernanceEdit,type Office,type Receipt} from "./governance";
@@ -21,7 +22,7 @@ export type Peer={id:string;device:string};
 type Grant=Peer&{office?:Office;activity?:number[];pause?:Pause;declined?:number;lastPulse?:number;role:Role;epoch:number;seen:number;chat?:number;mesh?:true};
 export type Link=Peer&{limiter?:number;access?:Rights;epoch:number;chat:number;channels:number[]};
 export type Content={group?:Group;forum?:Forum;channels:Channel[];posts:Post[]};
-export type Board=Content&{authority?:string;offer?:string;desk?:Desk;receipts?:Receipt[];strict?:boolean;access?:Rights;expires?:number;declined?:number;cinema?:Screening;kind:"board";tag:string;seq:number;epoch:number;role:Role;chat?:number;links?:Link[]};
+export type Board=Content&{council?:Panel;release?:Release;authority?:string;offer?:string;desk?:Desk;receipts?:Receipt[];strict?:boolean;access?:Rights;expires?:number;declined?:number;cinema?:Screening;kind:"board";tag:string;seq:number;epoch:number;role:Role;chat?:number;links?:Link[]};
 export type Proposal={kind:"proposal";tag:string;seq:number;epoch:number;channel:number;text:string;remove:number};
 export type Entry={control?:Control;policy?:number;topic?:number;move?:Move;id:number;channel:number;text:string};
 export type Parcel={after:number;upto:number;token:string};
@@ -33,10 +34,10 @@ export type Mirror={receivedParcel?:number;parcel?:Parcel;kind:"mirror";end?:tru
 export type Keeper=Peer&{filter?:{until:number;seen:number;times:{id:number;at:number}[]};parcels?:Parcel[];ackedParcel?:number;reportedParcel?:number;forwarded?:number;offeredParcel?:number;root:Peer;tag:string;epoch:number;target:number;cursor:number;seen:number;notified:boolean;
   ack:number;offered:number;reported:number;saved:Entry[];boxes:string[];ask:number;after:number;restored:number;
   wants:number;offset:number;answered:number};
-export type Packet=Ticket|Board|Proposal|Batch|Mirror;
-export type Hosted=Content&{authority?:string;outgoing?:string;reports?:Complaint[];strict?:boolean;log?:RecordLine[];policy?:Policy;passes?:Pass[];book?:Book;cinema?:Screening;tag:string;seq:number;members:Grant[]};
+export type Packet=Ballot|Ticket|Board|Proposal|Batch|Mirror;
+export type Hosted=Content&{council?:Council;release?:Release;authority?:string;outgoing?:string;reports?:Complaint[];strict?:boolean;log?:RecordLine[];policy?:Policy;passes?:Pass[];book?:Book;cinema?:Screening;tag:string;seq:number;members:Grant[]};
 export type Letter=Peer&{packet:Packet};
-export type Store={retired?:import("./succession").Retired[];watches?:Watch[];enroll?:Enrollment[];hosted:Hosted[];inbox:Letter[];sent:number;streams?:Stream[];keepers?:Keeper[]};
+export type Store={endorsements?:Endorsements;retired?:import("./succession").Retired[];watches?:Watch[];enroll?:Enrollment[];hosted:Hosted[];inbox:Letter[];sent:number;streams?:Stream[];keepers?:Keeper[]};
 export type Edit=CinemaEdit | Admin | GovernanceEdit
   | {op:"group";group:Group;create:boolean}
   | {op:"disband"}
@@ -107,9 +108,10 @@ function checkParcel(p:Parcel){
 export function parsePacket(value:unknown):Packet{
   const p=value as Packet;
   requireValue(tagId(p.tag)&&number(p.seq)&&number(p.epoch));
+  if(p.kind==="ballot"){checkBallot(p);return p;}
   if(p.kind==="ticket"){checkTicket(p);return p;}
   if(p.kind==="board"){
-    fields(p,["kind","tag","seq","epoch","role","channels","posts",...extra(p,"authority","offer","group","forum","declined","access","expires","strict","desk","receipts"),...("chat" in p?["chat"]:[]),...("links" in p?["links"]:[]),...("cinema" in p?["cinema"]:[])]);
+    fields(p,["kind","tag","seq","epoch","role","channels","posts",...extra(p,"council","release","authority","offer","group","forum","declined","access","expires","strict","desk","receipts"),...("chat" in p?["chat"]:[]),...("links" in p?["links"]:[]),...("cinema" in p?["cinema"]:[])]);
     if("chat" in p)requireValue((p.chat===0||number(p.chat))&&p.role!=="removed");
     requireValue(validRole(p.role)&&p.epoch<=p.seq);
     if("access" in p||"expires" in p){
@@ -119,7 +121,7 @@ export function parsePacket(value:unknown):Packet{
     if("declined" in p)requireValue(number(p.declined)&&p.chat!==undefined&&p.declined!<=p.chat);
     if(p.role==="removed")requireValue(!p.forum&&!p.posts.length&&!p.channels.length&&!p.links);
     if("group" in p)requireValue(p.chat!==undefined||p.role==="removed");
-    checkContent(p,p.role);checkDesk(p);checkAuthority(p);
+    checkContent(p,p.role);checkDesk(p);checkAuthority(p);checkCouncil(p);
     if("cinema" in p){requireValue(p.chat!==undefined&&p.role!=="removed"&&p.cinema);checkScreening(p.cinema,p.channels,p.seq);}
     if("links" in p){
       requireValue(p.chat!==undefined&&level[p.role]>=level.writer&&Array.isArray(p.links)&&p.links.length<=8);
@@ -165,8 +167,8 @@ export function parsePacket(value:unknown):Packet{
   return p;
 }
 export function checkedStore(store:Store):Store{
-  fields(store,["hosted","inbox","sent",...extra(store,"retired","enroll","watches"),...("streams" in store?["streams"]:[]),...("keepers" in store?["keepers"]:[])]);
-  checkRetired(store);
+  fields(store,["hosted","inbox","sent",...extra(store,"endorsements","retired","enroll","watches"),...("streams" in store?["streams"]:[]),...("keepers" in store?["keepers"]:[])]);
+  checkRetired(store);checkEndorsements(store.endorsements);
   validateLocal(store.watches??[],store.enroll??[]);
   if("streams" in store){
     requireValue(Array.isArray(store.streams)&&store.streams.length<=512);
@@ -186,10 +188,10 @@ export function checkedStore(store:Store):Store{
     (store.sent===0||number(store.sent)));
   const tags=new Set<string>(),keys=new Set<string>();
   for(const h of store.hosted){
-    fields(h,["tag","seq","members","channels","posts",...extra(h,"authority","outgoing","group","forum","book","log","policy","passes","strict","reports"),...("cinema" in h?["cinema"]:[])]);
+    fields(h,["tag","seq","members","channels","posts",...extra(h,"council","release","authority","outgoing","group","forum","book","log","policy","passes","strict","reports"),...("cinema" in h?["cinema"]:[])]);
     requireValue(tagId(h.tag)&&!tags.has(h.tag)&&number(h.seq)&&Array.isArray(h.members)&&h.members.length<=256);
     tags.add(h.tag);
-    checkAuthority(h);checkManagement(h);checkGovernance(h);checkContent(h,"moderator",true);
+    checkAuthority(h);checkCouncil(h);checkManagement(h);checkGovernance(h);checkContent(h,"moderator",true);
     if(h.forum){requireValue(h.book);checkBook(h.forum,h.book);}else requireValue(!("book" in h));
     if("cinema" in h){requireValue(h.cinema);checkScreening(h.cinema,h.channels,h.seq,true);}
     const seen=new Set<string>();
@@ -208,7 +210,7 @@ export function checkedStore(store:Store):Store{
   for(const l of store.inbox){
     fields(l,["id","device","packet"]);
     const p=parsePacket(l.packet);
-    requireValue(p.kind!=="chat"&&p.kind!=="mirror"&&p.kind!=="ticket");
+    requireValue(p.kind!=="chat"&&p.kind!=="mirror"&&p.kind!=="ticket"&&p.kind!=="ballot");
     const key=l.id+":"+p.kind+":"+p.tag;
     requireValue(validId(l.id)&&validId(l.device)&&!keys.has(key));keys.add(key);
   }
@@ -261,7 +263,7 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
   const forum=g.role!=="removed"?visibleForum(h,channels,peer.id):undefined;
   const posts:Post[]=[];
   const encoder=new TextEncoder();
-  const privateData={...deskFor(h,g),...transferFields(h,peer)};
+  const privateData={...panelFor(h,peer),...deskFor(h,g),...transferFields(h,peer)};
   if(h.outgoing){
     requireValue(privateData.offer,"Управление уже передано другому устройству.");
     return {kind:"board",tag:h.tag,seq:h.seq,epoch:g.epoch,role:g.role,group,chat:g.chat,channels,posts,
@@ -294,7 +296,7 @@ export function allowed(h:Hosted,peer:Peer,p:Proposal){
 
 export function mergeLetter(state:Store,incoming:Letter):Store{
   const p=parsePacket(incoming.packet);
-  requireValue(p.kind!=="chat"&&p.kind!=="mirror"&&p.kind!=="ticket");
+  requireValue(p.kind!=="chat"&&p.kind!=="mirror"&&p.kind!=="ticket"&&p.kind!=="ballot");
   if(p.kind==="board"&&p.group&&retired(state,p.tag,incoming))return state;
   const prior=state.inbox.find(l=>l.id===incoming.id&&l.packet.tag===p.tag&&l.packet.kind===p.kind);
   if(p.kind==="board"&&prior&&(prior.device!==incoming.device||prior.packet.kind!=="board"||!!prior.packet.group!==!!p.group))return state;
@@ -328,6 +330,8 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
   requireValue(owner.primary&&tagId(tag),"Нужно основное устройство владельца.");
   const h=hosted(state,tag),seq=Math.max(Date.now(),h.seq+1),next={...h,seq};
   canAct(h,action);
+  const pending=propose(h,owner.id,action,seq);
+  if(pending)return checkedStore({...state,hosted:state.hosted.map(g=>g===h?pending:g)});
   let inbox=state.inbox;
   let streams=state.streams;
   if(action.op==="group"){
@@ -593,7 +597,10 @@ export function receiveBatch(state:Store,owner:ProfileView,peer:Peer,p:Batch):St
   if(!owner.primary||!person||!active(person,peer)||(!h.group&&!hasRoom(owner,p.tag))||!g||g.chat===undefined||
     h.outgoing||p.claim||(p.after??0)>g.chat||(p.entries.length&&level[g.role]<level.writer&&(!h.group||!h.policy?.reader&&!p.entries.some(e=>e.control?.kind==="report")))||p.epoch!==g.epoch||streamFor(state,p.tag,peer,true)?.epoch!==g.epoch)return state;
   if(p.quit&&h.group&&p.seq>g.chat){
-    const out=applyEdit(state,owner,p.tag,{op:"grant",peer,role:"removed"});
+    // Выход по собственной подписанной просьбе нельзя ставить на голосование.
+    const base={...h};delete base.council;
+    const out=applyEdit({...state,hosted:state.hosted.map(x=>x===h?base:x)},owner,p.tag,{op:"grant",peer,role:"removed"});
+    if(h.council)hosted(out,p.tag).council=h.council;
     return checkedStore({...out,hosted:out.hosted.map(r=>r.tag===p.tag?record(r,{actor:peer.id,action:"quit"}):r)});
   }
   const fresh=p.entries.filter(e=>e.id>g.chat!);

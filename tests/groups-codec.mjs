@@ -9,6 +9,7 @@ import {ticket} from "../ui/altnet-ui/src/core/communities/management";
 import {previewGroup} from "../ui/altnet-ui/src/core/communities/preview";
 import {hello,sentMirror,makeMirror,receiveMirror,keeperFor} from "../ui/altnet-ui/src/core/communities/keepers";
 import {collectRelay,redeem} from "../ui/altnet-ui/src/core/communities/rooms";
+import {collectBallot} from "../ui/altnet-ui/src/core/communities/council";
 import {grant,receiveBoard} from "../ui/altnet-ui/src/core/communities/succession";
 import {groupCommand,recoverAccount,invitation,updateInvitation,createAccount,communityData,lockAccount,roomExchange,unlockAccount} from "../ui/altnet-ui/src/core/identity/account";
 import {applyEdit,activate,checkedStore,emptyRooms,enqueueText,hosted,mergeLetter,readyPacket,
@@ -250,6 +251,7 @@ async function autonomy(q){
     s=next;
     assert.equal(s,await receiveMirror(s,me(other),incoming,noRestore));
   };
+  if(q.stage.startsWith("council"))return councilStage(q.stage,me,view,operate);
   switch(q.stage){
     case "reopenWriter":{
       edit({op:"pause",peer:me(2),minutes:0});return publishMesh();
@@ -671,6 +673,89 @@ async function autonomy(q){
     }
   }
   throw Error("stage");
+}
+// Вторая группа с отдельным советом. Меняем только часы тестового процесса,
+// сетевые входы, таймеры, ОС и проверка подписей работают как обычно.
+async function councilStage(stage,me,view,operate){
+  const tag="c123456789012346",h=()=>hosted(s,tag),b=()=>boardFrom(s,tag,me(0));
+  const change=e=>{s=applyEdit(s,view(),tag,e);};
+  const action=async cmd=>{
+    const result=await operate({tag,version:(i?b():h()).seq,...cmd});
+    s=result.state;return result;
+  };
+  const publish=async()=>{
+    for(const j of [1,2])packets[j]=await seal(j,snapshotFor(h(),me(j)));
+    await persist();return true;
+  };
+  const receive=async()=>{
+    const packet=await open(0,await wire("B"+i));
+    s=await receiveBoard(s,profile,view(),me(0),packet);
+    assert(b().council.seat.index===i-1&&!b().book&&!b().log);
+    s=enrollGroup(s,me(0),tag,b().epoch,true);
+    await persist();
+  };
+  const ballot=async(decision,j)=>{
+    const {recipient,ballot}=await action({op:"voteCouncil",root:me(0),decision,yes:true});
+    assert.deepEqual(recipient,me(j));
+    assert.equal(await wire("R"+i+await seal(j,ballot),j===1),"ok");
+    await persist();
+  };
+  const collect=async j=>{
+    const vote=await open(j,answers[j]);assert.equal(vote.kind,"ballot");
+    const updated=await collectBallot(s,view(),profile,me(j),vote);
+    assert.notEqual(updated,s);s=updated;
+    assert.equal(await collectBallot(s,view(),profile,me(j),vote),s);
+    await persist();
+  };
+  if(stage==="councilSetup"){
+    change({op:"group",group:{name:"Линия",about:"",icon:1},create:true});
+    for(const j of [1,2])change({op:"grant",peer:me(j),role:"moderator"});
+    change({op:"post",channel:1,text:"Запись совета"});
+    change({op:"forum",channel:1,move:{kind:"poll",topic:0,title:"Тест",options:["Да","Нет"],multi:false}});
+    await action({op:"council",members:[me(1),me(2)]});
+    change({op:"policy",role:"writer",allow:["post"]});
+    assert(!h().policy&&h().council.pending);
+    return publish();
+  }
+  if(stage==="councilVote"){
+    await receive();await ballot(b().council.seat.motion.id,0);return true;
+  }
+  if(stage==="councilApply"){
+    await collect(1);
+    const apply=()=>action({op:"motion",action:"apply"});
+    await assert.rejects(apply());assert(!h().policy);
+    await collect(2);await apply();assert.deepEqual(h().policy.writer.allow,["post"]);
+    assert.equal(h().log.filter(l=>l.action==="support").length,2);
+    return publish();
+  }
+  const elect=()=>action({op:"elect",root:me(0)});
+  if(stage==="councilActive"){
+    await receive();assert(!b().council.seat.motion);
+    if(i===1)await assert.rejects(elect());
+    else await assert.rejects(action({op:"voteCouncil",root:me(0),decision:"elect",yes:true}));
+    return true;
+  }
+  const real=Date.now;
+  Date.now=()=>real()+49*3600000;
+  try{
+    if(stage==="councilWitness"){await ballot("elect",1);return true;}
+    if(stage==="councilRecover"){
+      await assert.rejects(elect());await collect(2);await elect();
+      assert.equal(grant(h().authority).mode,"council");
+      assert(!h().members.length&&h().forum.polls[0].closed&&h().book[0].votes.length===0);
+      assert(h().posts[0].text==="Запись совета");
+      change({op:"grant",peer:me(2),role:"writer"});
+      change({op:"post",channel:1,text:"Работа продолжается"});
+      packets[2]=await seal(2,snapshotFor(h(),me(2)));
+      await persist();return true;
+    }
+    assert.equal(stage,"councilFollow");
+    const previous=b(),packet=await open(1,await wire("B2",true));
+    s=await receiveBoard(s,profile,view(),me(1),packet);
+    assert(!b()&&boardFrom(s,tag,me(1)).posts.at(-1).text==="Работа продолжается");
+    assert.equal(await receiveBoard(s,profile,view(),me(0),previous),s);
+    await persist();return true;
+  }finally{Date.now=real;}
 }
 async function publishMesh(){
   for(const j of [1,2]){

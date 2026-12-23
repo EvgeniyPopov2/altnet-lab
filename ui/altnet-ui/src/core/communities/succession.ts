@@ -1,3 +1,4 @@
+import {councilCommand,checkPanel,verifyElection,type CouncilAction,type Ballot,type Proof} from "./council";
 import {base64url} from "jose";
 import {binaryString,bytes,digest,fields,open,random,readUnverified,requireValue as check,seal,sign,verify,type SecretKey} from "../identity/accountCrypto";
 import type {Profile} from "../identity/accountRoster";
@@ -7,17 +8,17 @@ import {active,boardFrom,checkEntries,checkedStore,emptyRooms,hasRoom,hosted,mer
 import {record} from "./management";
 
 const AUTH="altnet-group-succession-v1+jws",SAVE="altnet-group-reserve-v1+jws",BOX="altnet-group-reserve-v1+jwe";
-export const modes={shift:"Передать на время",transfer:"Передать навсегда",return:"Вернуть владельцу",recover:"Восстановить"};
+export const modes={council:"Восстановление советом",shift:"Передать на время",transfer:"Передать навсегда",return:"Вернуть владельцу",recover:"Восстановить"};
 export type Mode=keyof typeof modes;
 export type Retired=Peer&{tag:string;pending?:Entry[];resumed?:true};
-type Grant={profile:Profile;tag:string;from:Peer;to:Peer;mode:Mode;seq:number;nonce:string;prev:string;hash:string};
-export type GroupAction=
+type Grant={witness?:Proof;profile:Profile;tag:string;from:Peer;to:Peer;mode:Mode;seq:number;nonce:string;prev:string;hash:string};
+export type GroupAction=CouncilAction
   | {op:"handoff";tag:string;target:Peer;mode:"shift"|"transfer"|"return";version:number}
   | {op:"exportGroup";tag:string}
   | {op:"takeGroup";tag:string;peer:Peer;file?:string}
   | {op:"saveGroup";tag:string}
   | {op:"recoverGroup";code:string;file:string};
-export type Outcome={state:Store;file?:string;code?:string;selected?:string};
+export type Outcome={ballot?:Ballot;recipient?:Peer;state:Store;file?:string;code?:string;selected?:string};
 const pair=(p:Peer)=>({id:p.id,device:p.device});
 const deviceOf=(o:ProfileView)=>({id:o.id,device:o.deviceId});
 const hex=(s:string)=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
@@ -42,9 +43,9 @@ function resumeSource(s:Store,tag:string,p:Peer){
 }
 // Только разбор структуры. Перед сменой управления обязательно проверяем подпись.
 export function grant(token:string){
-  check(typeof token==="string"&&token.length<=2200);
+  check(typeof token==="string"&&token.length<=3900);
   const a=readUnverified(token) as Grant;
-  fields(a,["profile","tag","from","to","mode","seq","nonce","prev","hash"]);
+  fields(a,["profile","tag","from","to","mode","seq","nonce","prev","hash",...(a.mode==="council"?["witness"]:[])]);
   fields(a.from,["id","device"]);fields(a.to,["id","device"]);
   check(valid(a.from)&&valid(a.to)&&a.from.device!==a.to.device&&tagOk(a.tag)&&
     (a.profile==="fast"||a.profile==="anon")&&typeof a.mode==="string"&&Object.hasOwn(modes,a.mode)&&
@@ -52,6 +53,7 @@ export function grant(token:string){
   binaryString(a.nonce,16);if(a.prev!=="")binaryString(a.prev,16);
   return a;
 }
+export const signGrant=(a:Grant,k:SecretKey)=>sign(AUTH,a,k);
 const prior=(h:{authority?:string})=>h.authority?grant(h.authority):undefined;
 export function checkAuthority(h:Hosted|Board){
   if("authority" in h){const a=grant(h.authority!);check(h.group&&a.tag===h.tag&&a.seq<=h.seq);}
@@ -118,11 +120,11 @@ function inspect(h:Hosted){
   checkedStore({...emptyRooms(),hosted:[h]});
   return h;
 }
-function detach(s:Store,tag:string,p:Peer){
+export function detach(s:Store,tag:string,p:Peer){
   const pending=streamFor(s,tag,p,false)?.pending;
   const texts=pending?.filter(e=>!e.move&&!e.control);
   const old=retired(s,tag,p)?s.retired!:[...s.retired??[],{tag,...pair(p),...(texts?.length?{pending:texts}:{})}];
-  return {...s,retired:old,
+  return {...s,retired:old,endorsements:(s.endorsements??[]).filter(r=>r.tag!==tag||!samePeer(r.root,p)),
     inbox:s.inbox.filter(l=>l.packet.tag!==tag||!samePeer(l,p)),
     streams:(s.streams??[]).filter(l=>l.tag!==tag||l.host||!samePeer(l,p)),
     keepers:(s.keepers??[]).filter(k=>k.tag!==tag||!samePeer(k.root,p)),
@@ -131,7 +133,7 @@ function detach(s:Store,tag:string,p:Peer){
 async function authenticate(proof:string,profile:Profile,owner:ProfileView,src:Peer,target:Peer){
   const a=grant(proof);
   check(a.profile===profile&&samePeer(a.from,src)&&samePeer(a.to,target));
-  const signer=a.mode==="recover"?target:src;
+  const signer=a.mode==="recover"||a.mode==="council"?target:src;
   const c=live(owner,signer),key=c?.devices.find(d=>!d.revoked&&d.id===signer.device)?.key;
   check(key&&c?.devices.find(d=>!d.revoked)?.id===signer.device,"Нужна проверенная карточка основного устройства.");
   if(a.mode==="recover")check(c?.devices.some(d=>d.id===src.device&&d.revoked));
@@ -150,6 +152,9 @@ function follows(previous:string|undefined,a:Grant){
 export async function receiveBoard(s:Store,profile:Profile,o:ProfileView,src:Peer,b:Board){
   const put=(st:Store)=>mergeLetter(st,{...pair(src),packet:b});
   if(!b.group)return put(s);
+  const existing=boardFrom(s,b.tag,src);
+  if(existing&&existing.seq>=b.seq)return s;
+  await checkPanel(o,profile,src,b,existing);
   const home=hosted(s,b.tag);
   if(home.group){
     if(!home.outgoing)return s;
@@ -188,13 +193,17 @@ export async function receiveBoard(s:Store,profile:Profile,o:ProfileView,src:Pee
   const a=grant(b.authority);
   check(a.tag===b.tag&&a.profile===profile&&samePeer(a.to,src));
   const before=boardFrom(s,b.tag,a.from);
-  if(!before?.group||before.role==="removed"){
+  if(!before?.group||before.role==="removed"&&!before.council){
     // Для нового участника это обычное приглашение. Оно не может вытеснить
     // сохранённую группу с тем же коротким номером.
     if(s.inbox.some(l=>l.packet.kind==="board"&&l.packet.group&&l.packet.tag===b.tag))return s;
     return put(s);
   }
   await authenticate(b.authority,profile,o,a.from,src);
+  if(a.mode==="council"){
+    check(a.witness&&before.council&&before.role!=="removed");
+    await verifyElection(o,profile,a.from,src,before,a.witness,a.seq);
+  }else check(!before.council,"Требуется подтверждение совета.");
   follows(before.authority,a);
   check(a.seq>before.seq&&b.seq>=a.seq&&b.role!=="removed","Устаревшая передача группы.");
   // Прежняя очередь не адресована новому устройству. Сохраняем локальный
@@ -211,6 +220,7 @@ const FILE="ALT-GROUP1.",BACKUP="ALT-GROUP-BACKUP1.",CODE="ALT-G1-";
 export async function changeOwner(s:Store,profile:Profile,o:ProfileView,cmd:GroupAction,secret:SecretKey,box:FileBox):Promise<Outcome>{
   const self=deviceOf(o);
   check(o.primary&&o.devices.some(d=>d.id===self.device&&!d.revoked&&d.key===secret.x),"Нужен основной профиль.");
+  if(cmd.op==="council"||cmd.op==="voteCouncil"||cmd.op==="motion"||cmd.op==="elect")return councilCommand(s,profile,o,cmd,secret);
   if(cmd.op==="recoverGroup"){
     check(cmd.file.startsWith(BACKUP)&&cmd.file.length<=6300000&&cmd.code.startsWith(CODE));
     const key=cmd.code.slice(CODE.length);binaryString(key,32);
@@ -223,7 +233,7 @@ export async function changeOwner(s:Store,profile:Profile,o:ProfileView,cmd:Grou
     check(prev&&doc.profile===profile&&doc.owner.id===o.id,"Сначала восстановите тот же профиль и отзовите прежнее устройство.");
     await verify(SAVE,signed,prev.key);
     const h=inspect(doc.room),tag=h.tag;
-    check(prior(h)?.mode!=="shift"&&!hasRoom(o,tag)&&!s.hosted.some(x=>x.tag===tag)&&
+    check(!h.council&&prior(h)?.mode!=="shift"&&!hasRoom(o,tag)&&!s.hosted.some(x=>x.tag===tag)&&
       !s.retired?.some(x=>x.tag===tag)&&!s.inbox.some(l=>l.packet.tag===tag),"Эта группа уже существует или была передана.");
     const seq=Math.max(Date.now(),h.seq+1),a:Grant={profile,from:doc.owner,to:self,tag,mode:"recover",nonce:random(16),
       prev:prior(h)?.nonce??"",hash:await digest(JSON.stringify(h)),seq};
@@ -238,7 +248,7 @@ export async function changeOwner(s:Store,profile:Profile,o:ProfileView,cmd:Grou
   }
   const tag=cmd.tag,h=hosted(s,tag);
   if(cmd.op==="saveGroup"){
-    check(h.group&&!h.outgoing&&prior(h)?.mode!=="shift","Резерв создаёт действующий владелец.");
+    check(h.group&&!h.council&&!h.outgoing&&prior(h)?.mode!=="shift","Резерв создаёт действующий владелец.");
     const code=random(),key=base64url.decode(code);
     try{
       const payload=await sign(SAVE,{profile,owner:self,room:h},secret);
@@ -257,7 +267,7 @@ export async function changeOwner(s:Store,profile:Profile,o:ProfileView,cmd:Grou
     }
     const {proof,room}=payload;
     const a=await authenticate(proof,profile,o,src,self);
-    check(a.tag===tag&&a.mode!=="recover"&&room&&room.tag===tag&&room.seq===a.seq&&
+    check(a.tag===tag&&a.mode!=="recover"&&a.mode!=="council"&&!b?.council&&room&&!room.council&&room.tag===tag&&room.seq===a.seq&&
       a.hash===await digest(JSON.stringify(room)),"Нужен исходный полный комплект для этой группы.");
     inspect(room);
     check(!room.authority&&!room.reports&&!room.log&&!room.passes&&!room.cinema&&
@@ -285,6 +295,7 @@ export async function changeOwner(s:Store,profile:Profile,o:ProfileView,cmd:Grou
     check(h.outgoing);
     return {state:s,file:FILE+await box(grant(h.outgoing).to,true,packageFor(h))};
   }
+  check(!h.council,"Сначала распустите совет с двумя подписями.");
   const target=pair(cmd.target),mode=cmd.mode,old=prior(h);
   check(h.group&&!h.outgoing&&cmd.version===h.seq,"Состав группы изменился. Проверьте получателя ещё раз.");
   const m=h.members.find(x=>samePeer(x,target));

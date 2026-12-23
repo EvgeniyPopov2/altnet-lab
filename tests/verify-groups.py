@@ -110,6 +110,15 @@ def main(out, profile):
         assert op(0, "privateReport") and op(2, "quiet") and op(1, "moderate") and op(0, "revoked")
         assert op(1, "moderate") and op(0, "resolved") and op(2, "receiptReport")
         print(profile, "антиспам, жалоба, отзыв прав и квитанция проверены", flush=True)
+        assert op(0, "councilSetup") and op(1, "councilVote") and op(2, "councilVote")
+        assert op(0, "councilApply") and op(1, "councilActive") and op(2, "councilActive")
+        print(profile, "решение принято только с двумя подписями, ранний захват отклонён", flush=True)
+        assert op(0, "sleep")
+        assert not run(connections[0], "ss -Htnl 'sport = :"+str(port)+"'")
+        assert op(2, "councilWitness") and op(1, "councilRecover") and op(2, "councilFollow")
+        assert not run(connections[0], "ss -Htnl 'sport = :"+str(port)+"'")
+        print(profile, "восстановление при закрытом владельце, часы клиентов +49 ч, прежний источник отклонён", flush=True)
+        assert op(0, "resume")
         assert op(0,"reopenWriter") and op(1,"prepareShift") and op(2,"prepareShift")
         assert op(0,"sleep")
         assert not run(connections[0], "ss -Htnl 'sport = :"+str(port)+"'")
@@ -133,6 +142,8 @@ def main(out, profile):
     with report.open("x") as f:
         json.dump(dict(vmByParticipant=nodes, synthetic=True, profile=profile, testBundle=hashes[0],
                        basePackage=version, transport="Tor authorized onions" if profile == "anon" else "Yggdrasil test sockets",
+                       quorum=True, duplicateVoteIgnored=True, singleVoteRejected=True, earlyElectionRejected=True,
+                       councilRecovery=True, formerCouncilSourceRejected=True, simulatedHours=49,
                        offlineRestriction=True, actingOwner=True, returned=True, transferred=True,
                        recoveredOwner=True, revokedDeviceRejected=True, formerOwnerRejected=True,
                        adminScopes=2, fourthProfileOn=3, admissionReviewed=True, spamStopped=True, denialRateChecked=True, attachmentsPaused=True, privateReport=True,

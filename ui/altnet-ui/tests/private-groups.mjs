@@ -98,16 +98,8 @@ for(const [kind,browser] of Object.entries({chromium,firefox})){
       r.setDefaultTimeout(9000);
       r.on("pageerror",e=>errors.push(e.message));
       await register(r,"Долина","Луна");
-      await invitation(p,g,r);
+      const backup=await invitation(p,g,r);
       // Чистый профиль браузера и штатное восстановление с отзывом старого устройства.
-      const backup=await p.evaluate(async()=>{
-        const {accountService:a}=await import("/src/core/identity/accountService.ts");
-        const own=a.getSnapshot().profiles.anon;
-        const {state}=await a.rooms("anon",own.id);
-        const tag=state.hosted.find(h=>h.group?.name==="Волна").tag;
-        const {file,code}=await a.rooms("anon",own.id,{op:"saveGroup",tag});
-        return {file,code,old:own.deviceId};
-      });
       const fresh=await client.newPage({locale:"ru-RU",viewport:{width:1360,height:910},reducedMotion:"reduce"});
       fresh.setDefaultTimeout(9000);
       fresh.on("pageerror",e=>errors.push(e.message));
@@ -176,6 +168,7 @@ async function invitation(host,guest,reader){
       };
     });
     if(quit==="claim")await button(from,"Запросить вход").click();
+    else if(quit==="council")await from.locator("[data-gc-dispatch]").click();
     else if(quit)await button(from,"Подтвердить выход").click();
     else await from.locator("[data-room-send]").click();
     await from.waitForFunction(()=>!!window.groupTestEnvelope);
@@ -402,4 +395,72 @@ async function invitation(host,guest,reader){
   await host.locator("[data-room-access=owner]").waitFor();
   assert.equal(await guest.locator("[data-room-access=owner]").count(),0);
   console.log("Защищённая копия, временная передача и возврат управления OK");
+      const backup=await host.evaluate(async()=>{
+        const {accountService:a}=await import("/src/core/identity/accountService.ts");
+        const own=a.getSnapshot().profiles.anon;
+        const {state}=await a.rooms("anon",own.id);
+        const tag=state.hosted.find(h=>h.group?.name==="Волна").tag;
+        const {file,code}=await a.rooms("anon",own.id,{op:"saveGroup",tag});
+        return {file,code,old:own.deviceId};
+      });
+
+  await trust(guest,reader);
+  await host.locator("[data-room-peer]").selectOption({index:1});
+  await host.locator("[data-room-role]").selectOption("moderator");
+  await host.locator("[data-room-grant]").click();
+  const council=host.locator("[data-gc-council]");
+  await council.locator("summary").click();
+  const picks=council.locator("button.gc-voter");
+  await picks.filter({hasText:"Сигнал"}).click();await picks.filter({hasText:"Луна"}).click();
+  await button(host,"Создать совет").click();
+  await council.getByRole("button",{name:"Подтвердить",exact:true}).click();
+  await council.getByText("Два голоса из 2",{exact:true}).waitFor();
+  await host.locator("summary").filter({hasText:"Антиспам ·"}).evaluate(el=>el.parentElement.open=true);
+  await host.locator(".gc-modes button[aria-pressed=false]").filter({hasText:"публикаций"}).click();
+  await council.locator(".gc-proposal").waitFor();
+  const apply=button(host,"Применить решение");
+  assert(await apply.isDisabled());
+  const kind=host.context().browser().browserType().name();
+  for(const [i,page] of [guest,reader].entries()){
+    await council.locator(".gc-voter button").nth(i).click();
+    await relay(host,page,"council");
+    if(!i)await page.locator("[data-group-row]").filter({hasText:"Волна"}).click();
+    const accept=button(page,"Принять приглашение");
+    await Promise.race([accept.waitFor(),page.locator("[data-gc-council] .gc-proposal").waitFor()]);
+    if(await accept.isVisible())await accept.click();
+    const panel=page.locator("[data-gc-council]");
+    await panel.locator(".gc-proposal").waitFor();
+    await panel.evaluate(e=>e.scrollIntoView({block:"start"}));
+    if(folder&&i===0)await page.screenshot({path:join(folder,kind+"-council-1360.png"),animations:"disabled"});
+    await button(page,"За").click();await relay(page,host,"council");
+    await council.locator("summary span").filter({hasText:(i+1)+" из 2"}).waitFor();
+    if(!i)assert(await apply.isDisabled());
+  }
+  await council.evaluate(e=>e.scrollIntoView({block:"start"}));
+  assert(await council.evaluate(e=>[e,...e.querySelectorAll(".gc-voter,.gc-edit")].every(x=>x.scrollWidth<=x.clientWidth+1&&x.getBoundingClientRect().right<=innerWidth+1)));
+  if(folder)await host.screenshot({path:join(folder,kind+"-council-320.png"),animations:"disabled"});
+  await apply.click();await council.locator(".gc-proposal").waitFor({state:"detached"});
+  await council.getByText(/Решение принято/).waitFor({state:"attached"});
+  console.log("Одобрение двух администраторов через интерфейс OK");
+  // Меняем часы двух одноразовых страниц. Проверяем восстановление через
+  // те же кнопки и зашифрованные конверты после истечения допуска.
+  const after=Date.now()+49*3600000;
+  for(const page of [guest,reader]){
+    await page.clock.setFixedTime(new Date(after));
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  }
+  await reader.setViewportSize({width:390,height:900});
+  const witness=reader.locator("[data-gc-council]");
+  await button(reader,"Поддержать преемника").click();
+  await witness.getByRole("button",{name:"Подтвердить",exact:true}).click();
+  await witness.locator("[data-gc-dispatch]").waitFor();
+  await witness.evaluate(e=>e.scrollIntoView({block:"start"}));
+  if(folder)await reader.screenshot({path:join(folder,kind+"-council-390.png"),animations:"disabled"});
+  await relay(reader,guest,"council");
+  await button(guest,"Восстановить управление").click();
+  await guest.locator("[data-gc-council]").getByRole("button",{name:"Подтвердить",exact:true}).click();
+  await guest.locator("[data-room-access=owner]").waitFor();
+  assert.equal(await guest.locator(".gc-members button").count(),0);
+  console.log("Преемник и второй администратор восстановили управление, доступ не выдан автоматически OK");
+  return backup;
 }

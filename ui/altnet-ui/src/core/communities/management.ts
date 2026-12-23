@@ -18,6 +18,8 @@ export type Rights={revision:number;allow:Ability[];until:number};
 export type Policy=Partial<Record<MemberRole,{revision:number;allow:Ability[]}>>;
 export type Pause={revision:number;until:number};
 const actions={
+  council:"Совет создан",motion:"Предложено решение",support:"Решение поддержано",oppose:"Голос против",
+  withdraw:"Предложение отозвано",dissolve:"Совет распущен",councilRecover:"Управление восстановлено советом",
   create:"Группа создана",group:"Профиль группы обновлён",channel:"Канал создан",drop:"Канал удалён",rename:"Канал переименован",
   grant:"Доступ изменён",quit:"Участник вышел",policy:"Изменены права роли",pause:"Ограничение записи",resume:"Ограничение снято",
   erase:"Сообщение удалено",topic:"Тема создана или изменена",pin:"Закрепление изменено",lock:"Состояние темы изменено",

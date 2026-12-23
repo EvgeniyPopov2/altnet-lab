@@ -135,6 +135,7 @@ async function mirrorAllowed(session,live,state,p,body,send){
 // проверенного устройства. Одной метки из исходящей команды недостаточно.
 async function roomAllowed(session,p,other,body){
   if(body.kind==="ticket")return false;
+  if(body.kind==="ballot")return isPrimaryAccount(session)&&!body.automatic;
   if(body.kind==="board")return body.group?isPrimaryAccount(session):hasRoom(session.personas.anon,body.tag);
   if(body.kind!=="chat")return hasRoom(other,body.tag);
   if(body.claim){
@@ -231,9 +232,11 @@ export async function planMailAction(session,row,state,d,generate,guard){
     if(body.kind==="mirror"&&body.end&&p.letters)p.letters=p.letters.filter(l=>l.tag!==d.id||l.kind!=="mirror");
     const hash=await digest(d.packet);
     guard();
-    p.jobs=p.jobs.filter(j=>!same(j,d));
+    // Разовый голос не заменяет очередь сообщений и не даёт фонового разрешения.
+    const ballot=body.kind==="ballot";
+    p.jobs=p.jobs.filter(j=>!same(j,d)||!!j.ballot!==ballot);
     check(p.jobs.length<128);
-    p.jobs.push({kind:"community",id:d.id,hash,token:d.packet,saved:false,...(automatic&&!body.end?{automatic:true}:{})});
+    p.jobs.push({kind:"community",id:d.id,hash,token:d.packet,saved:false,...(ballot?{ballot:true}:{}),...(automatic&&!body.end?{automatic:true}:{})});
     return {row};
   }
   const {events,state:history,card:own}=await graph(session,live.book,d);
@@ -320,7 +323,7 @@ export async function routesFor(session,row,state,guard,receipts=new Set()){
           if(!p.cards||await digest(j.token)!==j.hash)continue;
           const other=live.cards.anon.find(x=>x.id===p.issuer);
           const body=await roomExchange(session,"anon",other,p.device,true,j.token);
-          if(body.tag!==j.id)continue;
+          if(body.tag!==j.id||!!j.ballot!==(body.kind==="ballot"))continue;
           if(body.kind==="mirror"){
             if(!await mirrorAllowed(session,live,state,p,body,true).catch(()=>false))continue;
           }else if(!await roomAllowed(session,p,other,body).catch(()=>false))continue;

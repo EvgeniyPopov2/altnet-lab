@@ -1,4 +1,5 @@
 import {grant as authorityGrant} from "../core/communities/succession";
+import {GroupCouncil} from "./GroupCouncil";
 import {GroupSuccession,RestoreGroup} from "./GroupSuccession";
 import {JoinLink} from "./GroupManagement";
 import {useState} from "react";
@@ -92,6 +93,7 @@ export function GroupChat({hub,row,open,creating}:Common&{row?:GroupRow;creating
           if(peer)ready((await accountService.rooms(profile,id,{op:"prepare",tag:row.tag,peer,quit:true})).prepared);
         })} disabled={busy}><LogOut size={15}/>Выйти</button>}
     </div>
+    {!frozen&&!acting&&!board?.offer&&<GroupCouncil key={"council"+hub.scope+row.id} hub={hub} open={open} row={row}/>}
     <GroupSuccession key={hub.scope+row.id} hub={hub} open={open} row={row}/>
     {row.mine&&!frozen&&edit&&<div className="cr-panel"><Details group={row.group} save={save} busy={busy}/>
       {count?<small>Чтобы удалить группу, сначала отзовите доступ у участников.</small>:<>

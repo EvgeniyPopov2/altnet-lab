@@ -64,7 +64,7 @@ export function Delegate({peer,current,edit,busy}:{peer:Peer;current:Power[]}&Pi
   const [picked,set]=useState(current);
   return <details>
     <summary><ShieldCheck size={16}/>Полномочия администратора</summary>
-    <p>Можно совмещать полномочия. Назначать других администраторов и менять правила вправе только владелец.</p>
+    <p>Можно совмещать полномочия. Назначения и изменения правил предлагает владелец. Если создан совет, нужны два одобрения.</p>
     <div className="gc-edit">{(Object.keys(powers) as Power[]).map(k=><label key={k} className="cr-toggle">
       <input type="checkbox" checked={picked.includes(k)} onChange={e=>set(e.target.checked?[...picked,k]:picked.filter(x=>x!==k))}/>{powers[k]}
     </label>)}

@@ -111,6 +111,10 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
     reset();
     void perform(async()=>{
       const result=await accountService.rooms(profile,owner.id,{op:"edit",tag,edit});
+      const pending=hosted(result.state,tag).council?.pending;
+      if(pending&&pending.motion.id!==room.council?.pending?.motion.id){
+        tell("Предложение вынесено на голосование. Откройте «Совет группы» и передайте его администраторам.");return;
+      }
       if(edit.op==="channel"){rename("");switchChannel(hosted(result.state,tag).seq);}
       if(edit.op==="rename")updateName("");
       if(edit.op==="post")write("");

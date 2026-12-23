@@ -38,6 +38,7 @@ import {collectRelay,redeem,audiencePulse} from "../communities/rooms";
 import {enrollGroup,joined,watchRoom} from "../communities/groups";
 import type {RoomKey,Settings} from "../communities/alerts";
 import type {Move} from "../communities/forum";
+import {collectBallot} from "../communities/council";
 import {receiveBoard,type GroupAction} from "../communities/succession";
 type RoomCommand=
   | GroupAction
@@ -950,10 +951,17 @@ export class AccountService {
       let envelope:{token:string;peer:Peer;tag:string;packet:Packet}|undefined;
       let link:string|undefined,pass:Ticket|undefined;
       let transfer:RoomResult|undefined;
-      if(command?.op==="saveGroup"||command?.op==="recoverGroup"||command?.op==="handoff"||
+      if(command?.op==="council"||command?.op==="motion"||command?.op==="voteCouncil"||command?.op==="elect"||
+        command?.op==="saveGroup"||command?.op==="recoverGroup"||command?.op==="handoff"||
         command?.op==="takeGroup"||command?.op==="exportGroup"){
-        transfer=await cryptoAccount.groupCommand(session,profile,eligible(),old,command,contact);
-        guard();state=transfer.state;
+        const result=await cryptoAccount.groupCommand(session,profile,eligible(),old,command,contact);
+        guard();state=result.state;
+        if(result.ballot&&result.recipient){
+          const peer=result.recipient,packet=result.ballot;
+          const token=await cryptoAccount.roomExchange(session,profile,contact(peer),peer.device,true,packet);
+          if(typeof token!=="string")throw new RoomRejected();
+          envelope={peer,packet,token,tag:packet.tag};
+        }else transfer=result;
       }else if(command?.op==="issueLink"){
         const {tag,peer,minutes,role}=command;
         const other=contact(peer);
@@ -1005,7 +1013,8 @@ export class AccountService {
         }else if(packet.kind==="mirror"){
           if(!available(packet.root,packet.tag))throw new RoomRejected();
           state=await receiveMirror(old,peer,packet,value=>cryptoAccount.communityData(session,profile,"read",value,"channel-history"));
-        }else if(packet.kind==="board")state=await receiveBoard(old,profile,eligible(),peer,packet);
+        }else if(packet.kind==="ballot")state=await collectBallot(old,eligible(),profile,peer,packet);
+        else if(packet.kind==="board")state=await receiveBoard(old,profile,eligible(),peer,packet);
         else state=packet.kind==="chat"?receiveBatch(old,eligible(),peer,packet):mergeLetter(old,{...peer,packet});
       }else if(command?.op==="enable"){
         contact(command.peer);
