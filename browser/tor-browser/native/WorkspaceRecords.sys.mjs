@@ -345,7 +345,7 @@ async function changeSecurity(panel,inner,expected,next) {
   try {
     const closing=revokePrivateSession();
     voice.release();closeAir();
-    await Promise.all([closing,...Array.from(transports,async proc=>{await proc.kill();await proc.wait();})]);
+    await Promise.all([closing,stopFastNode(),...Array.from(transports,async proc=>{await proc.kill();await proc.wait();})]);
     if(!guard())throw Error("Окно закрыто");
     if(Services.appinfo.OS==="Linux"&&next.panic)pausePublication(true);
     const state=await writePolicy(prior,next.profile,next.panic,guard);
@@ -600,6 +600,97 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
   }
 }
 
+// Сеанс Windows принадлежит одному документу панели. URI с ключом видит
+// только нативное окно. Сайту нельзя передать адрес, порт или команду.
+let fastNode=null;
+async function stopFastNode(owner=fastNode){
+  if(!owner)return;
+  if(fastNode===owner)fastNode=null;
+  if(owner.closing)return owner.closing;
+  owner.closing=(async()=>{
+    if(owner.timer)clearTimeout(owner.timer);
+    const proc=await owner.opening.catch(()=>null);
+    if(!proc)return;
+    try{await proc.kill(0);}catch{}
+    await proc.wait();
+  })().catch(error=>{securityFailed=true;notifySecurity();throw error;});
+  return owner.closing;
+}
+function fastGuard(o){
+  const state=readPolicy();
+  if(!o||fastNode!==o||o.closing||!securityOwner(o.panel,o.inner)||securityFailed||securityBusy||
+     privateSession||passwordChange||state?.panic||state?.profile!=="fast"||state.revision!==o.revision||
+     o.epoch!==documentEpoch)throw Error();
+}
+async function fastExchange(o,command,car=false){
+  if(o.busy)throw Error();
+  fastGuard(o);
+  o.busy=true;
+  const timer=setTimeout(()=>void stopFastNode(o).catch(()=>{}),car?95000:25000);
+  try{
+    const proc=await o.opening;
+    fastGuard(o);
+    await proc.stdin.write(command+"\n");
+    const header=await proc.stdout.read(4);
+    if(header.byteLength!==4)throw Error();
+    const length=new DataView(header).getUint32(0);
+    if(!car&&length!==1 || length>72*1024*1024)throw Error();
+    fastGuard(o);
+    if(!car)return true;
+    if(!length)return null;
+    const bytes=await proc.stdout.read(length);
+    if(bytes.byteLength!==length)throw Error();
+    fastGuard(o);
+    return bytes;
+  }catch(error){await stopFastNode(o);throw error;}
+  finally{clearTimeout(timer);o.busy=false;}
+}
+async function windowsMesh(panel,inner,gesture,op,arg){
+  const win=panel.ownerDocument.defaultView;
+  const valid=()=>!securityBusy&&!securityFailed&&!passwordChange&&!privateSession&&
+    securityOwner(panel,inner)&&!readPolicy()?.panic&&readPolicy()?.profile==="fast";
+  if(!valid())throw Error();
+  if(op==="meshState")return fastNode?.panel===panel&&fastNode.inner===inner&&fastNode.ready===true;
+  if(gesture!==true||Services.focus.activeWindow!==win)throw Error();
+  if(op==="meshStart"){
+    if(fastNode||!hasAccountRecord())throw Error();
+    const input={value:""},revision=readPolicy().revision,epoch=documentEpoch;
+    if(!Services.prompt.prompt(win,"AltNet · Быстрый профиль",
+      "Вставьте адрес проверенного узла Yggdrasil 0.4 с ключом. Узел увидит ваш сетевой адрес и запросы сайтов. Сверьте ключ с владельцем по другому каналу.\n\ntls://IP:порт?key=64 шестнадцатеричных знака",input,null,{}))return false;
+    const peer=input.value.trim();
+    if(!valid()||revision!==readPolicy().revision||epoch!==documentEpoch||fastNode||
+       !/^tls:\/\/(?:[0-9.]{7,15}|\[[0-9a-f:]{2,39}\]):[1-9]\d{0,4}\?key=[a-f0-9]{64}$/.test(peer))throw Error();
+    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+    const dir=Services.dirsvc.get("GreD",Ci.nsIFile).parent;
+    const o={panel,inner,revision,epoch,opening:Subprocess.call({
+      command:PathUtils.join(dir.path,"AltNet.exe"),arguments:["fast-session"],workdir:dir.path,stderr:"pipe"})};
+    fastNode=o;
+    await fastExchange(o,"fast "+peer);
+    fastGuard(o);
+    o.ready=true;
+    const ping=async()=>{
+      try{
+        fastGuard(o);
+        if(!o.busy)await fastExchange(o,"ping");
+        fastGuard(o);
+        o.timer=setTimeout(ping,20000);
+      }catch{await stopFastNode(o);}
+    };
+    o.timer=setTimeout(ping,20000);
+    return true;
+  }
+  const o=fastNode;
+  if(!o||o.panel!==panel||o.inner!==inner)throw Error();
+  if(op==="meshStop"){await stopFastNode(o);return false;}
+  if(op!=="meshCar"||!o.ready||typeof arg!=="string"||!/^b[a-z2-7]{58}$/.test(arg)||reads>=2)throw Error();
+  reads++;
+  try{
+    const car=await fastExchange(o,arg,true);
+    if(!car)throw Error();
+    return car;
+  }finally{reads--;}
+}
+
 function bindSecurity(panel) {
   const mm=panel.messageManager;
   securityPanels.add(panel);
@@ -619,6 +710,9 @@ function bindSecurity(panel) {
       else if(op==="password"&&gesture===true)reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next)};
       else if(op==="edit"||op==="mail")reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next?.accountRevision,
         {action:next?.action,gesture:gesture===true,mail:op==="mail"})};
+      else if(Services.appinfo.OS==="WINNT" && ["meshState","meshStart","meshStop","meshCar"].includes(op)){
+        reply={id,inner,ok:true,value:await windowsMesh(panel,inner,gesture,op,next)};
+      }
       else if(op==="torCopies" && Services.appinfo.OS==="WINNT"){
         const [value]=await torReplicaSettings(msg,[next]);
         reply={id,inner,ok:true,value};
@@ -657,7 +751,7 @@ function bindSecurity(panel) {
       else if(op==="lock"){
         closeExternalMail();
         documentEpoch++;
-        await Promise.all([cancelPasswordChange(),revokePrivateSession()]);
+        await Promise.all([cancelPasswordChange(),revokePrivateSession(),stopFastNode()]);
         if(securityFailed)throw Error("Блокировка не подтверждена");
         notifySecurity();reply={id,inner,ok:true,value:true};
       }
@@ -665,6 +759,7 @@ function bindSecurity(panel) {
     if(securityOwner(panel,inner))mm.sendAsyncMessage("AltNet:SecurityReply",reply);
   };
   const detach=msg=>{
+    if(fastNode?.panel===panel && (!msg||msg.data?.inner===fastNode.inner))void stopFastNode().catch(()=>{});
     if(!msg||msg.data?.inner===torDesks.get(panel)?.inner)dropTorDesks(panel);
     if(externalSession?.panel===panel && (!msg || msg.data?.inner===externalSession.inner))closeExternalMail();
     if(passwordChange?.panel===panel && (!msg || (msg.target===panel && msg.data?.inner===passwordChange.inner)))

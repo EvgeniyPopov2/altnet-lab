@@ -8,7 +8,14 @@ export async function importSiteCar(input:Source,cid:string,profile:PrivacyProfi
   const root=parseBrowserRoot(cid.trim()).toString();
   signal.throwIfAborted();
   let bytes:Uint8Array;
-  if(input.source==="file"){
+  if(input.source==="mesh" && typeof window!=="undefined" && window.location.protocol==="resource:" && window.altNetSecurity?.windowsMesh){
+    if(profile!=="fast") throw Error("Выберите быстрый профиль.");
+    // Выполнить до первой динамической загрузки, пока браузер подтверждает нажатие.
+    const data=await window.altNetSecurity.windowsMesh("meshCar",root);
+    signal.throwIfAborted();
+    if(!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>72*1024*1024)throw Error("Некорректный ответ узла.");
+    bytes=new Uint8Array(data);
+  }else if(input.source==="file"){
     const {SITE_MAX_CAR_BYTES}=await import("./ipfsSitePackage");
     const file=input.file;
     if(!file || !file.size || file.size>SITE_MAX_CAR_BYTES)throw new Error("Некорректный размер файла CAR.");

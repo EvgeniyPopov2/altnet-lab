@@ -557,7 +557,30 @@ export default function BrowserAlt({
   const nativeMesh = window.location.protocol === "resource:" && window.location.hostname === "altnet-workspace" &&
     window.altNetRecords?.linuxSites === true;
   const [webMesh, setWebMesh] = useState(false);
-  const meshConfigured = privacyProfile === "fast" && (nativeMesh || webMesh);
+  const winMesh = privacyProfile==="fast" && location.protocol==="resource:" && location.hostname==="altnet-workspace" ?
+    window.altNetSecurity?.windowsMesh : undefined;
+  const [connected,setConnected]=useState(false);
+  const [checking,setChecking]=useState(false);
+  const [meshError,setMeshError]=useState("");
+  useEffect(()=>{
+    let active=true;
+    if(!winMesh){setConnected(false);setMeshError("");return;}
+    const refresh=async()=>{
+      try{const ready=await winMesh("meshState");if(active)setConnected(ready);}
+      catch{if(active)setConnected(false);}
+    };
+    void refresh();
+    const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},5000);
+    return ()=>{active=false;window.clearInterval(timer);};
+  },[winMesh]);
+  async function toggleMesh(){
+    if(!winMesh||checking)return;
+    setChecking(true);setMeshError("");
+    try{setConnected(await winMesh(connected?"meshStop":"meshStart"));}
+    catch{setConnected(false);setMeshError("Связь не подтверждена. Проверьте вход в AltNet, адрес, ключ и доступность узла.");}
+    finally{setChecking(false);}
+  }
+  const meshConfigured = privacyProfile === "fast" && (winMesh ? connected : nativeMesh || webMesh);
   useEffect(() => {
     const token = document.querySelector<HTMLMetaElement>('meta[name="altnet-session"]')?.content;
     if (nativeMesh || !token || privacyProfile !== "fast") return;
@@ -583,9 +606,10 @@ export default function BrowserAlt({
     setCarLoading(true);
     setCarError("");
     try {
-      const {parseBrowserRoot} = await import("../core/sites/siteCid");
       const site = await importSiteCar(source==="file"?{source,file:carFile}:source==="onion"?{source,onion:onionAddress}:{source},
         carCid,privacyProfile,controller.signal);
+      if (controller.signal.aborted) return;
+      const {parseBrowserRoot} = await import("../core/sites/siteCid");
       if (controller.signal.aborted) return;
       if (source === "mesh" || parseBrowserRoot(site.root).code !== 0x71) {
         setCarFile(null); setCarCid(""); setActiveUrl(`ipfs://${site.root}`); return;
@@ -645,6 +669,12 @@ export default function BrowserAlt({
       <div className="browser-home">
         <StartPage profile={privacyProfile} marks={bookmarks} submit={submit} links={sections} open={setActiveUrl}
           downloads={()=>showDownloads(true)} bookmarks={()=>setBookmarksOpen(true)} discover={onDiscover}/>
+        {winMesh && <section className="browser-integration" aria-label="Быстрая сеть Windows">
+          <div><strong>Yggdrasil · {checking?"Проверяем связь":connected?"Узел отвечает":"Нет подключения"}</strong>
+            <p role="status">{meshError || (connected?"Введите ipfs://CID и выберите получение через Yggdrasil. При блокировке приложения связь закроется.":"Для открытия сайтов по CID нужен адрес доверенного узла с его ключом. Настройки сети Windows останутся прежними.")}</p>
+          </div>
+          <button type="button" disabled={checking} onClick={()=>void toggleMesh()}>{checking?"Подождите…":connected?"Отключить":"Подключить узел"}</button>
+        </section>}
         <div className="bd-heading"><strong>Медиасервисы</strong><small>Переход по подтверждению</small></div>
         <Launchpad open={url=>newTab(url)}/>
         <details ref={importRef} className="rounded-2xl border border-white/10 bg-white/5 p-4 text-white/80">
@@ -664,7 +694,7 @@ export default function BrowserAlt({
             </label>
             <button type="button" disabled={privacyProfile !== "anon" || carLoading || !onionAddress.trim() || !carCid.trim()} onClick={() => void importCar("onion")} className="mt-3 rounded bg-indigo-600 px-3 py-2 text-white disabled:opacity-40">{carLoading ? "Загружаем и проверяем…" : "Получить через Tor и открыть"}</button>
             {privacyProfile === "fast" && meshConfigured && <button type="button" disabled={carLoading || !carCid.trim()} onClick={() => void importCar("mesh")} className="mt-3 rounded bg-indigo-600 px-3 py-2 text-white disabled:opacity-40">Получить через Yggdrasil и открыть</button>}
-            {privacyProfile === "fast" && !meshConfigured && <p className="mt-2 text-sm text-amber-300">Быстрый маршрут пока не подключён. Для получения сайта через Tor выберите анонимный профиль.</p>}
+            {privacyProfile === "fast" && !meshConfigured && <p className="mt-2 text-sm text-amber-300">Для получения пакета подключите доверенный узел Yggdrasil.</p>}
           </div>
           {carError && <p role="alert" className="mt-2 text-sm text-amber-300">{carError}</p>}
         </details>
@@ -823,7 +853,7 @@ export default function BrowserAlt({
         <p className="mt-3 break-all text-sm">Узел: <code>{address.onion}</code></p>
         <p className="break-all text-sm">CID: <code>{address.root}</code></p>
         <button type="button" disabled={privacyProfile !== "anon" || carLoading} onClick={() => void openOnionShare(address)} className="mt-4 rounded bg-indigo-600 px-3 py-2 text-white disabled:opacity-40">{carLoading ? "Загружаем и проверяем…" : "Получить и открыть"}</button>
-        {privacyProfile === "fast" && <p className="mt-2 text-sm text-amber-300">Быстрый маршрут пока не подключён. Для получения сайта через Tor выберите анонимный профиль.</p>}
+        {privacyProfile === "fast" && <p className="mt-2 text-sm text-amber-300">Для получения пакета подключите доверенный узел Yggdrasil.</p>}
         {carError && <p role="alert" className="mt-3 text-amber-300">{carError}</p>}
       </div>;
     }

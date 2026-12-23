@@ -83,7 +83,20 @@ conf=/etc/yggdrasil/yggdrasil.conf
 if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
     install -d -m750 -o root -g yggdrasil /etc/yggdrasil
     unit_tmp=$(mktemp /etc/yggdrasil/.altnet-first-key.XXXXXXXX)
-    /usr/sbin/yggdrasil -genconf > "$unit_tmp"
+    # Только новая конфигурация. Не объявляем устройство в локальной сети
+    # и не начинаем поиск неизвестных соседей до получения доверенной точки.
+    /usr/bin/python3 -IB - "$unit_tmp" <<'PY'
+import json
+import subprocess
+import sys
+fresh = json.loads(subprocess.check_output(["/usr/sbin/yggdrasil", "-genconf", "-json"], timeout=15))
+if not (fresh.get("PrivateKey") or fresh.get("PrivateKeyPath")):
+    raise SystemExit("Не удалось создать ключ Yggdrasil")
+fresh.update(MulticastInterfaces=[], NodeInfoPrivacy=True, NodeInfo={},
+             Listen=[], InterfacePeers={}, Peers=[])
+with open(sys.argv[1], "w", encoding="utf-8") as out:
+    json.dump(fresh, out)
+PY
     /usr/sbin/yggdrasil -useconffile "$unit_tmp" -address > /dev/null
     chgrp yggdrasil "$unit_tmp"
     chmod 0640 "$unit_tmp"

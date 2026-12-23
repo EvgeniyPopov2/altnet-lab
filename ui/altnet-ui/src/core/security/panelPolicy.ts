@@ -13,6 +13,10 @@ type PanelBridge = {
   mailChannel?(issuer:string,device:string,token:string):Promise<boolean>;
   mailStatus?():Promise<MailStatus|null>;
   torCopies?(change:{op:string;key:string;value?:unknown;archive?:ArrayBuffer}):Promise<unknown>;
+  windowsMesh?: {
+    (op:"meshStart"|"meshState"|"meshStop"):Promise<boolean>;
+    (op:"meshCar",cid:string):Promise<ArrayBuffer>;
+  };
   contactCar?(cid:string):Promise<ArrayBuffer>;
   lock(): Promise<boolean>;
 };

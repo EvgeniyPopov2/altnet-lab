@@ -46,7 +46,10 @@ func store(path string, raw []byte) error {
 }
 
 func (l location) check() (Release, error) {
-	r, e := check(l.app)
+	return l.checkPolicy(newPolicy())
+}
+func (l location) checkPolicy(p *managedPolicy) (Release, error) {
+	r, e := verifyTree(l.app, p)
 	if e != nil {
 		return r, e
 	}

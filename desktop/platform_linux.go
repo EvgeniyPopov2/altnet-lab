@@ -107,3 +107,5 @@ func start(l location) error {
 	fmt.Println("Управление AltNet: check, update ФАЙЛ, repair ФАЙЛ")
 	return nil
 }
+
+func sessionCommand(location) error { return invalid }

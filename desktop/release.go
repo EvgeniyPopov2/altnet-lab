@@ -221,6 +221,10 @@ func readSmall(path string) ([]byte, error) {
 
 // Не доверяем локальному списку файлов без проверки обоих подписантов.
 func check(dir string) (Release, error) {
+	return verifyTree(dir, nil)
+}
+
+func verifyTree(dir string, policy *managedPolicy) (Release, error) {
 	raw, err := readSmall(filepath.Join(dir, receipt))
 	if err != nil {
 		return Release{}, err
@@ -252,6 +256,9 @@ func check(dir string) (Release, error) {
 			return nil
 		}
 		f, ok := files[name]
+		if !ok && policy != nil && item.Type().IsRegular() && policy.match(path, name) {
+			return nil
+		}
 		if !ok || !item.Type().IsRegular() {
 			return fmt.Errorf("%w: %s", invalid, name)
 		}
@@ -272,6 +279,9 @@ func check(dir string) (Release, error) {
 	})
 	if err != nil {
 		return r, err
+	}
+	if policy != nil && !policy.valid() {
+		return r, invalid
 	}
 	version, err := readSmall(filepath.Join(dir, marker))
 	if err != nil || string(version) != r.SHA+"\n" || len(files) > 0 {

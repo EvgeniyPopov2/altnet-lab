@@ -17,7 +17,7 @@ if (!this.altNetAccountFrameLoaded) {
     const call = (op, expected, next, security=false) => new win.Promise((resolve, reject) => {
       if (!current(doc) || jobs.size >= 8) { reject(new win.Error("Хранилище недоступно")); return; }
       const id = ++sequence;
-      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail","contactCar","torCopies"].includes(op)?180000:10000);
+      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail","contactCar","torCopies","meshCar","meshStart"].includes(op)?180000:10000);
       jobs.set(id, {inner, doc, resolve, reject, timer,security});
       const gesture=win.windowUtils.isHandlingUserInput===true&&win.navigator.userActivation?.isActive===true;
       try { sendAsyncMessage(security?"AltNet:Security":"AltNet:Account", {inner,id,op,expected,gesture,next:next && typeof next==="object" ? Cu.waiveXrays(next) : next}); }
@@ -78,6 +78,11 @@ if (!this.altNetAccountFrameLoaded) {
     Object.defineProperty(page,"altNetSecurity",{value:policy,configurable:false});
     win.addEventListener("pagehide",()=>sendAsyncMessage("AltNet:SecurityDetach",{inner}),{once:true});
     if(Services.appinfo.OS!=="WINNT")return;
+    Cu.exportFunction((op,cid)=>{
+      if(!["meshState","meshStart","meshStop","meshCar"].includes(op)||
+          op==="meshCar" && (typeof cid!=="string"||cid.length!==59))throw new win.Error("Команда недоступна");
+      return call(op,undefined,cid,true);
+    },policy,{defineAs:"windowsMesh"});
     Cu.exportFunction(() => call("read"), api, {defineAs:"read"});
     Cu.exportFunction((expected,next) => call("put",expected,next), api, {defineAs:"write"});
     Object.defineProperty(page, "altNetAccount", {value:api, configurable:false});

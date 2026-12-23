@@ -174,11 +174,15 @@ func start(l location) error {
 	if e = l.recover(); e != nil {
 		return e
 	}
-	r, e := l.check()
+	p := newPolicy()
+	r, e := l.checkPolicy(p)
 	if e != nil {
 		return fmt.Errorf("запуск остановлен. Файлы программы изменились. Проверьте политики безопасности компьютера. Если после восстановления ошибка повторится, не отключайте антивирус и не используйте этот пакет для работы: %w", e)
 	}
 	if e = health(l); e != nil {
+		return e
+	}
+	if e = consentRoots(l, p); e != nil {
 		return e
 	}
 	if e = prepareProfile(l, r); e != nil {

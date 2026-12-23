@@ -48,6 +48,25 @@ describe("Импорт по адресу из карточки",()=>{
     await expect(importSiteCar({source:"contacts"},root,"anon",signal)).rejects.toThrow();
     expect(batch).toHaveBeenCalledTimes(1);
   });
+  it("Windows запрашивает CID только в быстром профиле и отбрасывает подмену до записи",async()=>{
+    const windowsMesh=vi.fn().mockResolvedValue(data());
+    vi.stubGlobal("window",{location:{protocol:"resource:"},altNetSecurity:{windowsMesh}});
+    try{
+      const signal=new AbortController().signal;
+      await expect(importSiteCar({source:"mesh"},root,"anon",signal)).rejects.toThrow();
+      expect(windowsMesh).not.toHaveBeenCalled();
+      const pending=importSiteCar({source:"mesh"},root,"fast",signal);
+      expect(windowsMesh).toHaveBeenCalledWith("meshCar",root);
+      await pending;
+      expect(batch).toHaveBeenCalledWith("altnet-ipfs-site-cache",[{op:"preview",key:"profile:fast:"+root,value:data()}]);
+      batch.mockClear();
+      windowsMesh.mockResolvedValueOnce(new Uint8Array([0,2,7]).buffer);
+      await expect(importSiteCar({source:"mesh"},root,"fast",signal)).rejects.toThrow();
+      windowsMesh.mockRejectedValueOnce(Error("offline"));
+      await expect(importSiteCar({source:"mesh"},root,"fast",signal)).rejects.toThrow("offline");
+      expect(batch).not.toHaveBeenCalled();
+    } finally {vi.unstubAllGlobals();}
+  });
   it("отмена во время получения и проверки не запускает запись",async()=>{
     const transport=new AbortController();
     batch.mockImplementationOnce(()=>{transport.abort();return [data()];});
