@@ -14,7 +14,7 @@ const owner:ProfileView={...root,primary:true,deviceId:root.device,revision:1,di
   contacts:[first,second,writer,reader].map((p,i)=>({...p,displayName:"Имя",callsign:"Маяк"+i,fingerprint:p.id,revision:1,
     devices:[{id:p.device,label:"ПК",key:"test",revoked:false}]}))};
 function fixture(){
-  let s=emptyRooms(),n=0;
+  let s=emptyRooms(),n=Date.now();
   const room=()=>hosted(s,tag),view=(p:Peer)=>parsePacket(snapshotFor(room(),p)) as ReturnType<typeof snapshotFor>;
   const edit=(a:Edit)=>{s=applyEdit(s,owner,tag,a);};
   edit({op:"group",group:{name:"Сбор",icon:1,about:""},create:true});

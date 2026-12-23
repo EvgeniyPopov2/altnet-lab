@@ -144,7 +144,7 @@ async function roomAllowed(session,p,other,body){
   const letter=p.letters?.find(l=>l.tag===body.tag&&l.kind==="board");
   if(!letter)return false;
   const invite=await roomExchange(session,"anon",other,p.device,false,letter.token);
-  return invite.kind==="board"&&invite.epoch===body.epoch&&invite.chat!==undefined&&
+  return invite.kind==="board"&&!invite.offer&&invite.epoch===body.epoch&&invite.chat!==undefined&&
     (body.quit?!!invite.group:(!!invite.group||hasRoom(other,body.tag))&&canConnect(invite))&&
     (!body.relay||invite.group&&invite.expires>Date.now()&&invite.links?.some(l=>
       l.id===body.relay.author.id&&l.device===body.relay.author.device))&&
@@ -221,7 +221,7 @@ export async function planMailAction(session,row,state,d,generate,guard){
     const other=live.cards.anon.find(x=>x.id===p.issuer);
     const body=await roomExchange(session,"anon",other,p.device,true,d.packet);
     check(body.tag===d.id);
-    const automatic=body.kind==="mirror"||body.kind==="chat"&&!body.quit&&!body.claim||body.kind==="board"&&body.chat!==undefined;
+    const automatic=body.kind==="mirror"||body.kind==="chat"&&!body.quit&&!body.claim||body.kind==="board"&&!body.offer&&body.chat!==undefined;
     if(body.kind==="mirror"){
       check(d.chat===(body.end?"stop":"mirror")&&!body.entries.length&&!body.copies.length&&!body.parcel&&await mirrorAllowed(session,live,state,p,body,true));
     }else{
@@ -413,7 +413,8 @@ export async function applyMailEvent(session,row,state,event,signal){
       check(!body.end&&!prior.end&&prior.target===body.target&&prior.root.id===body.root.id&&prior.root.device===body.root.device&&
         await mirrorAllowed(session,live,state,p,body,true));
     }else if(body.kind==="board"){
-      check(isPrimaryAccount(session)&&!!body.group===!!prior.group&&await roomAllowed(session,p,other,body)&&body.role===prior.role&&
+      // Одобрение фоновой доставки обычной ленты не разрешает передачу владения.
+      check(!body.offer&&!prior.offer&&isPrimaryAccount(session)&&!!body.group===!!prior.group&&await roomAllowed(session,p,other,body)&&body.role===prior.role&&
         body.chat!==undefined&&body.chat>=prior.chat);
     }else{
       check(body.kind==="chat"&&!body.quit&&!body.claim&&await roomAllowed(session,p,other,body));

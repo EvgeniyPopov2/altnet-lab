@@ -14,7 +14,8 @@ test, run = lab["test"], lab["run"]
 
 
 def main(out, profile):
-    assert __debug__ and profile in ("fast", "anon")
+    if not __debug__ or profile not in ("fast", "anon"):
+        raise ValueError("Нужен обычный запуск с проверками и профиль fast или anon")
     version = json.loads((out / "manifest.json").read_text())["package"]
     report = out / f"groups-{profile}.json"
     assert not report.exists()
@@ -109,9 +110,31 @@ def main(out, profile):
         assert op(0, "privateReport") and op(2, "quiet") and op(1, "moderate") and op(0, "revoked")
         assert op(1, "moderate") and op(0, "resolved") and op(2, "receiptReport")
         print(profile, "антиспам, жалоба, отзыв прав и квитанция проверены", flush=True)
+        assert op(0,"reopenWriter") and op(1,"prepareShift") and op(2,"prepareShift")
+        assert op(0,"sleep")
+        assert not run(connections[0], "ss -Htnl 'sport = :"+str(port)+"'")
+        assert op(1,"offlineBan") and op(2,"observeBan")
+        assert op(0,"resume") and op(1,"original") and op(0,"recordBan")
+        assert op(1,"prepareShift") and op(2,"prepareShift")
+        print(profile, "ограничение записи без владельца и сверка после возврата", flush=True)
+        assert op(0,"handoff",mode="shift") and op(1,"take",mode="shift")
+        assert op(0,"sleep")
+        assert not run(connections[0], "ss -Htnl 'sport = :"+str(port)+"'")
+        assert op(2,"follow",mode="shift") and op(1,"acting") and op(2,"during")
+        print(profile, "временный управляющий получил сообщение и применил ограничение без владельца", flush=True)
+        assert op(0,"resume") and op(1,"handoff",mode="return") and op(0,"take",mode="return")
+        assert op(1,"follow",mode="return") and op(2,"follow",mode="return")
+        assert op(0,"handoff",mode="transfer") and op(1,"take",mode="transfer")
+        assert op(2,"follow",mode="transfer")
+        print(profile, "управление возвращено, затем владение передано навсегда", flush=True)
+        card=op(1,"loss")
+        assert op(2,"newCard",card=card)
+        print(profile, "профиль и группа восстановлены, прежнее устройство отозвано", flush=True)
     with report.open("x") as f:
         json.dump(dict(vmByParticipant=nodes, synthetic=True, profile=profile, testBundle=hashes[0],
                        basePackage=version, transport="Tor authorized onions" if profile == "anon" else "Yggdrasil test sockets",
+                       offlineRestriction=True, actingOwner=True, returned=True, transferred=True,
+                       recoveredOwner=True, revokedDeviceRejected=True, formerOwnerRejected=True,
                        adminScopes=2, fourthProfileOn=3, admissionReviewed=True, spamStopped=True, denialRateChecked=True, attachmentsPaused=True, privateReport=True,
                        staleOfficerRejected=True, reportReceipt=True, independentRoles=True, filteredChannels=True, pinnedTopic=True, messages=2, moderatedRemoval=True,
                        deviceTicketOnce=True, permissionCheck=True, pauseRejected=True, ownerLocked=True,

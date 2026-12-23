@@ -38,7 +38,9 @@ import {collectRelay,redeem,audiencePulse} from "../communities/rooms";
 import {enrollGroup,joined,watchRoom} from "../communities/groups";
 import type {RoomKey,Settings} from "../communities/alerts";
 import type {Move} from "../communities/forum";
+import {receiveBoard,type GroupAction} from "../communities/succession";
 type RoomCommand=
+  | GroupAction
   | {op:"issueLink";review?:true;tag:string;peer:Peer;role:MemberRole;minutes:number}
   | {op:"useLink";peer:Peer;link:string}
   | {op:"joinGroup";tag:string;peer:Peer;epoch:number;accept:boolean}
@@ -52,7 +54,7 @@ type RoomCommand=
   | {op:"sync";tag:string;peer:Peer;host:boolean;root?:Peer}
   | {op:"prepare";tag:string;peer:Peer;quit?:true;root?:Peer;end?:boolean;connect?:boolean;reply?:{channel:number;text:string;remove:number}};
 export type RoomDispatch={peer:Peer;quit?:boolean;keeper?:boolean;end?:boolean;hash:string;send:()=>Promise<void>};
-type RoomResult={state:Store;prepared?:RoomDispatch;link?:string;ticket?:Ticket};
+type RoomResult={state:Store;file?:string;code?:string;selected?:string;prepared?:RoomDispatch;link?:string;ticket?:Ticket};
 class RoomRejected extends Error {constructor(){super("Нет подтверждения контакта или подписи сообщения.");}}
 export type Profile = "anon" | "fast";
 type Session = cryptoAccount.AccountSession;
@@ -947,7 +949,12 @@ export class AccountService {
         !live.book.reputation?.[profile].some(m=>m.id===c.id&&m.mark==="blocked"))});
       let envelope:{token:string;peer:Peer;tag:string;packet:Packet}|undefined;
       let link:string|undefined,pass:Ticket|undefined;
-      if(command?.op==="issueLink"){
+      let transfer:RoomResult|undefined;
+      if(command?.op==="saveGroup"||command?.op==="recoverGroup"||command?.op==="handoff"||
+        command?.op==="takeGroup"||command?.op==="exportGroup"){
+        transfer=await cryptoAccount.groupCommand(session,profile,eligible(),old,command,contact);
+        guard();state=transfer.state;
+      }else if(command?.op==="issueLink"){
         const {tag,peer,minutes,role}=command;
         const other=contact(peer);
         state=applyEdit(old,person,tag,{op:"issue",peer,minutes,role,review:command.review,nonce:crypto.randomUUID()});
@@ -998,7 +1005,8 @@ export class AccountService {
         }else if(packet.kind==="mirror"){
           if(!available(packet.root,packet.tag))throw new RoomRejected();
           state=await receiveMirror(old,peer,packet,value=>cryptoAccount.communityData(session,profile,"read",value,"channel-history"));
-        }else state=packet.kind==="chat"?receiveBatch(old,eligible(),peer,packet):mergeLetter(old,{...peer,packet});
+        }else if(packet.kind==="board")state=await receiveBoard(old,profile,eligible(),peer,packet);
+        else state=packet.kind==="chat"?receiveBatch(old,eligible(),peer,packet):mergeLetter(old,{...peer,packet});
       }else if(command?.op==="enable"){
         contact(command.peer);
         if(command.packet.kind==="mirror"){
@@ -1104,10 +1112,10 @@ export class AccountService {
         }).catch(()=>window.dispatchEvent(new Event("altnet:copy-paused")));
         guard();
       }
-      if(!envelope)return {state:visible,link};
+      if(!envelope)return {...transfer,state:visible,link};
       const {token,peer,tag,packet}=envelope;
       const quit=packet.kind==="chat"&&!!packet.quit;
-      const automatic=packet.kind==="mirror"||packet.kind==="chat"&&!quit&&!packet.claim||packet.kind==="board"&&packet.chat!==undefined;
+      const automatic=packet.kind==="mirror"||packet.kind==="chat"&&!quit&&!packet.claim||packet.kind==="board"&&!packet.offer&&packet.chat!==undefined;
       const hash=await digest(token),stream=await digest([owner,peer.id,peer.device,tag,packet.kind].join("|"));
       guard();
       return {state:visible,ticket:pass,prepared:{hash,peer,quit,keeper:packet.kind==="mirror",end:packet.kind==="mirror"&&packet.end,send:async()=>{

@@ -24,7 +24,7 @@ for(const [kind,browser] of Object.entries({chromium,firefox})){
       [e.className,e.scrollWidth,e.clientWidth,e.getBoundingClientRect().right])));
     assert(fits,"Ширина "+width);
   }
-  async function register(p,name,callsign){
+  async function register(p,name,callsign,recovery){
     let started=false;
     await p.route(/^https?:/,r=>{
       if(new URL(r.request().url()).origin===base)return r.continue();
@@ -41,14 +41,15 @@ for(const [kind,browser] of Object.entries({chromium,firefox})){
     await p.goto(base+"/admin#section/profile");
     await p.locator("[data-identity-state=absent]").waitFor({timeout:30000});
     started=true;
-    await p.evaluate(async({name,callsign})=>{
+    return p.evaluate(async({name,callsign,recovery})=>{
       const {accountService:a}=await import("/src/core/identity/accountService.ts");
-      await a.register({name,callsign,fastName:"Лес",fastCallsign:"Дуб",deviceName:"Стенд",password:crypto.randomUUID()});
+      const account=recovery?await a.recover({...recovery,password:crypto.randomUUID(),deviceName:"Новый"}):await a.register({name,callsign,fastName:"Лес",fastCallsign:"Дуб",deviceName:"Стенд",password:crypto.randomUUID()});
       location.hash="#section/messages";
-    },{name,callsign});
+      return account;
+    },{name,callsign,recovery});
   }
   try{
-    await register(p,"Океан","Орбита");
+    const account=await register(p,"Океан","Орбита");
     await click("Создать группу");await fill("Название","Полярная станция");await fill("Описание","Команда клубных кинопоказов");
     await click("🎬");await click("Создать закрытую группу");
     await p.locator("[data-room-access=owner]").waitFor();
@@ -98,6 +99,39 @@ for(const [kind,browser] of Object.entries({chromium,firefox})){
       r.on("pageerror",e=>errors.push(e.message));
       await register(r,"Долина","Луна");
       await invitation(p,g,r);
+      // Чистый профиль браузера и штатное восстановление с отзывом старого устройства.
+      const backup=await p.evaluate(async()=>{
+        const {accountService:a}=await import("/src/core/identity/accountService.ts");
+        const own=a.getSnapshot().profiles.anon;
+        const {state}=await a.rooms("anon",own.id);
+        const tag=state.hosted.find(h=>h.group?.name==="Волна").tag;
+        const {file,code}=await a.rooms("anon",own.id,{op:"saveGroup",tag});
+        return {file,code,old:own.deviceId};
+      });
+      const fresh=await client.newPage({locale:"ru-RU",viewport:{width:1360,height:910},reducedMotion:"reduce"});
+      fresh.setDefaultTimeout(9000);
+      fresh.on("pageerror",e=>errors.push(e.message));
+      await register(fresh,"Океан","Орбита",account);
+      const restore=fresh.locator(".gc-recover");
+      await restore.locator("summary").click();
+      await restore.locator("input[type=file]").setInputFiles({name:"test.altgroup",mimeType:"application/octet-stream",buffer:Buffer.from(backup.file)});
+      const field=restore.locator("input[type=password]");
+      await field.fill("ALT-G1-"+"A".repeat(43));
+      await restore.getByRole("button",{name:"Открыть копию"}).click();
+      await restore.locator("[role=alert]").waitFor();
+      assert.equal(await fresh.locator("[data-group-row]").count(),0);
+      await field.fill(backup.code);
+      await restore.getByRole("button",{name:"Открыть копию"}).click();
+      await fresh.locator("[data-room-access=owner]").waitFor();
+      await fresh.locator(".gc-cover h1").getByText("Волна").waitFor();
+      assert(await fresh.evaluate(async({code,old})=>{
+        const {accountService:a}=await import("/src/core/identity/accountService.ts");
+        const own=a.getSnapshot().profiles.anon;
+        return own.deviceId!==old&&own.devices.some(d=>d.id===old&&d.revoked)&&!JSON.stringify(localStorage).includes(code);
+      },{code:backup.code,old:backup.old}));
+      assert.equal(await field.inputValue(),"");
+      await fresh.close();
+      console.log("Новая сессия, неверный код, восстановление из файла и отзыв старого устройства OK");
     }catch(error){
       console.error("Участник",await g.locator("[data-group-chat]").innerText({timeout:500}).catch(()=>"Группа недоступна"));
       throw error;
@@ -340,4 +374,32 @@ async function invitation(host,guest,reader){
   await guest.locator("[data-room-access=moderator]").waitFor();
   assert(!await reader.evaluate(()=>JSON.stringify(localStorage).includes("Проверка жалобы")));
   console.log("Три профиля, жалоба читателя, решение, квитанция и отзыв полномочий OK");
+  const shift=host.locator("[data-gc-succession]");
+  await shift.locator("summary").click();
+  await button(host,"Создать защищённую копию").click();
+  await shift.locator("input[readonly]").waitFor();
+  assert(await shift.locator("input[readonly]").evaluate(e=>e.value.startsWith("ALT-G1-")&&!JSON.stringify(localStorage).includes(e.value)));
+  await button(host,"Скрыть код").click();
+  await shift.locator("select").selectOption({index:1});
+  await button(host,"Передать на время").click();
+  await shift.evaluate(e=>e.scrollIntoView({block:"start"}));
+  assert(await shift.evaluate(e=>[e,...e.querySelectorAll(".gc-edit,.gc-row,.gc-case")].every(x=>x.scrollWidth<=x.clientWidth+1&&x.getBoundingClientRect().right<=innerWidth+1)));
+  if(folder)await host.screenshot({path:join(folder,host.context().browser().browserType().name()+"-handoff-320.png"),animations:"disabled"});
+  await shift.locator("[data-gc-confirm]").click();
+  await host.locator("[data-gc-package]").click();
+  await relay(host,guest);
+  await guest.locator("[data-gc-take]").click();
+  await guest.locator("[data-room-access=owner]").waitFor();
+  assert.equal(await host.locator("[data-room-access=owner]").count(),0);
+  await guest.setViewportSize({width:1360,height:920});
+  await guest.locator("[data-gc-succession] summary").click();
+  await button(guest,"Вернуть владельцу").click();
+  if(folder)await guest.screenshot({path:join(folder,host.context().browser().browserType().name()+"-return-1360.png"),animations:"disabled"});
+  await guest.locator("[data-gc-confirm]").click();
+  await guest.locator("[data-gc-package]").click();
+  await relay(guest,host);
+  await host.locator("[data-gc-take]").click();
+  await host.locator("[data-room-access=owner]").waitFor();
+  assert.equal(await guest.locator("[data-room-access=owner]").count(),0);
+  console.log("Защищённая копия, временная передача и возврат управления OK");
 }

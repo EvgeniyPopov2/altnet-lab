@@ -9,13 +9,15 @@ import {ticket} from "../ui/altnet-ui/src/core/communities/management";
 import {previewGroup} from "../ui/altnet-ui/src/core/communities/preview";
 import {hello,sentMirror,makeMirror,receiveMirror,keeperFor} from "../ui/altnet-ui/src/core/communities/keepers";
 import {collectRelay,redeem} from "../ui/altnet-ui/src/core/communities/rooms";
-import {createAccount,communityData,lockAccount,roomExchange,unlockAccount} from "../ui/altnet-ui/src/core/identity/account";
+import {grant,receiveBoard} from "../ui/altnet-ui/src/core/communities/succession";
+import {groupCommand,recoverAccount,invitation,updateInvitation,createAccount,communityData,lockAccount,roomExchange,unlockAccount} from "../ui/altnet-ui/src/core/identity/account";
 import {applyEdit,activate,checkedStore,emptyRooms,enqueueText,hosted,mergeLetter,readyPacket,
   receiveBatch,snapshotFor,streamFor,boardFrom} from "../ui/altnet-ui/src/core/communities/rooms";
 import {enrollGroup,watchRoom} from "../ui/altnet-ui/src/core/communities/groups";
 import {defaults,eventRows,notify} from "../ui/altnet-ui/src/core/communities/alerts";
 const tag="c123456789012345",peer=({person,device})=>({id:person.id,device});
 let i,ips,profile,onion,port,session,owner,peers,server,s=emptyRooms();
+let backup,recoveryCode,lastOld;
 let helper,vault,secret,frozen,sidePort,sideOnion;
 const packets=[],answers=[];
 const host=()=>hosted(s,tag);
@@ -112,8 +114,8 @@ async function step(q){
     assert(["fast","anon"].includes(profile)&&ips.every(ip=>isIPv6(ip)&&/^2[0-9a-f]{2}:/.test(ip)));
     const callsign="Орбита"+i;
     secret=randomUUID();
-    ({session,vault}=await createAccount({name:"Участник",callsign,fastName:"Участник",fastCallsign:callsign,password:secret,deviceName:"Стенд"}));
-    return {person:session.personas[profile],device:session.deviceIds[profile]};
+    ({session,vault,backup,recoveryCode}=await createAccount({name:"Участник",callsign,fastName:"Участник",fastCallsign:callsign,password:secret,deviceName:"Стенд"}));
+    return {card:invitation(session,profile),person:session.personas[profile],device:session.deviceIds[profile]};
   }
   if(q.op==="setup"){
     peers=q.peers;
@@ -224,6 +226,8 @@ async function resume(){
 }
 async function autonomy(q){
   const me=j=>peer(peers[j]),other=3-i;
+  const view=()=>({...peers[i].person,primary:true,deviceId:me(i).device,contacts:peers.filter((_,idx)=>idx!==i).map(x=>x.person)});
+  const operate=cmd=>groupCommand(session,profile,view(),s,cmd,p=>peers.find(x=>x.person.id===p.id).person);
   const readBoard=async()=>{
     const packet=await open(0,await wire("B"+i));
     s=mergeLetter(s,{...root(),packet});
@@ -247,6 +251,141 @@ async function autonomy(q){
     assert.equal(s,await receiveMirror(s,me(other),incoming,noRestore));
   };
   switch(q.stage){
+    case "reopenWriter":{
+      edit({op:"pause",peer:me(2),minutes:0});return publishMesh();
+    }
+    case "prepareShift":{
+      await readBoard();
+      assert.equal(streamFor(s,tag,root(),false).pending.length,0);
+      if(i===2)lastOld=board();
+      return true;
+    }
+    case "offlineBan":{
+      const b=board(),post=b.posts.find(x=>x.text==="План 0");
+      assert(post.restrictable&&post.subject);
+      s=enqueueText(s,tag,root(),1,"",0,undefined,{kind:"restrict",id:post.id,revision:b.desk.revision,minutes:5});
+      const k=keeperFor(s,tag,root(),me(2)),m=await makeMirror(s,k,save,batch=>seal(0,batch));
+      assert(m.entries.some(e=>e.control?.kind==="restrict")&&m.parcel);
+      packets[2]=await seal(2,m);s=sentMirror(s,me(2),m);return true;
+    }
+    case "observeBan":{
+      await receive(await wire("B2",true));
+      await persist();
+      assert.throws(()=>enqueueText(s,tag,root(),1,"Не должно пройти"));
+      assert(!channelTargets(s,view(),root(),tag,1).find(p=>p.id===root().id).canSend);
+      return true;
+    }
+    case "recordBan":{
+      await collect(1);
+      assert(host().members.find(m=>m.id===me(2).id).pause.until>Date.now());
+      edit({op:"pause",peer:me(2),minutes:0});return publishMesh();
+    }
+    case "handoff":{
+      const target=me(i===0?1:0);
+      const cmd={op:"handoff",tag,mode:q.mode,version:host().seq,target};
+      const next=await operate(cmd);
+      s=next.state;
+      await assert.rejects(operate(cmd));
+      assert.throws(()=>edit({op:"post",channel:1,text:"Устаревший управляющий"}));
+      await persist();
+      const p=snapshotFor(host(),target);
+      assert(p.offer&&JSON.parse(p.offer).room);
+      const token=await seal(i===0?1:0,p);
+      if(i===0)packets[1]=token;
+      else assert.equal(await wire("R1"+token),"ok");
+      return true;
+    }
+    case "take":{
+      const j=i===0?1:0,b=await open(j,i===0?answers[1]:await wire("B1"));
+      s=await receiveBoard(s,profile,view(),me(j),b);
+      const cmd={op:"takeGroup",tag,peer:me(j)};
+      s=(await operate(cmd)).state;
+      owner=view();
+      assert(grant(host().authority).mode===q.mode);
+      await assert.rejects(operate(cmd));
+      assert(host().posts.some(p=>p.text==="План 0"));
+      assert(host().forum.polls.every(p=>p.closed)&&host().book.every(r=>!r.votes.length));
+      assert(!JSON.parse(b.offer).room.reports&&!JSON.parse(b.offer).room.log);
+      if(q.mode==="return"){
+        assert(host().reports.length===1&&host().reports[0].state==="erase"&&host().log.some(l=>l.action==="shift"));
+      }else assert(!host().reports);
+      assert(!host().passes&&!host().members.some(m=>m.office));
+      if(q.mode==="shift")await assert.rejects(operate({op:"handoff",tag,target:me(2),mode:"transfer",version:host().seq}));
+      edit({op:"post",channel:1,text:"Управление "+q.mode});
+      const b2=snapshotFor(host(),me(2));packets[2]=await seal(2,b2);
+      s=activate(s,me(2),b2);
+      if(i===0)packets[1]=await seal(1,snapshotFor(host(),me(1)));
+      await persist();return true;
+    }
+    case "follow":{
+      const j=q.mode==="return"?0:1,b=await open(j,await wire("B"+i,!!j));
+      assert(grant(b.authority).mode===q.mode);
+      const previous=s;
+      s=await receiveBoard(s,profile,view(),me(j),b);
+      assert.notEqual(s,previous);
+      assert(b.posts.some(p=>p.text==="Управление "+q.mode));
+      assert.equal(boardFrom(s,tag,me(j)),b);
+      s=enrollGroup(s,me(j),tag,b.epoch,true);
+      if(i===2&&j===1){
+        assert(!boardFrom(s,tag,me(0)));
+        assert.equal(await receiveBoard(s,profile,view(),me(0),{...lastOld,seq:b.seq+9000,expires:b.expires+9000}),s);
+        if(q.mode==="shift"){
+          s=activate(s,me(1),{kind:"chat",tag,epoch:b.epoch,seq:1,entries:[]});
+          s=enqueueText(s,tag,me(1),1,"Новому управляющему");
+          const packet=readyPacket(s,streamFor(s,tag,me(1),false));
+          assert.equal(await wire("R2"+await seal(1,packet),true),"ok");
+        }
+      }
+      await persist();return true;
+    }
+    case "acting":{
+      await collect(2);
+      assert(host().posts.some(p=>p.text==="Новому управляющему"));
+      edit({op:"pause",peer:me(2),minutes:60});
+      packets[2]=await seal(2,snapshotFor(host(),me(2)));
+      return true;
+    }
+    case "during":{
+      const b=await open(1,await wire("B2",true));
+      s=await receiveBoard(s,profile,view(),me(1),b);
+      assert(b.access.until>Date.now()&&b.posts.some(p=>p.text==="Новому управляющему"));
+      assert.throws(()=>enqueueText(s,tag,me(1),1,"Нельзя"));
+      return true;
+    }
+    case "loss":{
+      const {file,code}=await operate({op:"saveGroup",tag});
+      assert(!file.includes(tag)&&!file.includes("План")&&!file.includes(code));
+      const restore={op:"recoverGroup",file,code};
+      await assert.rejects(operate(restore));
+      const old=me(i),count=host().posts.length;
+      lockAccount(session);session=undefined;s=emptyRooms();
+      const recovered=await recoverAccount({backup,recoveryCode,password:randomUUID(),deviceName:"Смена"});
+      session=recovered.session;
+      assert(session.deviceIds[profile]!==old.device&&session.personas[profile].id===old.id);
+      peers[i]={card:invitation(session,profile),person:session.personas[profile],device:session.deviceIds[profile]};
+      await assert.rejects(operate({...restore,code:"ALT-G1-"+"A".repeat(43)}));
+      s=(await operate(restore)).state;
+      await assert.rejects(operate(restore));
+      owner=view();assert(host().posts.length===count);
+      edit({op:"post",channel:1,text:"Управление recover"});
+      packets[2]=await seal(2,snapshotFor(host(),me(2)));
+      await persist();return peers[i];
+    }
+    case "newCard":{
+      const old=peers[1];
+      assert(q.card.person.id===old.person.id&&q.card.person.devices.some(d=>d.id===old.device&&d.revoked));
+      const token=await wire("B2",true);
+      await assert.rejects(open(1,token));
+      const fresh=await updateInvitation(old.card,q.card.card,profile);
+      const oldBoard=boardFrom(s,tag,peer(old));
+      peers[1]={person:fresh,device:q.card.device};
+      const b=await open(1,token);
+      s=await receiveBoard(s,profile,view(),me(1),b);
+      assert(!boardFrom(s,tag,peer(old))&&boardFrom(s,tag,me(1)).posts.some(p=>p.text==="Управление recover"));
+      assert(oldBoard&&oldBoard.authority);
+      assert.equal(await receiveBoard(s,profile,view(),peer(old),{...oldBoard,seq:b.seq+9000,expires:b.expires+9000}),s);
+      return true;
+    }
     case "ticket":{
       edit({op:"issue",peer:me(2),role:"writer",nonce:randomUUID(),minutes:60});
       const t=ticket(host(),host().passes[0]);

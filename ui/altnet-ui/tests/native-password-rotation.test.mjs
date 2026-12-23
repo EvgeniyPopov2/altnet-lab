@@ -4,7 +4,8 @@ import {createHash,randomBytes} from "node:crypto";
 import {x25519} from "@noble/curves/ed25519.js";
 import {backgroundMailbox,editMailbox} from "../../../browser/tor-browser/native/PasswordRotation.mjs";
 import {mailAction,decodeMailbox,encodeMailbox} from "../../../browser/tor-browser/native/TorMailbox.mjs";
-import {createAccount,roomExchange,invitation,lockAccount,openAccountData,openReputationData,sealAccountData,
+import {emptyRooms,applyEdit,hosted,snapshotFor} from "../src/core/communities/rooms";
+import {groupCommand,createAccount,roomExchange,invitation,lockAccount,openAccountData,openReputationData,sealAccountData,
   sealReputationData,unlockAccount} from "../src/core/identity/account.ts";
 import {approveEnrollment,createEnrollment,finishEnrollment,renameAccount,reopenEditedAccount} from "../src/core/identity/account.ts";
 import {readBook} from "../src/core/identity/accountService.ts";
@@ -337,6 +338,33 @@ describe("Почтовый ящик Tor",()=>{
       await expect(submit({control:{kind:"admit",id:1,revision:1,accept:true}})).rejects.toThrow();
       expect(await submit({control:{kind:"report",id:1,reason:"spam"}})).toBe("channel");
       await a.vault.close();await b.vault?.close();
+    },false),false);
+  },60000);
+  it("передача группы через Tor требует отдельного действия даже при работающей автодоставке",async()=>{
+    await fixture(async a=>fixture(async b=>{
+      await prepareContactPair(a,b);
+      const codeA=await a.action("offer"),codeB=await b.action("offer");
+      await a.action("accept",{code:codeB});await b.action("accept",{code:codeA});
+      for(const x of [a,b])await x.action("cardsOn");
+      const tag="c123456789012345",group={name:"Горы",icon:1,about:""};
+      const s=a.own.session,other=b.own.session.personas.anon;
+      const owner={...s.personas.anon,deviceId:s.deviceIds.anon,primary:true,contacts:[other]};
+      const peer={id:other.id,device:a.peer.device};
+      let state=applyEdit(emptyRooms(),owner,tag,{op:"group",group,create:true});
+      state=applyEdit(state,owner,tag,{op:"grant",peer,role:"moderator"});
+      const board=()=>roomExchange(s,"anon",other,peer.device,true,snapshotFor(hosted(state,tag),peer));
+      const event=(token,type="incoming")=>({type,index:0,token,hash:createHash("sha256").update(token).digest("hex")});
+      const send=(packet,auto)=>a.action("queue",{kind:"community",id:tag,packet,...(auto?{chat:"on"}:{})});
+      const normal=await board();
+      expect(await send(normal,true)).toBe("unchanged");
+      await a.receive({type:"saved",index:0,hash:event(normal).hash});
+      state=(await groupCommand(s,"anon",owner,state,{op:"handoff",tag,target:peer,mode:"shift",version:hosted(state,tag).seq},()=>other)).state;
+      const transfer=await board();
+      await expect(a.receive(event(transfer,"channel"))).rejects.toThrow();
+      expect(await send(transfer,true)).toBe("invalid");
+      expect(await send(transfer,false)).toBe("unchanged");
+      expect(await b.receive(event(transfer))).toEqual({letters:[transfer]});
+      await a.vault.close();await b.vault.close();
     },false),false);
   },60000);
   it("разрешает именную доставку только по согласованному маршруту и сохраняет отзыв при повторе",async()=>{

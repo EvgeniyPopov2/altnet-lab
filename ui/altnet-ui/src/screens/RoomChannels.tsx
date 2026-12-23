@@ -1,3 +1,5 @@
+import {grant as authorityGrant} from "../core/communities/succession";
+import {offlineUntil} from "../core/communities/rooms";
 import {useGroupClock} from "../core/communities/useGroupClock";
 import {AdminTools,PostActions} from "./GroupGovernance";
 import {outcomes,type Control} from "../core/communities/governance";
@@ -82,14 +84,15 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const chat=admin?automatic>0:board?.chat!==undefined;
   const allowedTo=(k:Ability)=>admin||(board?.access?allows(board.access,k,now):
     board?.role==="moderator"||board?.role==="writer"&&!(["topics","erase","manage"] as string[]).includes(k));
-  const canWrite=allowedTo("post"),connectable=board&&canConnect(board);
-  const paused=!!board?.access&&board.access.until>now;
+  const hold=board&&letter?offlineUntil(state,board,letter,board.epoch,now):0;
+  const canWrite=hold<=now&&allowedTo("post"),connectable=board&&canConnect(board);
+  const paused=Math.max(board?.access?.until??0,hold)>now;
   const waiting=stream?.pending.filter(e=>e.channel===channel?.id)??[];
   const links=peer&&board&&stream?(board.links??[]).flatMap(l=>{
     const contact=peers.find(x=>samePeer(x,l));
     return contact?[{contact,link:l,k:keeperFor(state,tag,peer,l)}]:[];
   }):[];
-  const direct=links.flatMap(({contact,k})=>k?.saved.filter(e=>!e.move&&e.channel===channel?.id)
+  const direct=links.flatMap(({contact,k})=>k?.saved.filter(e=>!e.move&&!e.control&&e.channel===channel?.id)
     .map(e=>({...e,key:contact.key+e.id,author:owner.contacts.find(c=>c.id===contact.id)!.callsign}))??[]);
   const recent=[...direct,...waiting.filter(e=>!e.move&&!e.control).map(e=>({...e,key:"w"+e.id,author:owner.callsign}))].filter(matches).sort((a,b)=>a.id-b.id);
   const active=links.filter(x=>x.k?.seen&&x.link.channels.includes(channel?.id)).length;
@@ -199,7 +202,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   }
   const access=admin?"owner":board?.role;
   return <section className="cr-panel" data-room-access={access} aria-label={privateGroup?"Каналы группы":"Каналы сервера"}>
-    <header><Hash size={20}/><h2>Каналы</h2><span>{admin?"Владелец":board&&roles[board.role]}</span></header>
+    <header><Hash size={20}/><h2>Каналы</h2><span>{admin?room.authority&&authorityGrant(room.authority).mode==="shift"?"Управляющий":"Владелец":board&&roles[board.role]}</span></header>
     {chat&&<div className="cr-live" data-room-live={admin?automatic:stream?"active":"invited"}>
       <span/>Групповой чат · {profile==="fast"?"Yggdrasil":"Tor"}
       <small>{admin?"Автодоставка · "+automatic:active?"Хранителей · "+active:stream?"Через владельца":connectable&&!paused?"Можно подключиться":"Только чтение"}</small>
@@ -213,7 +216,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
       <summary>Мои жалобы · {board.receipts.length}</summary>
       {board.receipts.slice().reverse().map(r=><p key={r.post}>№ {r.post} · {outcomes[r.state]}</p>)}
     </details></div>}
-    {paused&&<p role="status">Только чтение до {new Date(board!.access!.until).toLocaleString("ru-RU")}</p>}
+    {paused&&<p role="status">Только чтение до {new Date(Math.max(board?.access?.until??0,hold)).toLocaleString("ru-RU")}</p>}
     {board?.group&&!!board.links?.length&&(!board.expires||now>=board.expires)&&<p role="status">Автономный обмен приостановлен. Ждём обновления прав от владельца.</p>}
     {channel&&watch&&!privateGroup&&<CinemaLobby key={channel.id} hub={hub} row={row} channel={channel} watch={watch}/>}
     <div className="cr-grid" data-single={feed.channels.length===1}>

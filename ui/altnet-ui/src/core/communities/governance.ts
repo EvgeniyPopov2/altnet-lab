@@ -179,7 +179,8 @@ export function receiveControl(h:Hosted,owner:ProfileView,actor:Member,e:Entry):
   const post=h.posts.find(x=>x.id===c.id&&x.channel===e.channel);
   const m=h.members.find(g=>g.id===post?.sender);
   check(post&&m&&m.epoch<=post.id&&(m.role==="reader"||m.role==="writer")&&(!m.pause||m.pause.until<=now));
-  const until=h.seq+c.minutes*60000;
+  const until=Math.min(h.seq,e.id)+c.minutes*60000;
+  check(e.id<=now+30000&&until>now,"Срок ограничения уже истёк.");
   return record({...h,members:h.members.map(x=>m===x?{...x,pause:{revision:h.seq,until}}:x)},
     {actor:actor.id,action:"pause",target:m.id,until,object:post.id});
 }

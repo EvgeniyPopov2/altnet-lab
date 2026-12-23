@@ -10,7 +10,7 @@ export type Survey=Card & {options:string[];multi:boolean;closed:boolean;mine:nu
 export type Tasks=Card & {items:{label:string;done:boolean;rev:number}[]};
 export type Forum={topics:Thread[];polls:Survey[];lists:Tasks[]};
 // Только в зашифрованном хранилище владельца. Не входит в Board или резервные копии участников.
-export type Book={id:number;by:string;last:string;votes:{by:string;choices:number[]}[]}[];
+export type Book={id:number;by:string;last:string;sealed?:true;votes:{by:string;choices:number[]}[]}[];
 export type Move=
  | {kind:"topic";id:number;name:string;icon:number}
  | {kind:"pin"|"lock";id:number;value:boolean}
@@ -96,8 +96,10 @@ export function checkBook(f:Forum,b:Book){
   const cards=[...f.polls,...f.lists];
   check(Array.isArray(b)&&b.length===cards.length&&new Set(b.map(r=>r.id)).size===b.length);
   for(const row of b){
-    fields(row,["id","by","last","votes"]);check(identity(row.by)&&identity(row.last)&&cards.some(c=>c.id===row.id)&&Array.isArray(row.votes));
+    fields(row,["id","by","last","votes",...("sealed" in row?["sealed"]:[])]);check(identity(row.by)&&identity(row.last)&&cards.some(c=>c.id===row.id)&&Array.isArray(row.votes));
     const poll=f.polls.find(p=>p.id===row.id);
+    // После смены управляющего сохраняются только итоги закрытых опросов.
+    if("sealed" in row){check(row.sealed===true&&poll?.closed&&!row.votes.length);continue;}
     check(row.votes.length===(poll?.total??0)&&new Set(row.votes.map(v=>v.by)).size===row.votes.length);
     const counts=poll?.options.map(()=>0);
     for(const v of row.votes){

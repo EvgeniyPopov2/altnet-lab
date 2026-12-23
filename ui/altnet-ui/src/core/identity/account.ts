@@ -319,6 +319,17 @@ export async function roomExchange(session:AccountSession,profile:Profile,peer:P
   owned(session);
   return result;
 }
+export async function groupCommand(session:AccountSession,profile:Profile,owner:import("./accountService").ProfileView,
+  state:import("../communities/rooms").Store,command:import("../communities/succession").GroupAction,contact:(p:import("../communities/rooms").Peer)=>Persona){
+  const {changeOwner}=await import("../communities/succession");
+  const {groupFile}=await import("../communities/packet");
+  const local=owned(session).local,person=session.personas[profile],device=session.deviceIds[profile];
+  requireValue(local.writers&&person.id===owner.id&&owner.deviceId===device);
+  const result=await changeOwner(state,profile,owner,command,local.keys[profile],(p,send,value)=>
+    groupFile(local.keys[profile],{person,device},{person:contact(p),device:p.device},send,value));
+  owned(session);
+  return result;
+}
 export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"|"keeper-groups"|"profile-mail"|"external-mail"|"recovery-parts"|"device-space"|"device-part"|"motion"|"story-archive"="communities") {
   const key=base64url.decode(owned(session).local.storageKey);
   const type="altnet-"+kind+"-"+profile+"-v1+jwe";

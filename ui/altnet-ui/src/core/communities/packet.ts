@@ -15,7 +15,8 @@ function publicKey({person,device}:Endpoint){
 
 // Тот же способ получения ключа, что для своей пары устройств, с отдельным
 // назначением, направлением и привязкой к обеим карточкам и устройствам.
-export async function exchange(local:SecretKey,me:Endpoint,peer:Endpoint,send:boolean,body:Packet|string){
+async function withKey<T>(local:SecretKey,me:Endpoint,peer:Endpoint,send:boolean,purpose:string,
+  run:(key:Uint8Array,context:string,from:Endpoint)=>Promise<T>){
   const profile=me.person.profile;
   requireValue(me.person.id!==peer.person.id&&profile===peer.person.profile&&publicKey(me)===local.x);
   const remote=publicKey(peer),from=send?me:peer,to=send?peer:me;
@@ -27,7 +28,12 @@ export async function exchange(local:SecretKey,me:Endpoint,peer:Endpoint,send:bo
     shared=x25519.getSharedSecret(privateKey,ed25519.utils.toMontgomery(base64url.decode(remote)));
     const material=await crypto.subtle.importKey("raw",Uint8Array.from(shared),"HKDF",false,["deriveBits"]);
     key=new Uint8Array(await crypto.subtle.deriveBits({name:"HKDF",hash:"SHA-256",salt:new Uint8Array(32),
-      info:new TextEncoder().encode("AltNet community delivery v1|"+context)},material,256));
+      info:new TextEncoder().encode(purpose+context)},material,256));
+    return await run(key,context,from);
+  }finally{raw.fill(0);privateKey?.fill(0);shared?.fill(0);key?.fill(0);}
+}
+export async function exchange(local:SecretKey,me:Endpoint,peer:Endpoint,send:boolean,body:Packet|string){
+  return withKey(local,me,peer,send,"AltNet community delivery v1|",async(key,context,from)=>{
     if(typeof body!=="string"){
       requireValue(send);
       const signature=await sign(SIGN,{context,packet:parsePacket(body)},local);
@@ -41,5 +47,12 @@ export async function exchange(local:SecretKey,me:Endpoint,peer:Endpoint,send:bo
     const claims=await verify(SIGN,await open(BOX,encrypted,key),publicKey(from));
     fields(claims,["context","packet"]);requireValue(context===claims.context);
     return parsePacket(claims.packet);
-  }finally{raw.fill(0);privateKey?.fill(0);shared?.fill(0);key?.fill(0);}
+  });
+}
+
+// Для большой группы тот же адресный обмен в отдельном контексте.
+// Внутри находится подписанный комплект, который проверяется и при импорте.
+export async function groupFile(local:SecretKey,me:Endpoint,peer:Endpoint,send:boolean,value:string){
+  const type="altnet-group-file-v1+jwe";
+  return withKey(local,me,peer,send,"AltNet group file v1|",key=>send?seal(type,value,key):open(type,value,key));
 }

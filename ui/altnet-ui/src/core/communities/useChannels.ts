@@ -54,7 +54,7 @@ export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"own
   // При активном основном профиле обновляем допуск даже в тихих группах.
   useEffect(()=>{
     if(!state||!id||!owner?.primary)return;
-    const groups=state.hosted.filter(h=>h.group&&h.members.some(m=>m.mesh||m.office));
+    const groups=state.hosted.filter(h=>h.group&&!h.outgoing&&h.members.some(m=>m.mesh||m.office));
     if(!groups.length)return;
     const tick=()=>{
       const now=Date.now();

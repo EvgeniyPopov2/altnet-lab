@@ -1,3 +1,5 @@
+import {grant as authorityGrant} from "../core/communities/succession";
+import {GroupSuccession,RestoreGroup} from "./GroupSuccession";
 import {JoinLink} from "./GroupManagement";
 import {useState} from "react";
 import {LockKeyhole,Plus,UsersRound,Settings2,LogOut} from "lucide-react";
@@ -19,6 +21,7 @@ export function GroupRail({hub,rows,open,selection,query}:Common&{rows:GroupRow[
   return <section className="gc-rail" aria-label="Групповые чаты">
     <div><UsersRound size={16}/>Группы {hub.owner.primary&&<button type="button" aria-label="Создать группу" onClick={()=>open("new")}><Plus size={18}/></button>}</div>
     <JoinLink hub={hub} key={hub.scope}/>
+    <RestoreGroup hub={hub} open={open} key={"restore"+hub.scope}/>
     {rows.filter(r=>r.name.toLowerCase().includes(query.trim().toLowerCase())).map(r=>{
       const feed=r.mine?hosted(state,r.tag):boardFrom(state,r.tag,{id:r.person.id,device:r.device});
       const unread=feed?.channels.reduce((n,c)=>{
@@ -27,7 +30,7 @@ export function GroupRail({hub,rows,open,selection,query}:Common&{rows:GroupRow[
       },0);
       return <button type="button" data-group-row key={r.id} aria-pressed={selection===r.id} onClick={()=>open(r.id)}>
         <span className="gc-icon">{icons[r.group.icon]}</span>
-        <span><bdi>{r.name}</bdi><small>{!r.joined?"Приглашение":r.mine?"Моя группа":r.person.callsign}</small></span>
+        <span><bdi>{r.name}</bdi><small>{!r.joined?"Приглашение":r.mine?(feed&&"outgoing" in feed&&feed.outgoing?"Передана":feed?.authority&&authorityGrant(feed.authority).mode==="shift"?"Управляю временно":"Моя группа"):r.person.callsign}</small></span>
         {r.joined&&!!unread&&<b>{unread}</b>}
       </button>;
     })}
@@ -50,6 +53,9 @@ export function GroupChat({hub,row,open,creating}:Common&{row?:GroupRow;creating
   const id=owner.id;
   const peer=row&&{id:row.person.id,device:row.device};
   const board=row&&peer&&!row.mine?boardFrom(state,row.tag,peer):undefined;
+  const frozen=row?.mine&&!!hosted(state,row.tag).outgoing;
+  const proof=row?.mine?hosted(state,row.tag).authority:board?.authority;
+  const acting=proof&&authorityGrant(proof).mode==="shift";
   const count=row?.mine?hosted(state,row.tag).members.filter(m=>m.role!=="removed").length:0;
   async function run(task:()=>Promise<void>){
     wait(true);fail("");
@@ -79,14 +85,15 @@ export function GroupChat({hub,row,open,creating}:Common&{row?:GroupRow;creating
       <span className="gc-icon">{icons[row.group.icon]}</span>
       <div><small><LockKeyhole size={13}/> Закрытая группа · {profile==="fast"?"Yggdrasil":"Tor"}</small>
         <h1 dir="auto">{row.name}</h1>{row.group.about&&<p dir="auto">{row.group.about}</p>}
-        <small>{row.mine?"Участников с доступом · "+(1+count):"Владелец · "+row.person.callsign+" · "+(board?roles[board.role]:"")}</small>
+        <small>{row.mine?"Участников с доступом · "+(1+count):(acting?"Управляющий · ":"Владелец · ")+row.person.callsign+" · "+(board?roles[board.role]:"")}</small>
       </div>
-      {row.mine?<button className="cm-btn" aria-expanded={edit} onClick={()=>show(!edit)}><Settings2 size={16}/>Группа</button>:
+      {row.mine?!frozen&&<button className="cm-btn" aria-expanded={edit} onClick={()=>show(!edit)}><Settings2 size={16}/>Группа</button>:
         row.joined&&<button className="cm-btn" onClick={()=>void run(async()=>{
           if(peer)ready((await accountService.rooms(profile,id,{op:"prepare",tag:row.tag,peer,quit:true})).prepared);
         })} disabled={busy}><LogOut size={15}/>Выйти</button>}
     </div>
-    {row.mine&&edit&&<div className="cr-panel"><Details group={row.group} save={save} busy={busy}/>
+    <GroupSuccession key={hub.scope+row.id} hub={hub} open={open} row={row}/>
+    {row.mine&&!frozen&&edit&&<div className="cr-panel"><Details group={row.group} save={save} busy={busy}/>
       {count?<small>Чтобы удалить группу, сначала отзовите доступ у участников.</small>:<>
         <button className="an-text-action gc-danger" disabled={busy} onClick={()=>{
           if(!sure){confirm(true);return;}
@@ -102,7 +109,7 @@ export function GroupChat({hub,row,open,creating}:Common&{row?:GroupRow;creating
       <code>{row.person.fingerprint}</code><div className="cm-actions">
         <button className="cm-btn cm-primary" disabled={busy} onClick={()=>join(true)}>Принять приглашение</button>
         <button className="cm-btn" disabled={busy} onClick={()=>join(false)}>Отклонить</button>
-      </div></div>:<RoomChannels hub={hub} owner={owner} row={row}/>}
+      </div></div>:!frozen&&!board?.offer&&<RoomChannels hub={hub} owner={owner} row={row}/>}
     </>:<p>Группа недоступна или доступ отозван. <button className="cm-btn" onClick={()=>open("")}>К беседам</button></p>}
     {error&&<p role="alert">{error}</p>}
   </section>;

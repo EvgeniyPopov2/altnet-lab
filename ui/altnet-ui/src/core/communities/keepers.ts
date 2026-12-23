@@ -2,7 +2,7 @@ import {fields,requireValue} from "../identity/accountCrypto";
 import {flood,publication} from "./governance";
 import {permitted} from "./management";
 import {writable} from "./forum";
-import {shareable,boardFrom,checkedStore,checkEntries,parsePacket,samePeer,streamFor,
+import {offlineUntil,shareable,boardFrom,checkedStore,checkEntries,parsePacket,samePeer,streamFor,
   type Batch,type Parcel,type Board,type Entry,type Keeper,type Mirror,type Peer,type Store} from "./rooms";
 
 // Резерв хранится у собеседника до подтверждения владельцем. Кроме доступного
@@ -28,9 +28,17 @@ export function changeKeeper(state:Store,k:Keeper,restore:boolean){
 export function allowedCopy(board:Board,peer:Peer,e:Entry,send:boolean,now=Date.now()){
   const link=board.links?.find(x=>samePeer(x,peer));
   if(!link||!link.channels.includes(e.channel)||!shareable(e))return false;
-  if(!board.group)return !e.move;
+  if(!board.group)return !e.move&&!e.control;
   const r=send?board.access:link.access;
-  if(!r||!board.expires||now>=board.expires||!permitted(r,e,false,now))return false;
+  if(!r||!board.expires||now>=board.expires)return false;
+  const c=e.control;
+  if(c){
+    const revision=send?(board.desk?.allow.includes("restrict")?board.desk.revision:undefined):link.limiter;
+    return c.kind==="restrict"&&c.revision===revision&&e.policy===r.revision&&r.until<=now&&
+      e.id>=c.revision&&e.id<=now+30000&&e.id<=board.expires&&e.id+c.minutes*60000>now&&
+      board.posts.some(p=>p.id===c.id&&p.channel===e.channel&&p.subject&&(send?p.restrictable:true));
+  }
+  if(!permitted(r,e,false,now))return false;
   const m=e.move;
   if(!m)return writable(board.forum,e.channel,e.topic??0);
   if(m.kind==="poll"||m.kind==="tasks")return writable(board.forum,e.channel,m.topic);
@@ -73,6 +81,7 @@ export function sentMirror(state:Store,peer:Peer,p:Mirror){
 
 function waiting(state:Store,k:Keeper){
   const b=boardFrom(state,k.tag,k.root);
+  if(b&&offlineUntil(state,b,k.root,b.epoch)>Date.now())return [];
   return streamFor(state,k.tag,k.root,false)?.pending.filter(e=>b&&e.id>k.ack&&allowedCopy(b,k,e,true))??[];
 }
 const received=(k:Keeper)=>Math.max(k.reported,k.filter?.seen??0,k.saved.at(-1)?.id??0);
@@ -151,9 +160,11 @@ export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Pro
   // Автономный просмотр фильтруем по локальным часам, не по присланным
   // меткам. Непрозрачную очередь владельца по-прежнему доставляем целиком.
   const now=Date.now();
+  const muted=offlineUntil(state,b,k.root,link.epoch,now)>now;
   const filter={until:k.filter?.until??0,seen:k.filter?.seen??0,times:k.filter?.times.filter(t=>t.at>=now-30000)??[]};
   for(const [i,e] of p.entries.entries()){
     if(e.id<=floor)continue;
+    if(muted){filter.seen=e.id;continue;}
     if(b.group&&publication(e)){
       filter.seen=e.id;
       if(filter.until>now)continue;

@@ -75,7 +75,7 @@ export function Delegate({peer,current,edit,busy}:{peer:Peer;current:Power[]}&Pi
 export function AdminTools({desk,send,busy,pending,erase}:{desk:Desk;send:(c:Control)=>void;busy:boolean;pending:number[];erase:boolean}){
   return <section className="gc-desk">
     <strong><ShieldCheck size={16}/> Администратор</strong>
-    <small>{desk.allow.map(k=>powers[k]).join(" · ")}. Решения проверит устройство владельца. За раз показано до шести обращений каждого вида.</small>
+    <small>{desk.allow.map(k=>powers[k]).join(" · ")}. Ограничения записи передаются и при автономном обмене. Итог сверит управляющий. За раз показано до шести обращений каждого вида.</small>
     <div className="gc-admin">
       <ReviewQueue data={desk} decide={d=>send({...d,revision:desk.revision})} disabled={busy} pending={pending} erase={erase}/>
     </div>

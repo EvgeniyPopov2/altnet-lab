@@ -26,7 +26,7 @@ export function groups(owner:ProfileView,state:Store):GroupRow[]{
   }
   for(const l of state.inbox){
     const p=l.packet,person=owner.contacts.find(c=>c.id===l.id);
-    if(p.kind!=="board"||!p.group||p.role==="removed"||!person||!active(person,l))continue;
+    if(p.kind!=="board"||!p.group||state.hosted.some(h=>h.group&&p.tag===h.tag)||p.role==="removed"||!person||!active(person,l))continue;
     const accepted=joined(state,l,p.tag,p.epoch);
     if(accepted!==false)rows.push({id:l.id+":"+p.tag,tag:p.tag,mine:false,person,device:l.device,
       group:p.group,name:p.group.name,joined:!!accepted});
