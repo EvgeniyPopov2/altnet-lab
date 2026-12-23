@@ -8,9 +8,10 @@ import {checkDesign,type Draft,type Reel} from "./storySeries";
 
 export type Part={start:number;type:string;bytes:number};
 export type Stored=Reel<Part,Part>;
-type RecordInfo={pinned?:boolean;id:string;time:number;status:string;bytes:number;draft:Stored};
-export type ArchiveChange={op:"add";draft:Draft;status:string}|{op:"read"|"remove";id:string}|{op:"pin";id:string;pinned:boolean};
-export type ArchiveView={items:{pinned?:boolean;id:string;time:number;status:string;count:number;bytes:number}[];opened?:Draft};
+import {checkCover,type Cover} from "./storySeries";
+type RecordInfo={cover?:Cover;pinned?:boolean;id:string;time:number;status:string;bytes:number;draft:Stored};
+export type ArchiveChange={op:"add";cover?:Cover;draft:Draft;status:string}|{op:"read"|"remove";id:string}|{op:"pin";id:string;pinned:boolean;cover?:Cover};
+export type ArchiveView={items:{cover?:Cover;pinned?:boolean;id:string;time:number;status:string;count:number;bytes:number}[];opened?:Draft};
 export const chunk=512*1024,capacity=32*1024*1024;
 export async function archiveIndex(session:AccountSession,profile:Profile,store:SpaceStore,guard:()=>void,music=false){
   const key=(music?"altnet.songs.v1.":"altnet.stories.v1.")+await digest(profile+"|"+session.personas[profile].id+"|"+session.deviceIds[profile]);
@@ -31,6 +32,7 @@ export async function storyArchive(session:AccountSession,profile:Profile,store:
   let opened:Draft|undefined;
   if(change?.op==="add"){
     const {status,draft}=change,id=random(),slots:string[]=[];
+    if(change.cover){requireValue(!music);checkCover(change.cover);}
     if(music)requireValue(draft.track?.type==="audio/ogg"&&draft.slides.length===1&&!draft.slides[0].asset&&!!status.trim());
     const prior=index.items.reduce((v,r)=>v+r.bytes,0);
     requireValue(index.items.length<40&&draft.slides.length>=1&&draft.slides.length<=8&&status.length<=64);
@@ -58,7 +60,7 @@ export async function storyArchive(session:AccountSession,profile:Profile,store:
         copy.slides.push({...row,...(asset?{asset:await put(asset)}:{})});
       }
       if(draft.track)copy.track=await put(draft.track);
-      index.items.unshift({time:Date.now(),id,bytes,status,draft:copy});
+      index.items.unshift({...(change.cover?{cover:change.cover}:{}),time:Date.now(),id,bytes,status,draft:copy});
       const next=await seal(JSON.stringify(index));
       check();store.setItem(key,next);
     }catch(error){for(const name of slots)store.removeItem?.(name);throw error;}
@@ -68,6 +70,7 @@ export async function storyArchive(session:AccountSession,profile:Profile,store:
     const {draft,id}=row;
     const slot=(p:Part,n:number)=>key+"."+id+"."+(p.start+n);
     if(change.op==="pin"){
+      if(change.cover){requireValue(!music&&change.pinned);checkCover(change.cover);row.cover=change.cover;}
       row.pinned=change.pinned;
       const next=await seal(JSON.stringify(index));
       check();store.setItem(key,next);
@@ -100,5 +103,5 @@ export async function storyArchive(session:AccountSession,profile:Profile,store:
     }
   }
   guard();
-  return {opened,items:index.items.map(({time,id,status,draft,bytes,pinned})=>({time,id,bytes,pinned,status:status||draft.slides[0].text.slice(0,60)||"Моя серия",count:draft.slides.length})).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned))};
+  return {opened,items:index.items.map(({time,id,status,draft,bytes,pinned,cover})=>({time,id,bytes,cover,pinned,status:status||draft.slides[0].text.slice(0,60)||"Моя серия",count:draft.slides.length})).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned))};
 }

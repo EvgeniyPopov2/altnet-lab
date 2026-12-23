@@ -11,7 +11,8 @@ import {prepareMessage,storyPicture} from "../security/cdr";
 // Part zero describes the reel, the remaining parts contain only file bytes.
 const block=32768,cap=32*1048576;
 const invalid="Не удалось проверить архив историй.";
-type Item={id:string;time:number;status:string;count:number;bytes:number;pinned:boolean;parts:number};
+import {checkCover,type Cover} from "./storySeries";
+type Item={cover?:Cover;id:string;time:number;status:string;count:number;bytes:number;pinned:boolean;parts:number};
 type Request={id:string;part:number};
 type Album={n:number;skipped?:number;items:Item[];have:Record<string,number>};
 export type AlbumState={albumSync?:boolean;albums?:Record<string,Album>};
@@ -33,7 +34,8 @@ function validate(items:Item[]){
   const seen=new Set<string>();
   let total=0;
   for(const a of items){
-    fields(a,["id","time","status","count","bytes","pinned","parts"]);
+    if("cover" in a)checkCover(a.cover!);
+    fields(a,[...("cover" in a?["cover"]:[]),"id","time","status","count","bytes","pinned","parts"]);
     binaryString(a.id,32);
     requireValue(!seen.has(a.id)&&int(a.time)&&int(a.count,8)&&a.count>0&&typeof a.pinned==="boolean"&&
       typeof a.status==="string"&&a.status.length<=64&&!/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(a.status)&&
@@ -144,7 +146,7 @@ export function albumStorage(session:AccountSession,profile:Profile,store:SpaceS
       const n=index.revision??1;
       function fit(v:AlbumPage){return new TextEncoder().encode(JSON.stringify(v)).length<=budget?v:reply;}
       if(p.seen!==n){
-        const items=index.items.map(({time,id,status,bytes,draft,pinned})=>({id,time,status,bytes,pinned:!!pinned,count:draft.slides.length,parts:length(draft)}));
+        const items=index.items.map(({time,id,status,bytes,draft,pinned,cover})=>({...(cover?{cover}:{}),id,time,status,bytes,pinned:!!pinned,count:draft.slides.length,parts:length(draft)}));
         validate(items);
         return fit({...reply,n,items});
       }

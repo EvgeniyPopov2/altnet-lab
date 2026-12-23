@@ -12,6 +12,13 @@ export const blankSlide=():Design=>({text:"",theme:0,seconds:6,sticker:"",x:50,y
 export const themes=["Север","Орбита","Рассвет","Глубина","Графит"];
 export const melodies=["Без музыки","Полярный свет","После дождя","На орбите"];
 const within=(n:number,min:number,max:number)=>Number.isInteger(n)&&n>=min&&n<=max;
+export type Cover={title:string;theme:number;icon:number};
+export function checkCover(cover:Cover){
+  fields(cover,["title","theme","icon"]);
+  requireValue(typeof cover.title==="string"&&cover.title.length<=30&&
+    !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(cover.title)&&
+    within(cover.theme,0,themes.length-1)&&within(cover.icon,0,7));
+}
 export function checkDesign(s:Design){
   requireValue(typeof s.text==="string"&&s.text.length<=500&&!/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(s.text)&&
     typeof s.sticker==="string"&&(!s.sticker||Object.hasOwn(catalog,s.sticker))&&within(s.theme,0,themes.length-1)&&

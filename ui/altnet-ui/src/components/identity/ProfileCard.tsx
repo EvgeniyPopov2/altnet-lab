@@ -97,6 +97,7 @@ function Publications({profile,items,preview,onOpenSite}:{profile:Profile;items:
 }
 
 type CardProps={person:ContactPreview;profile:Profile;mode:"self"|"contact"|"preview";children?:ReactNode;onOpenSite?:OpenSite};
+import ProfileHighlights from "./ProfileHighlights";
 export function ProfileCard({person,profile,mode,children,onOpenSite}:CardProps){
   const [section,show]=useState("");
   const self=mode==="self",preview=mode==="preview";
@@ -107,6 +108,7 @@ export function ProfileCard({person,profile,mode,children,onOpenSite}:CardProps)
     onClick={()=>show(section===key?"":key)}>{icon}{label}<ChevronDown size={14}/></button>;
   return <div className="pc-card" data-profile-card={mode}>
     <Banner person={person} caption={caption}/>
+    {!preview&&<ProfileHighlights key={profile+person.id+mode} profile={profile} id={person.id} self={self}/>}
     {person.showcase?.bio && <p className="pc-bio" dir="auto">{person.showcase.bio}</p>}
     <div className="pc-fingerprint"><Fingerprint size={17}/><code dir="ltr" title={person.fingerprint} data-identity-value={self?"fingerprint":preview?"preview-fingerprint":undefined}>{fingerprint(person.fingerprint)}</code>
       <CopyValue value={person.fingerprint} label="Копировать отпечаток"/></div>

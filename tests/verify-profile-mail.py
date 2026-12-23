@@ -123,6 +123,7 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    for j in (0,2):go(j,"stop")
    for step in (2,3,4,5,7,8):assert "pull" in result[str(step)]["calls"]
    if series:
+    assert {"local-music-source","local-music-cut"}.issubset(result["0"]["calls"])
     assert not any(key.startswith("local-") for key in result["3"]["calls"])
     assert "pull" not in result["9"]["calls"] and "list" not in result["9"]["calls"]
     for step in (2,9):

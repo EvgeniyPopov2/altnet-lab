@@ -1334,7 +1334,7 @@ async function documentCdr(msg,changes){
   if(Services.appinfo.OS!=="Linux" || checkingDocument || !Array.isArray(changes) || changes.length!==1)throw Error();
   const {op,key,value}=changes[0];
   // Типы диалогов не расширяют список разрешённых вложений внешней почты.
-  const media=!large&&["voice","circle","gif","animated","transcribe"].includes(key);
+  const media=!large&&["voice","circle","gif","animated","transcribe","music-source","music-cut"].includes(key);
   if((!large && op!=="sanitize") || (!documentTypes.has(key)&&!media) || !(value instanceof ArrayBuffer) ||
      !value.byteLength || value.byteLength>limit)throw Error();
   const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch;

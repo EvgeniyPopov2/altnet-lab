@@ -9,7 +9,7 @@ import "./series.css";
 import {stickerUrl} from "./stickerImages";
 import {useUrl} from "./useStoryUrl";
 type Move=(change:Partial<Design>)=>void;
-export function Frame({slide,file,move,running=false,quiet=false}:{slide:Design;file?:File;move?:Move;running?:boolean;quiet?:boolean}){
+export function Frame({slide,file,move,running=false,quiet=false,ready}:{ready?:()=>void;slide:Design;file?:File;move?:Move;running?:boolean;quiet?:boolean}){
   const media=useUrl(file),video=useRef<HTMLVideoElement>(null);
   useEffect(()=>{
     const v=video.current;
@@ -29,18 +29,48 @@ export function Frame({slide,file,move,running=false,quiet=false}:{slide:Design;
   }
   const pos=(x:number,y:number)=>({left:x+"%",top:y+"%",transform:"translate(-"+x+"%,-"+y+"%)"});
   return <div className="reel-frame" data-theme={slide.theme} data-edit={!!move}>
-    {media&&(file?.type==="video/webm"?<video ref={video} src={media} muted={quiet||!!move} controls={!move} playsInline loop disablePictureInPicture/>:<img src={media} alt="Фото истории" draggable={false}/>)}
+    {media&&(file?.type==="video/webm"?<video ref={video} onLoadedData={ready} onError={ready} src={media} muted={quiet||!!move} controls={!move} playsInline loop disablePictureInPicture/>:<img src={media} onLoad={ready} onError={ready} alt="Фото истории" draggable={false}/>)}
     {slide.sticker&&<img className="reel-stamp" src={stickerUrl(slide.sticker)} alt={catalog[slide.sticker]} draggable={false}
       {...drag("sticker")} style={{...pos(slide.x,slide.y),width:slide.scale+"%"}}/>}
     {slide.text&&<div className="reel-title" dir="auto" {...drag("text")} style={{...pos(slide.tx,slide.ty),fontSize:Math.min(slide.size,slide.text.length>180?5:14)+"cqw"}}>{slide.text}</div>}
   </div>;
 }
+type Shot={index:number;slide:Design;file?:File};
+function Stage({shot,waiting,running,quiet}:{shot:Shot;waiting:boolean;running:boolean;quiet:boolean}){
+  // Hold the previous decoded frame until the replacement has loaded. Only
+  // two layers may exist, even if the viewer skips several slides in a row.
+  const [last,remember]=useState(shot),[out,leave]=useState<Shot>(),[ready,mark]=useState(false);
+  if(!waiting&&last.index!==shot.index){
+    leave(out&&!ready?out:last);remember(shot);mark(!shot.file);
+  }else if(!waiting&&last.file!==shot.file)remember(shot);
+  useEffect(()=>{
+    if(!out||!ready)return;
+    // Loading music can delay the first paint. Start the fallback only once
+    // the browser has had a chance to draw the two layers.
+    let timer:number|undefined;
+    const paint=requestAnimationFrame(()=>{
+      timer=window.setTimeout(()=>leave(undefined),window.matchMedia("(prefers-reduced-motion: reduce)").matches?0:1200);
+    });
+    return ()=>{cancelAnimationFrame(paint);clearTimeout(timer);};
+  },[out,ready]);
+  const shown=waiting?last:shot;
+  return <div className="story-stage">
+    <div key={shown.index} className="story-front">
+      <Frame slide={shown.slide} file={shown.file} running={running&&!waiting} quiet={quiet||waiting} ready={()=>mark(true)}/>
+    </div>
+    {out&&out.index!==shown.index&&<div key={out.index} className="story-back" inert aria-hidden="true" data-leave={ready}
+      onAnimationEnd={e=>{if(e.target===e.currentTarget&&e.animationName==="pin-leave")leave(undefined);}}>
+      <Frame slide={out.slide} file={out.file} quiet/>
+    </div>}
+  </div>;
+}
 export function Player({series,load}:{series:Reel|Draft;load?:(a:Asset,s:AbortSignal)=>Promise<File>}){
   const [index,show]=useState(0),[running,run]=useState(false),[quiet,mute]=useState(false),[started,start]=useState(false);
   const [pending,wait]=useState(false),[error,hint]=useState(""),[retry,bump]=useState(0);
-  const [loaded,set]=useState<{source:Asset;file:File}>(),[sound,track]=useState<Blob>();
+  const [loaded,set]=useState<{source:string;file:File}>(),[sound,track]=useState<Blob>();
   const row=series.slides[index],item=row.asset;
-  const file=item instanceof File?item:loaded?.source===item?loaded?.file:undefined;
+  const source=item instanceof File?undefined:item?.id;
+  const file=item instanceof File?item:loaded?.source===source?loaded?.file:undefined;
   const audio=useRef<HTMLAudioElement>(null),url=useUrl(sound);
   const music=!!(series.track||series.melody);
   const fetcher=useRef(load);
@@ -55,7 +85,7 @@ export function Player({series,load}:{series:Reel|Draft;load?:(a:Asset,s:AbortSi
       hint("");wait(true);
       try{
         let picture:File|undefined;
-        if(item&&!(item instanceof File)&&loaded?.source!==item){
+        if(item&&!(item instanceof File)&&loaded?.source!==item.id){
           picture=await fetcher.current!(item,s);
           s.throwIfAborted();
         }
@@ -64,7 +94,7 @@ export function Player({series,load}:{series:Reel|Draft;load?:(a:Asset,s:AbortSi
           const source=t instanceof File?t:t?await fetcher.current!(t,s):score(series.melody);
           s.throwIfAborted();track(source);
         }
-        if(item&&!(item instanceof File)&&picture)set({source:item,file:picture});
+        if(item&&!(item instanceof File)&&picture)set({source:item.id,file:picture});
       }catch{if(!s.aborted){hint("Кадр или музыка недоступны. Проверьте связь с автором.");run(false);}}
       finally{if(!s.aborted)wait(false);}
     }
@@ -92,7 +122,7 @@ export function Player({series,load}:{series:Reel|Draft;load?:(a:Asset,s:AbortSi
   function to(n:number){hint("");show(n);start(true);}
   return <section className="reel-player">
     <div className="reel-bars">{series.slides.map((_,i)=><button type="button" aria-label={"Кадр "+(i+1)} key={i} aria-pressed={i===index} onClick={()=>to(i)}/>)}</div>
-    <Frame slide={row} file={file} running={active} quiet={quiet}/>
+    <Stage shot={{index,slide:row,file}} waiting={!!item&&!file&&!error} running={active} quiet={quiet}/>
     <div className="reel-controls">
       <button type="button" aria-label="Предыдущий кадр" disabled={!index} onClick={()=>to(index-1)}><ChevronLeft size={17}/></button>
       <button type="button" onClick={()=>{start(true);run(!running);if(error)bump(x=>x+1);}}>{running?<Pause size={15}/>:<Play size={15}/>}{pending?"Загрузка…":running?"Пауза":"Смотреть"} · {index+1}/{series.slides.length}</button>

@@ -1,5 +1,9 @@
 // Три локальные аранжировки. В пакет уходит только номер мелодии.
+// Only the three bundled compositions are cached. No imported audio here.
+const builtins=new Map<number,Blob>();
 export function score(track:number){
+  const cached=builtins.get(track);
+  if(cached)return cached;
   const tempo=[0,90,78,112][track];
   if(!tempo)throw Error();
   const hz=24000,beat=60/tempo,length=Math.round(hz*beat*32);
@@ -28,11 +32,17 @@ export function score(track:number){
       if(track===3&&j%2===0)note(when,35,.42,.18);
     }
   }
+  const song=wave(Int16Array.from(buffer,v=>Math.round(Math.tanh(v)*31000)));
+  builtins.set(track,song);
+  return song;
+}
+export function wave(samples:Int16Array){
+  const hz=24000,length=samples.length;
   const wav=new ArrayBuffer(44+length*2),view=new DataView(wav);
   const tag=(i:number,s:string)=>{for(const ch of s)view.setUint8(i++,ch.charCodeAt(0));};
   tag(0,"RIFF");view.setUint32(4,36+length*2,true);tag(8,"WAVEfmt ");view.setUint32(16,16,true);
   view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,hz,true);view.setUint32(28,2*hz,true);
   view.setUint16(32,2,true);view.setUint16(34,16,true);tag(36,"data");view.setUint32(40,length*2,true);
-  buffer.forEach((v,i)=>view.setInt16(44+2*i,Math.round(Math.tanh(v)*31000),true));
+  samples.forEach((v,i)=>view.setInt16(44+2*i,v,true));
   return new Blob([wav],{type:"audio/wav"});
 }

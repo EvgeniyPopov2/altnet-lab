@@ -1,10 +1,12 @@
 import {useEffect,useRef,useState} from "react";
 import {ArrowLeft,ArrowRight,ImagePlus,Plus,Trash2,X} from "lucide-react";
 import {accountService,type Profile} from "../../core/identity/accountService";
+import {CoverPicker} from "./StoryCover";
+import MusicEditor from "./StoryMusicEditor";
 import Music from "./StoryMusicLibrary";
 import {blankSlide,melodies,themes,type Draft} from "../../core/identity/storySeries";
 import {catalog} from "../../core/identity/stickerCatalog";
-import {CdrError,checkedStory,prepareMessage,storyPicture} from "../../core/security/cdr";
+import {CdrError,prepareMessage,storyPicture} from "../../core/security/cdr";
 import {prepareSeries,publishStory} from "../../core/identity/dialogSync";
 import {selectSubject} from "../../core/identity/selectSubject";
 import {sourceImage} from "./stickerSource";
@@ -18,10 +20,13 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
   const [react,allowReact]=useState(mine?.access?.react??true),[reply,allowReply]=useState(mine?.access?.reply??true);
   const [progress,step]=useState(""),[archive,keep]=useState(false),[busy,wait]=useState(false),[error,hint]=useState("");
   const input=useRef<HTMLInputElement>(null),song=useRef<HTMLInputElement>(null),job=useRef<AbortController|null>(null);
+  const [cover,design]=useState(mine?.cover??{title:"",theme:0,icon:0});
   const [pinned,pin]=useState(false),[music,library]=useState(false);
   const [status,title]=useState(mine?.status??""),[advanced,expand]=useState(false),[preview,watch]=useState(false);
   const [draft,set]=useState<Draft>({slides:[{...blankSlide(),text:mine?.series?"":mine?.story??""}],volume:40,melody:0});
   const [index,show]=useState(0),[before,remember]=useState<File>();
+  const [source,trim]=useState<File>();
+  const duration=draft.slides.reduce((n,s)=>n+s.seconds,0);
   const {slides}=draft,row=slides[index],file=row.asset;
   const existing=mine&&(mine.asset||mine.story||mine.status||mine.series);
   const patch=(change:Partial<Draft>)=>set(old=>({...old,...change}));
@@ -76,6 +81,7 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
     });
   }
   function submit(clear=false){
+    if(!clear&&advanced&&(music||source)){hint("Сначала примените фрагмент или закройте редактор музыки.");return;}
     if(!clear&&!advanced&&!status.trim()&&!row.text.trim()&&!file){hint("Добавьте статус, текст или файл.");return;}
     if(!clear&&advanced){
       const empty=slides.findIndex(s=>!s.text.trim()&&!s.asset&&!s.sticker);
@@ -88,7 +94,7 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
       let saved=false;
       const prepared=!clear&&(advanced||archive)?await prepareSeries(profile,!advanced&&!file&&!row.text.trim()?{...draft,slides:[{...row,text:title}]}:draft,signal):undefined;
       if(archive&&prepared){
-        try{await accountService.storyArchive(profile,{op:"add",draft:prepared,status:title});saved=true;keep(false);}
+        try{await accountService.storyArchive(profile,{op:"add",draft:prepared,status:title,...(pinned?{cover}:{})});saved=true;keep(false);}
         catch{hint("Не удалось сохранить в архив. Освободите место или снимите отметку. Серия не отправлена.");return;}
       }
       const failed:string[]=[];
@@ -96,7 +102,7 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
         signal.throwIfAborted();if(audience)step((i+1)+" / "+peers.length);
         try{
           await publishStory(profile,peer,title,clear?"":row.text,clear||advanced?undefined:file,signal,
-            {react,reply},mine?.issued,advanced?prepared:undefined,!clear&&pinned);
+            {react,reply},mine?.issued,advanced?prepared:undefined,!clear&&pinned,!clear&&pinned?cover:undefined);
         }catch(e){if(!audience&&!saved)throw e;failed.push(peer.device.slice(0,6));}
       }
       if(signal.aborted)return;
@@ -117,7 +123,7 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
           <button type="button" aria-label="Удалить кадр" disabled={slides.length<2} onClick={()=>{patch({slides:slides.filter((_,i)=>i!==index)});select(Math.max(0,index-1));}}><Trash2 size={15}/></button>
         </div>
         {preview?<Player series={draft}/>:<Frame slide={row} file={file} move={edit}/>}
-        <button type="button" onClick={()=>watch(!preview)}>{preview?"Вернуться к монтажу":"Предпросмотр серии"}</button>
+        <button type="button" disabled={!!source||music} onClick={()=>watch(!preview)}>{preview?"Вернуться к монтажу":"Предпросмотр серии"}</button>
       </fieldset>
     </>}
     {!preview&&<>
@@ -143,16 +149,16 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
         {row.sticker&&<label>Стикер<input type="range" min="12" max="65" value={row.scale} onChange={e=>edit({scale:+e.target.value})}/></label>}
         <label>Музыка серии<select aria-label="Музыка серии" value={draft.track?-1:draft.melody} onChange={e=>patch({melody:+e.target.value,track:undefined})}>
           {draft.track&&<option value={-1}>Свой трек</option>}{melodies.map((x,i)=><option key={i} value={i}>{x}</option>)}</select></label>
-        <input hidden ref={song} type="file" aria-label="Файл музыки" accept="audio/ogg,audio/webm,.opus" onChange={e=>{
+        <input hidden ref={song} type="file" aria-label="Файл музыки" accept=".ogg,.webm,.opus,.mp3,.flac,.wav" onChange={e=>{
           const f=e.target.files?.[0];e.target.value="";
-          if(f)void task("Проверяем музыку…",async signal=>{
-            const track=await prepareMessage(f,"voice");signal.throwIfAborted();
-            if(checkedStory(track))patch({track,melody:0});
-          });
+          if(f){library(false);trim(f);}
         }}/>
-        <button type="button" onClick={()=>song.current?.click()}>Выбрать трек · Opus до 60 с</button>
-        <button type="button" aria-expanded={music} onClick={()=>library(!music)}>{music?"Свернуть библиотеку":"Музыкальная библиотека"}</button>
-        {music&&<Music profile={profile} choose={(melody,track)=>{patch({track,melody});library(false);}}/>}
+        <button type="button" onClick={()=>song.current?.click()}>Вырезать из файла · до 10 МиБ</button>
+        <small>MP3, FLAC, WAV, Ogg или WebM · до 10 минут без обложки. Отрывок до минуты повторяется по кругу.</small>
+        {source&&<MusicEditor source={source} title="Свой трек" fit={duration} close={()=>trim(undefined)}
+          apply={async track=>{patch({track,melody:0});trim(undefined);}}/>}
+        <button type="button" aria-expanded={music} onClick={()=>{trim(undefined);library(!music);}}>{music?"Свернуть библиотеку":"Музыкальная библиотека"}</button>
+        {music&&<Music profile={profile} fit={duration} choose={(melody,track)=>{patch({track,melody});library(false);}}/>}
         {!!(draft.track||draft.melody)&&<label>Громкость · {draft.volume}%<input type="range" value={draft.volume} onChange={e=>patch({volume:+e.target.value})}/></label>}
       </fieldset>}
     </>}
@@ -162,6 +168,7 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
       <label><input type="checkbox" checked={reply} disabled={busy} onChange={e=>allowReply(e.target.checked)}/>Ответы</label>
     </div>
     <label className="reel-pin"><input type="checkbox" checked={pinned} disabled={busy} onChange={e=>pin(e.target.checked)}/>Закрепить у получателей на 7 дней</label>
+    {pinned&&<CoverPicker value={cover} change={design} label="Обложка в профиле · видна получателям"/>}
     <label className="reel-archive"><input type="checkbox" checked={archive} disabled={busy} onChange={e=>keep(e.target.checked)}/>Сохранить в моём архиве</label>
     {existing&&<small>Публикация заменит прежнюю историю целиком.</small>}
     <div className="dm-options">

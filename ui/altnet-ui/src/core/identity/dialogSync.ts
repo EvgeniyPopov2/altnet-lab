@@ -37,7 +37,7 @@ export async function prepareSeries(profile:Profile,input:Draft,signal:AbortSign
   signal.throwIfAborted();
   return draft;
 }
-export async function publishStory(profile:Profile,to:Pair,status:string,story:string,file?:File,signal=account.uploadSignal(),rights:AudienceRights={react:true,reply:true},expected?:number,draft?:Draft,pinned=false){
+export async function publishStory(profile:Profile,to:Pair,status:string,story:string,file?:File,signal=account.uploadSignal(),rights:AudienceRights={react:true,reply:true},expected?:number,draft?:Draft,pinned=false,cover?:import("./storySeries").Cover){
   const {check}=account.fileContact(profile,to.contact,to.device);
   const old=(await account.deviceSpace(profile)).moments[momentKey(to,true)];
   if(expected!==undefined&&expected!==old?.issued)throw Error();
@@ -66,7 +66,7 @@ export async function publishStory(profile:Profile,to:Pair,status:string,story:s
       signal.throwIfAborted();check();
       const current=s.moments?.[momentKey(to,true)];
       if(current&&storyEnd(current)>Date.now()&&current.issued!==old?.issued)throw Error();
-      shareMoment(s,to,status,series?.slides[0]?.text??story,asset,rights,series,pinned);
+      shareMoment(s,to,status,series?.slides[0]?.text??story,asset,rights,series,pinned,cover);
     });
   }catch(e){
     for(const x of staged)await link!.forget(x.id).catch(()=>{});

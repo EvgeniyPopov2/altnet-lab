@@ -379,6 +379,10 @@ describe("Личная медиатека",()=>{
     expect(await a.ownDeviceSyncVersion(current)).not.toBe(oldVersion);
     await sync(1);
     expect((await mirror())[0].pinned).toBe(true);
+    const cover={title:"Походы",theme:1,icon:3};
+    await a.storyArchive(current,{op:"pin",id:key,pinned:true,cover});
+    await sync(1);
+    expect((await mirror())[0]).toMatchObject({cover,ready:true,received:3});
     b.lock();await b.unlock(password);expect((await open()).slides[0].text).toBe("Личный кадр");
     current=route==="fast"?"anon":"fast";expect(await mirror()).toEqual([]);current=route;
     const slots=()=>[...fake.keys()].filter(k=>k.startsWith("altnet.device-part."));

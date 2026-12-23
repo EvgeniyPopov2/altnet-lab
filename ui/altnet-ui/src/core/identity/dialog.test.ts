@@ -14,6 +14,16 @@ const wire=(s:Space,local=a,peer=b)=>packet(view(s,local),local.device,peer)!;
 const pull=(s:Space,data:Uint8Array)=>receive(s,b.device,a,data);
 const ack=(s:Space,data:Uint8Array)=>receive(s,a.device,b,data);
 describe("Проверенные личные сообщения",()=>{
+  it("обложка доступна только в закреплении с правами и ограничена локальным набором",()=>{
+    const s=make(),r=make(),rights={react:true,reply:true},cover={title:"Прогулка",theme:1,icon:3};
+    expect(()=>shareMoment(s,b,"","Кадр",undefined,rights,undefined,false,cover)).toThrow();
+    expect(()=>shareMoment(s,b,"","Кадр",undefined,undefined,undefined,true,cover)).toThrow();
+    shareMoment(s,b,"","Кадр",undefined,rights,undefined,true,cover);
+    const data=packet([],a.device,b,s.moments![momentKey(b,true)])!;
+    pull(r,data);expect(r.moments![momentKey(a,false)].cover).toEqual(cover);
+    for(const replace of ['"icon":8','"url":"x","icon":0','"icon":-1','"icon":"2"'])
+      expect(()=>pull(r,bytes(fromBytes(data).replace('"icon":3',replace)))).toThrow();
+  });
   it("закрепление истекает через неделю, более короткая замена защищает от повтора старого пакета",()=>{
     const s=make(),r=make(),k=momentKey(b,true),received=momentKey(a,false);
     shareMoment(s,b,"","На неделю",undefined,{react:true,reply:true},undefined,true);

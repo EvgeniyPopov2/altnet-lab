@@ -168,7 +168,7 @@ async def main(stack):
         data=base64.b64decode(req["data"],validate=True)
         if req["scan"]:
             if cfg.get("media"):
-                assert key in ("png","voice","gif","animated","transcribe") or fast and key=="circle"
+                assert (n==1 and cfg.get("series") and key in ("music-source","music-cut")) or key in ("png","voice","gif","animated","transcribe") or fast and key=="circle"
             else:
                 assert n in ((0,3) if delivery else (0,2)) and key=="txt"
             scanner=lib["app"]/"Browser/altnet-linux/document_cdr.py"
@@ -176,7 +176,7 @@ async def main(stack):
                       input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=235,check=True)
             if cfg.get("media") and key!="transcribe":
                 assert b"fixture-private" not in clean.stdout
-                if key in ("voice","circle"):
+                if key in ("voice","circle","music-source","music-cut"):
                     check=subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json","pipe:0"],input=clean.stdout,timeout=10)
                     tracks=json.loads(check)["streams"]
                     assert sum(t["codec_name"]=="opus" for t in tracks)==1
@@ -269,7 +269,7 @@ async def main(stack):
                     def frame(args):
                         return enc(subprocess.check_output(["ffmpeg","-v","error",*args.split(), "pipe:1"],timeout=25))
                     samples=dict(png=frame("-f lavfi -i testsrc=s=80x80:r=1 -frames:v 1 -threads 1 -c:v png -f image2pipe"),
-                                 music=frame("-f lavfi -i aevalsrc=0.1*sin(440*PI*t)+0.1*sin(660*PI*t) -t 3 -metadata title=fixture-private -c:a libopus -f ogg"))
+                                 music=frame("-f lavfi -i sine=frequency=220:duration=64 -f lavfi -i sine=frequency=660:duration=6 -filter_complex [0:a][1:a]concat=n=2:v=0:a=1 -metadata title=fixture-private -c:a libmp3lame -b:a 64k -f mp3"))
                     if fast:samples["circle"]=frame("-f lavfi -i testsrc2=s=320x240:r=24 -f lavfi -i sine -t 1 -c:a libopus -c:v libvpx -metadata title=fixture-private -f webm")
                     message["samples"]=samples
             elif cfg.get("media"):

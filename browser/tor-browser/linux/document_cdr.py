@@ -827,7 +827,7 @@ def stream_worker():
 
 # Для переписки используем короткие автономные файлы. Внешние ссылки, имя
 # исходника и команды кодировщика не принимаются через интерфейс клиента.
-MESSAGES = {"voice", "circle", "gif", "animated", "transcribe"}
+MESSAGES = {"voice", "circle", "gif", "animated", "transcribe", "music-source", "music-cut"}
 SPEECH = Path("/opt/altnet-speech-ru-v1")
 
 
@@ -937,7 +937,52 @@ def recognize(pcm):
         function("model_free", None, ptr)(model)
 
 
+def music(kind, data):
+    # Both jobs are local to the authenticated editor. Never accept a path or URL.
+    src, dst = Path("/tmp/source"), Path("/tmp/result")
+    src.write_bytes(data)
+    common = ["-loglevel", "error", "-max_alloc", str(64*MIB), "-protocol_whitelist", "file"]
+    if kind == "music-cut":
+        require(24000 <= len(data) <= 60*48000 and len(data) % 2 == 0)
+        args = ["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(src)]
+    else:
+        if data.startswith(b"fLaC"):
+            fmt, codecs = "flac", {"flac"}
+        elif data.startswith(b"RIFF") and data[8:12] == b"WAVE":
+            fmt, codecs = "wav", {"pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le"}
+        elif data.startswith(b"OggS"):
+            fmt, codecs = "ogg", {"opus", "vorbis"}
+        elif data.startswith(b"\x1aE\xdf\xa3"):
+            fmt, codecs = "matroska", {"opus", "vorbis"}
+        else:
+            require(data.startswith(b"ID3") or (len(data) >= 2 and data[0] == 255 and data[1] & 224 == 224))
+            fmt, codecs = "mp3", {"mp3"}
+        args = ["-f", fmt, "-i", str(src)]
+        probe = subprocess.run(["/usr/bin/ffprobe", *common, *args, "-show_entries",
+                                "stream=codec_name,codec_type,channels,sample_rate:format=duration",
+                                "-of", "json"], stdout=subprocess.PIPE, timeout=15, check=True)
+        require(len(probe.stdout) < 32768)
+        info = json.loads(probe.stdout)
+        require(len(info["streams"]) == 1)
+        stream = info["streams"][0]
+        require(stream["codec_type"] == "audio" and stream["codec_name"] in codecs and
+                0 < stream["channels"] <= 2 and 8000 <= int(stream["sample_rate"]) <= 192000)
+        duration = info["format"].get("duration")
+        if duration is not None:
+            require(.5 <= float(duration) <= 600.1)
+    subprocess.run(["/usr/bin/ffmpeg", *common, "-nostdin", "-xerror", "-threads", "1", *args,
+                    "-t", "600" if kind == "music-source" else "60", "-vn", "-sn", "-dn",
+                    "-map", "0:a:0", "-map_metadata", "-1", "-map_metadata:s:a", "-1",
+                    "-map_chapters", "-1", "-ac", "1", "-ar", "48000", "-threads", "1",
+                    "-c:a", "libopus", "-b:a", "80k", "-vbr", "off", "-f", "ogg", str(dst)],
+                   check=True, timeout=65)
+    require(0 < dst.stat().st_size <= LIMIT)
+    return dst.read_bytes()
+
+
 def recording(kind, data):
+    if kind in ("music-source", "music-cut"):
+        return music(kind, data)
     if kind in ("gif", "animated"):
         return animation(kind, data)
     circle = kind == "circle"

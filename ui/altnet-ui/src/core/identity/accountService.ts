@@ -1119,7 +1119,9 @@ export class AccountService {
     };
     const work=this.shelfWrites.then(()=>{check();return storyArchive(session,profile,this.spaceStore??window.localStorage,check,change,music);});
     this.shelfWrites=work.then(()=>{},()=>{});
-    return work;
+    const view=await work;
+    if(!music&&change&&change.op!=="read"&&typeof window!=="undefined")window.dispatchEvent(new Event("altnet-archive"));
+    return view;
   }
   async motionShelf(profile:Profile,change?:import("./motionShelf").MotionChange){
     checkProfile(profile);

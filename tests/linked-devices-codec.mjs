@@ -220,6 +220,7 @@ async function run(q){
           const {remoteStories}=await s.deviceSpace(profile);
           assert.equal(remoteStories.length,2);
           for(const row of remoteStories){
+            assert.deepEqual(row.cover,{title:"Горы",theme:3,icon:3});
             assert(row.ready&&row.pinned&&row.received===2&&row.status!=="Архив "+q.index);
             const opened=await s.sharedStory(profile,row.by,row.id);
             assert.equal(opened.slides[0].text,row.status);
@@ -238,7 +239,7 @@ async function run(q){
         const status="Архив "+q.index;
         const draft={slides:[{...blankSlide(),text:status,asset:await storyPicture(decoded)}],volume:35,melody:2};
         const [saved]=(await s.storyArchive(profile,{op:"add",draft,status})).items;
-        await s.storyArchive(profile,{op:"pin",id:saved.id,pinned:true});
+        await s.storyArchive(profile,{op:"pin",id:saved.id,pinned:true,cover:{title:"Горы",theme:3,icon:3}});
         const clean=await st.files.download(f.by,f.id);
         assert.equal(await fileDigest(new Uint8Array(await clean.arrayBuffer())),f.cid);
         return true;

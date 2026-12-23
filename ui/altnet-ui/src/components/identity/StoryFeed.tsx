@@ -1,6 +1,6 @@
 import {storyEnd} from "../../core/identity/dialog";
-import {useEffect,useRef,useState} from "react";
-import {createPortal} from "react-dom";
+import {useEffect,useState} from "react";
+import Sheet from "./StorySheet";
 import {ChevronLeft,ChevronRight,CircleDashed,EyeOff,Plus,Users,X} from "lucide-react";
 import {accountService as account,type Profile} from "../../core/identity/accountService";
 import {momentKey,visibleStory,type Pair,type Moment} from "../../core/identity/dialog";
@@ -18,17 +18,6 @@ import "./storyFeed.css";
 type Item={key:string;to:Pair;name:string;label:string;value:Moment;mine:boolean;seen:boolean;activity:string};
 function ring(row:Item){
   return <span className="story-orbit" data-seen={row.seen}>{Array.from(row.name)[0]}{row.activity&&<b>{row.activity}</b>}</span>;
-}
-function Sheet({close,locked,children}:{close:()=>void;locked:boolean;children:React.ReactNode}){
-  const ref=useRef<HTMLDialogElement>(null);
-  useEffect(()=>{
-    const d=ref.current!;
-    d.showModal();
-    return ()=>d.close();
-  },[]);
-  return createPortal(<dialog className="story-sheet dm-live" aria-label="Истории" ref={ref} onCancel={e=>{e.preventDefault();if(!locked)close();}}>
-    {children}
-  </dialog>,document.body);
 }
 type Tab="in"|"out"|"create"|"hidden"|"music"|"history";
 export default function StoryFeed({profile}:{profile:Profile}){

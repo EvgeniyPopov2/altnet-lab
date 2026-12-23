@@ -54,6 +54,10 @@ def story_audience(step):
         click(browser,'.story-sheet textarea')
         subprocess.run(["xdotool","type","--delay","45","Second-Frame-TEST"],check=True,timeout=10,capture_output=True)
         click(browser,'.reel-pin input')
+        click(browser,'.pin-design input')
+        subprocess.run(["xdotool","type","--delay","45","Cover-TEST"],check=True,timeout=10,capture_output=True)
+        click(browser,'.pin-design [aria-label="Обложка · Глубина"]')
+        click(browser,'.pin-design [aria-label="Знак · Горы"]')
         click(browser,'.reel-archive input')
         click(browser,'.story-sheet [type=submit]')
         wait(lambda:visible('.story-sheet .story-row'),phase,15)
@@ -86,12 +90,45 @@ def story_audience(step):
         click(browser,'.reel-history>.reel-controls button:nth-child(2)')
     wait(lambda:browser.panel("return !!win.document.querySelector('.reel-history>.reel-controls')?.innerText.includes('Открепить');"),phase,15)
     checks["archivePinned"+str(step)]=True
+    wait(lambda:not visible(".story-back"),phase,5)
     click(browser,'.story-sheet nav button:nth-last-child(2)')
     wait(lambda:visible('.music-item'),phase,12)
     click(browser,'.music-item button')
     wait(lambda:browser.panel("return win.document.querySelector('.music-listen audio')?.currentTime>0;"),phase,20)
     checks["libraryMusic"+str(step)]=True
+    phase="story-trim-"+str(step)
+    # First cut a built-in composition. After restart re-open the saved Opus
+    # through the installed scanner and Gecko's real OfflineAudioContext.
+    click(browser,'.music-item button:nth-child(2)')
+    wait(lambda:visible('.cut-scope') or visible('.story-cut [role=alert]'),phase,200)
+    assert visible('.cut-scope')
+    if step==1:
+        click(browser,'.cut-presets button')
+        click(browser,'.cut-scope')
+        wait(lambda:browser.panel("return Number(win.document.querySelector('.story-cut input[type=range]').value)>0 && win.document.querySelector('.story-cut audio')?.duration===5;"),phase,15)
+        click(browser,'.story-cut .cut-use')
+        wait(lambda:visible('.music-item') or visible('.story-cut [role=alert]'),phase,200)
+        assert visible('.music-item')
+        assert browser.panel("return win.document.querySelectorAll('.music-item').length===4;")
+    else:
+        wait(lambda:browser.panel("return Math.abs(win.document.querySelector('.story-cut audio')?.duration-5)<0.12;"),phase,15)
+        click(browser,'.story-cut strong button')
+    checks["musicCut"+str(step)]=True
     click(browser,'.story-sheet button[aria-label="Закрыть истории"]')
+    phase="story-profile-"+str(step)
+    browser.panel("win.location.hash='#section/profile';return true;")
+    wait(lambda:browser.panel("return win.document.querySelectorAll('[data-profile-card=self] .profile-pins button').length===2;"),phase,22)
+    assert browser.panel("""return [...win.document.querySelectorAll('.profile-pins button')].every(b=>
+        b.querySelector('b').textContent==='Cover-TEST'&&b.querySelector('.pin-medal').dataset.palette==='3');""")
+    click(browser,'.profile-pins>div:last-child button')
+    wait(lambda:visible('.story-focus .reel-title'),phase,25)
+    click(browser,'[aria-label="Закрыть закрепление"]')
+    checks["profilePins"+str(step)]=True
+    browser.panel("win.location.hash='#section/messages';return true;")
+    time.sleep(1)
+    if visible(".altnet-mobile-nav__item:nth-child(2)"):
+        click(browser,".altnet-mobile-nav__item:nth-child(2)")
+    wait(lambda:visible('[data-dm-contact]'),phase,22)
     checks["privateStory"+str(step)]=True
 
 def field(key,value):

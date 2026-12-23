@@ -81,7 +81,8 @@ export function enqueue(s:Space,origin:string,to:Pair,action:Action,id=random())
 }
 export type StoryAsset=Picture;
 export type AudienceRights={react:boolean;reply:boolean};
-export type Moment={pinned?:true;issued:number;status:string;story:string;asset?:StoryAsset;series?:Reel;access?:AudienceRights&{token:string}};
+import {checkCover,type Cover} from "./storySeries";
+export type Moment={cover?:Cover;pinned?:true;issued:number;status:string;story:string;asset?:StoryAsset;series?:Reel;access?:AudienceRights&{token:string}};
 export type Feedback={token:string;rev:number;reaction:string;replies:string[]};
 export type StoryState={cacheStories?:boolean;offlineStories?:Record<string,{issued:number;bytes:number;ready:boolean;expires:number}>;pinUntil?:Record<string,number>;responses?:Record<string,Feedback>;hiddenStories?:string[];viewedStories?:Record<string,number>};
 export const storyEnd=(m:Moment)=>m.issued+86400000*(m.pinned?7:1);
@@ -90,7 +91,8 @@ export type Moments=Record<string,Moment>;
 export const momentKey=(p:Pair,mine:boolean)=>(mine?"s":"r")+":"+p.contact+":"+p.device;
 function checkMoment(value:Moment,now:number){
   if("pinned" in value)requireValue(value.pinned===true,fail);
-  fields(value,[...("pinned" in value?["pinned"]:[]),"issued","status","story",...("asset" in value?["asset"]:[]),...("access" in value?["access"]:[]),...("series" in value?["series"]:[])]);
+  if("cover" in value){requireValue(value.pinned===true&&!!value.access,fail);checkCover(value.cover!);}
+  fields(value,[...("cover" in value?["cover"]:[]),...("pinned" in value?["pinned"]:[]),"issued","status","story",...("asset" in value?["asset"]:[]),...("access" in value?["access"]:[]),...("series" in value?["series"]:[])]);
   if("series" in value){requireValue(!value.asset&&!!value.access,fail);checkSeries(value.series!);requireValue(value.story===value.series!.slides[0].text,fail);}
   if("access" in value){
     fields(value.access,["react","reply","token"]);
@@ -103,9 +105,9 @@ function checkMoment(value:Moment,now:number){
   requireValue(seq(value.issued)&&value.issued<=now+60000&&typeof value.status==="string"&&value.status.length<=64&&
     typeof value.story==="string"&&value.story.length<=500&&!/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(value.status+value.story),fail);
 }
-export function shareMoment(s:Space,to:Pair,status:string,story:string,asset?:StoryAsset,rights?:AudienceRights,series?:Reel,pinned=false){
+export function shareMoment(s:Space,to:Pair,status:string,story:string,asset?:StoryAsset,rights?:AudienceRights,series?:Reel,pinned=false,cover?:Cover){
   const k=momentKey(to,true),now=Date.now();
-  const value={...(pinned?{pinned:true as const}:{}),issued:Math.max(now,(s.moments?.[k]?.issued??0)+1),status:status.trim(),story:story.trim(),...(asset?{asset}:{}),
+  const value={...(cover?{cover}:{}),...(pinned?{pinned:true as const}:{}),issued:Math.max(now,(s.moments?.[k]?.issued??0)+1),status:status.trim(),story:story.trim(),...(asset?{asset}:{}),
     ...(series?{series}:{}),...(rights&&(status.trim()||story.trim()||asset||series)?{access:{react:rights.react,reply:rights.reply,token:random()}}:{})};
   checkMoment(value,now);
   if(pinned)(s.pinUntil??={})[k]=storyEnd(value);

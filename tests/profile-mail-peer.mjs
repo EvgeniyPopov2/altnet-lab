@@ -4,7 +4,9 @@ import {createInterface} from "node:readline";
 import {strict as assert} from "node:assert";
 import {accountService as account} from "../ui/altnet-ui/src/core/identity/accountService";
 import {encodePack,inspectPack,unpack} from "../ui/altnet-ui/src/core/identity/artPack";
-import {transcribe} from "../ui/altnet-ui/src/core/security/cdr";
+import {execFileSync} from "node:child_process";
+import {cut} from "../ui/altnet-ui/src/core/identity/storyClip";
+import {storySource,storyCut,transcribe} from "../ui/altnet-ui/src/core/security/cdr";
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
 import {card,history} from "../ui/altnet-ui/src/core/identity/accountRoster";
 import {unwrapParcel} from "../ui/altnet-ui/src/core/mail/routeDelivery";
@@ -204,6 +206,23 @@ async function main(){
       const sync=()=>exchange(profile,me.deviceId,to,ctrl.signal,()=>1,new Set());
       const key=momentKey(to,n===1);
       const note=i=>"Только автору "+i;
+      const cover={title:"Кино",theme:3,icon:4};
+      const decode=buf=>{
+        // Headless analogue of Web Audio. Input has already passed the installed scanner.
+        const raw=execFileSync("/usr/bin/ffmpeg",["-nostdin","-v","error","-f","ogg","-i","pipe:0","-ar","24000","-ac","1","-f","s16le","pipe:1"],
+          {input:Buffer.from(buf),timeout:20000,maxBuffer:4*1024*1024});
+        return new Int16Array(raw.buffer,raw.byteOffset,raw.byteLength/2);
+      };
+      const verifySong=async file=>{
+        assert.equal(file.type,"audio/ogg");
+        const pcm=decode(await file.arrayBuffer());
+        assert(Math.abs(pcm.length-72000)<100);
+        for(let i=6000;i<=54000;i+=12000){
+          let crossings=0;
+          for(let j=i;j<i+12000;j++)if(pcm[j]<=0&&pcm[j+1]>0)crossings++;
+          assert(Math.abs(crossings*2-660)<10);
+        }
+      };
       if(action==="feedPublish"){
         assert.equal(n,1);
         if(series&&samples){
@@ -212,7 +231,11 @@ async function main(){
             {...blankSlide(),theme:2,text:"Второй кадр",seconds:3}];
           if(profile==="fast")slides[1].asset=sample("circle","video/webm");
           else await assert.rejects(prepareSeries(profile,{slides:[{...slides[1],asset:new File(["x"],"x",{type:"video/webm"})}],melody:0,volume:50},ctrl.signal));
-          prepared=await prepareSeries(profile,{slides,track:sample("music","audio/ogg"),melody:0,volume:35},ctrl.signal);
+          const pcm=decode(await storySource(sample("music","audio/mpeg")));
+          assert(pcm.length>=69*24000);
+          const chosen=await storyCut(new Blob([cut(pcm,{from:650,to:680,fade:2}).buffer]));
+          await verifySong(chosen);
+          prepared=await prepareSeries(profile,{slides,track:chosen,melody:0,volume:35},ctrl.signal);
           archived=(await account.storyArchive(profile,{op:"add",draft:prepared,status:"Встреча"})).items[0].id;
           const music=(await account.storyArchive(profile,{op:"add",draft:{slides:[{...blankSlide(),text:"Аудио"}],melody:0,volume:35,track:prepared.track},status:"Аудио"},true)).items[0];
           await account.storyArchive(profile,{op:"pin",id:music.id,pinned:true},true);
@@ -221,7 +244,7 @@ async function main(){
           await account.storyArchive(profile,{op:"pin",id:archived,pinned:true});
           assert(!JSON.stringify([...storage]).includes("Второй кадр"));
         }
-        await publishStory(profile,to,"Встреча",secret,undefined,ctrl.signal,{react:index===0,reply:true},undefined,prepared,!!series);
+        await publishStory(profile,to,"Встреча",secret,undefined,ctrl.signal,{react:index===0,reply:true},undefined,prepared,!!series,series?cover:undefined);
         await sync();
       }else if(action==="feedOffline"){
         assert.equal(n,2);
@@ -229,7 +252,7 @@ async function main(){
         assert(snapshot.offlineStories[key].ready&&m.pinned);
         const read=a=>readStory(profile,to,a,false,ctrl.signal);
         assert.equal((await read(m.series.slides[0].asset)).type,"image/png");
-        assert.equal((await read(m.series.track)).type,"audio/ogg");
+        assert.deepEqual(m.cover,cover);await verifySong(await read(m.series.track));
         if(profile==="fast")assert.equal((await read(m.series.slides[1].asset)).type,"video/webm");
       }else if(action==="feedAnswer"){
         if(series)await account.deviceSpace(profile,s=>{s.cacheStories=true;});
@@ -247,7 +270,7 @@ async function main(){
           if(n===0){
             const read=a=>readStory(profile,to,a,false,ctrl.signal);
             assert.equal((await read(firstAsset)).type,"image/png");
-            assert.equal((await read(track)).type,"audio/ogg");
+            assert.deepEqual(m.cover,cover);await verifySong(await read(track));
             if(profile==="fast")assert.equal((await read(slides[1].asset)).type,"video/webm");
             else assert.equal(slides[1].asset,undefined);
           }

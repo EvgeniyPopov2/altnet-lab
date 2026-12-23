@@ -187,7 +187,7 @@ export async function prepareAttachment(file: File, transfer=false): Promise<Cdr
 
 // Изолированный процесс получает только данные, без имени и пути. Повторно
 // проверяем сеанс после каждого перехода между приложением и службой.
-async function processMedia(file:Blob,kind:MediaKind|"transcribe"){
+async function processMedia(file:Blob,kind:MediaKind|"transcribe"|"music-source"|"music-cut"){
   const bridge=workspaceRecords();
   if(!bridge?.linuxSites)throw new CdrError("SCAN_UNAVAILABLE","Нужен установленный клиент Ubuntu.");
   if(!file.size||file.size>DEFAULT_MAX_UPLOAD_BYTES)
@@ -210,9 +210,21 @@ async function processMedia(file:Blob,kind:MediaKind|"transcribe"){
 }
 const storyReady=new WeakSet<File>();
 export function checkedStory(file:File){if(!storyReady.has(file))return false;requireCleanAttachment(file);return true;}
-export async function prepareMessage(file:Blob,kind:MediaKind){
+export async function storySource(file:Blob){
+  const {result,session}=await processMedia(file,"music-source");
+  session.throwIfAborted();
+  if(String.fromCharCode(...new Uint8Array(result,0,4))!=="OggS")throw Error();
+  return result;
+}
+export function storyCut(pcm:Blob){
+  return checkedRecording(pcm,"voice",true);
+}
+export function prepareMessage(file:Blob,kind:MediaKind){
+  return checkedRecording(file,kind,false);
+}
+async function checkedRecording(file:Blob,kind:MediaKind,cut:boolean){
   if(!isMedia(kind))throw Error();
-  const {result,session}=await processMedia(file,kind);
+  const {result,session}=await processMedia(file,cut?"music-cut":kind);
   session.throwIfAborted();
   checkMedia(kind,result);
   const clean=new File([result],"altnet."+extension(kind),{type:mediaTypes[kind],lastModified:0});

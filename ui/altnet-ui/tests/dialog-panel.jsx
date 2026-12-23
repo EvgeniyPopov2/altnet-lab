@@ -4,6 +4,7 @@ import {createRoot} from "react-dom/client";
 import {accountService as account,AccountService} from "../src/core/identity/accountService";
 import {enqueue,receive} from "../src/core/identity/dialog";
 import {bytes,random} from "../src/core/identity/accountCrypto";
+import {ProfileCard} from "../src/components/identity/ProfileCard";
 import StoryFeed from "../src/components/identity/StoryFeed";
 import DirectChat from "../src/components/identity/DirectChat";
 import MotionLibrary from "../src/components/identity/MotionLibrary";
@@ -28,7 +29,7 @@ async function fixture(){
   const to={contact:peer.id,device:peer.deviceId};
   await account.deviceSpace(profile,(s,origin)=>{
     const id=random();
-    receive(s,origin,to,bytes(JSON.stringify({v:1,through:0,receipt:"",moment:{status:"Слушаю музыку",story:"Собираю плейлист для ночного эфира",issued:Date.now(),access:{token:random(),react:true,reply:true}},items:[
+    receive(s,origin,to,bytes(JSON.stringify({v:1,through:0,receipt:"",moment:{pinned:true,cover:{title:"Эфир",theme:1,icon:5},status:"Слушаю музыку",story:"Собираю плейлист для ночного эфира",issued:Date.now(),access:{token:random(),react:true,reply:true}},items:[
       {id,seq:1,kind:"text",text:"Собираемся сегодня в Эфире?",time:Date.now()-62000,target:""}
     ]})));
     enqueue(s,origin,to,{kind:"text",text:"Да, подключусь к восьми!",target:id});
@@ -43,6 +44,9 @@ async function fixture(){
       <MotionLibrary profile={profile} busy={false} pick={pick}/>
     </div>
     <PersonalStickers profile={profile} busy={false} pick={pick}/><output/>
+    <ProfileCard profile={profile} person={account.getSnapshot().profiles.fast} mode="self"/>
+    <ProfileCard profile={profile} person={peer} mode="contact"/>
+    <ProfileCard profile={profile} person={peer} mode="preview"/>
   </section>);
 }
 fixture().catch(e=>{document.body.dataset.error=e.name;throw e;});
