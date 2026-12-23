@@ -1,7 +1,5 @@
-// ui/altnet-ui/src/core/content/cid.ts
-// CID (MVP мок): делаем вид "CIDv1", но по факту это sha256-хэш.
-// В дальнейшем заменим на multiformats + реальный CIDv1.
-
+// Внутренний идентификатор очищенного вложения. Формат совместим с архивом
+// сообщений и не предназначен для адресации блоков IPFS.
 import {requireCleanAttachment} from "../security/cdr";
 
 export type CID = string;

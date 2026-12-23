@@ -50,10 +50,9 @@ async function localImage(src: string): Promise<string> {
   return data;
 }
 
-type Props = { doc: Doc; setDoc: Dispatch<SetStateAction<Doc>>; onChangeProject: () => void; theme: "light" | "dark" };
+type Props = { open:boolean; setOpen:(value:boolean)=>void; doc: Doc; setDoc: Dispatch<SetStateAction<Doc>>; onChangeProject: () => void; theme: "light" | "dark" };
 
-export default function ShowcaseGallery({ doc, setDoc, onChangeProject, theme }: Props) {
-  const [open, setOpen] = useState(false);
+export default function ShowcaseGallery({ open, setOpen, doc, setDoc, onChangeProject, theme }: Props) {
   const [query, setQuery] = useState("");
   const [featuredOnly, setFeaturedOnly] = useState(false);
   const [selected, setSelected] = useState<ShowcaseTemplate>(() => SHOWCASE_TEMPLATES.find(item => item.showcaseStyle) ?? SHOWCASE_TEMPLATES[0]);

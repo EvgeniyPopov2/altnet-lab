@@ -1,10 +1,11 @@
+import SoundPreview from "./SoundPreview";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import "./voiceVideoSettings.css";
 import { AudioLines, Lock, Mic, Video, Wrench, Music2, X } from "lucide-react";
 import { clearDismissedKeys } from "../../core/security/storage";
 import type { PrivacyProfile } from "../../core/policy/types";
-import { useVoiceVideoSettings, type DuckingMode, type InputProcessingProfile, type VoiceInputMode } from "../../core/settings/voiceVideo";
+import { useVoiceVideoSettings, type InputProcessingProfile, type VoiceInputMode } from "../../core/settings/voiceVideo";
 import { useRtcAudioConfig } from "../../core/rtc/audio";
 import { useMediaDevices } from "../../core/media/useMediaDevices";
 import { useMicTest } from "../../core/media/useMicTest";
@@ -31,17 +32,6 @@ function tabTitle(t: TabKey): string {
       return "Звуки";
     case "debug":
       return "Отладка";
-  }
-}
-
-function duckingTitle(m: DuckingMode): string {
-  switch (m) {
-    case "off":
-      return "Выкл";
-    case "when_i_speak":
-      return "Когда я говорю";
-    case "when_others_speak":
-      return "Когда другие говорят";
   }
 }
 
@@ -187,8 +177,9 @@ function RadioCard({
 
 export default function VoiceVideoSettingsModal({ open, profile, onClose }: Props) {
   const [tab, setTab] = useState<TabKey>("voice");
-  const [vv, patchVv, resetVv] = useVoiceVideoSettings(profile);
-  const [audio, patchAudio, resetAudio] = useRtcAudioConfig(profile);
+  const [notice,setNotice]=useState("");
+  const [vv, patchVv, resetVv, saveError] = useVoiceVideoSettings(profile);
+  const [audio, patchAudio, resetAudio, audioError] = useRtcAudioConfig(profile);
   // Реальный тест микрофона (WebAudio + getUserMedia).
   const [testing, setTesting] = useState(false);
   const monitorAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -247,7 +238,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
     if (!open || profile !== "fast" || tab !== "video") setVideoTesting(false);
   }, [open, profile, tab]);
 
-  // Захват hotkey (мок)
+
   const [capturingHotkey, setCapturingHotkey] = useState(false);
   useEffect(() => {
     if (!capturingHotkey) return;
@@ -290,7 +281,6 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
 
   const applyProcProfile = (p: InputProcessingProfile) => {
     patchVv({ inputProcessingProfile: p });
-    // Маппинг на текущий аудио-конфиг. В проде это будет связка с AudioWorklet/WASM.
     if (p === "isolation") {
       patchAudio({ preset: "balanced", aec: true, agc: true });
     }
@@ -322,10 +312,12 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
         })}
       </nav>
       <div key={tab} className="vv-content" aria-label={tabTitle(tab)}>
+                {(saveError||audioError)&&<p role="alert">Настройки устройства не сохранены. Проверьте доступ к локальному хранилищу.</p>}
                 {tab === "voice" && (
                   <div className="space-y-6">
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                       <div className="space-y-4">
+                        <p>Для локальной проверки микрофона и динамиков. Быстрый «Эфир» также использует выбранный режим шумоподавления.</p>
                         <SectionTitle>Устройство ввода</SectionTitle>
                         <select
                           aria-label="Устройство ввода"
@@ -462,13 +454,13 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                         <RadioCard
                           active={vv.inputProcessingProfile === "isolation"}
                           title="Изоляция голоса"
-                          subtitle="Только ваш голос: AltNet приглушит лишний шум (мок)"
+                          subtitle="Сбалансированное шумоподавление"
                           onClick={() => applyProcProfile("isolation")}
                         />
                         <RadioCard
                           active={vv.inputProcessingProfile === "studio"}
                           title="Студия"
-                          subtitle="Чистый звук: открытый микрофон без обработки (мок)"
+                          subtitle="Без шумоподавления и усиления"
                           onClick={() => applyProcProfile("studio")}
                         />
                         <RadioCard
@@ -509,12 +501,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                                 onChange={(v) => patchAudio({ agc: v })}
                                 label="Автогромкость (AGC)"
                               />
-                              <Switch
-                                checked={audio.dtx}
-                                onChange={(v) => patchAudio({ dtx: v })}
-                                label="DTX (экономия при тишине)"
-                                hint="В UI уже есть, реальная интеграция в медиа‑пайплайн — позже"
-                              />
+
                             </div>
                           </div>
 
@@ -614,44 +601,6 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                       )}
                     </div>
 
-                    <details className="rounded-xl border border-white/10 bg-white/5 p-4">
-                      <summary className="cursor-pointer select-none text-sm font-semibold text-white/80">Расширенные</summary>
-                      <div className="mt-3 space-y-4">
-                        <Switch
-                          checked={vv.highPriorityPackets}
-                          onChange={(v) => patchVv({ highPriorityPackets: v })}
-                          label="Включить пакеты с высоким приоритетом"
-                          hint="Мок: позже это будет DSCP/QoS. Может конфликтовать с некоторыми роутерами/провайдерами."
-                        />
-
-                        <div>
-                          <div className="text-sm text-white/80">Глобальное приглушение звука (ducking)</div>
-                          <div className="mt-1 grid grid-cols-1 md:grid-cols-3 gap-2">
-                            {([
-                              "off",
-                              "when_i_speak",
-                              "when_others_speak",
-                            ] as DuckingMode[]).map((m) => (
-                              <button
-                                key={m}
-                                type="button"
-                                aria-pressed={vv.ducking === m}
-                                onClick={() => patchVv({ ducking: m })}
-                                className={[
-                                  "rounded-lg border px-3 py-2 text-sm transition",
-                                  vv.ducking === m ? "border-indigo-500/40 bg-indigo-500/10 text-white" : "border-white/10 bg-white/5 text-white/70 hover:bg-white/10 hover:text-white",
-                                ].join(" ")}
-                              >
-                                {duckingTitle(m)}
-                              </button>
-                            ))}
-                          </div>
-                          <div className="mt-1 text-[11px] text-white/50">
-                            Как в Discord: приглушаем звук других приложений, когда кто-то говорит.
-                          </div>
-                        </div>
-                      </div>
-                    </details>
                   </div>
                 )}
 
@@ -670,7 +619,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                         value={vv.cameraDeviceId}
                         disabled={!media.supported}
                         onChange={(e) => patchVv({ cameraDeviceId: e.target.value })}
-                        /* мок */
+
 
                         className={[
                           "w-full rounded-xl border px-3 py-2 text-sm outline-none",
@@ -751,39 +700,14 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                   </div>
                 )}
 
-                {tab === "soundboard" && (
-                  <div className="space-y-4">
-                    <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-                      <div className="text-sm font-semibold text-white/85">Звуковая панель (мок)</div>
-                      <div className="mt-1 text-sm text-white/60">
-                        Здесь будет локальная коллекция клипов/эмодзи звука (CID‑вложения). На MVP — только UI.
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {["Airhorn", "Clap", "Bruh", "Laser"].map((x) => (
-                        <button
-                          key={x}
-                          type="button"
-                          className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-left hover:bg-white/10"
-                          onClick={() => {
-                            /* мок */
-                          }}
-                        >
-                          <div className="text-sm font-semibold text-white/80">{x}</div>
-                          <div className="mt-0.5 text-[11px] text-white/50">Нажмите, чтобы воспроизвести (мок)</div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                {tab==="soundboard"&&<SoundPreview key={profile} device={vv.outputDeviceId} volume={vv.outputVolume}/>}
 
                 {tab === "debug" && (
                   <div className="space-y-4">
                     <div className="rounded-xl border border-white/10 bg-white/5 p-4">
                       <div className="text-sm font-semibold text-white/85">Диагностика</div>
                       <div className="mt-1 text-sm text-white/60">
-                        Здесь соберём полезные флаги и состояние медиа‑пайплайна. Сейчас — снимок настроек (UI‑мок).
+                        Устройства ввода · {inputDevices.length} · Вывода · {outputDevices.length} · Камеры · {cameraDevices.length}
                       </div>
                     </div>
 
@@ -793,9 +717,9 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                         <li>Профиль: <span className="text-white/85">{profileTitle(profile)}</span></li>
                         <li>Ввод: <span className="text-white/85">{modeTitle(vv.inputMode)}</span></li>
                         <li>Профиль обработки: <span className="text-white/85">{procTitle(vv.inputProcessingProfile)}</span></li>
-                        <li>NS preset: <span className="text-white/85">{audio.preset}</span> · AEC: {audio.aec ? "on" : "off"} · AGC: {audio.agc ? "on" : "off"} · DTX: {audio.dtx ? "on" : "off"}</li>
+                        <li>NS preset: <span className="text-white/85">{audio.preset}</span> · AEC: {audio.aec ? "on" : "off"} · AGC: {audio.agc ? "on" : "off"}</li>
                         <li>Видео · <span className="text-white/85">только в быстром профиле</span></li>
-                        <li>QoS: <span className="text-white/85">{vv.highPriorityPackets ? "high-priority" : "обычно"}</span> · Ducking: {duckingTitle(vv.ducking)}</li>
+
                       </ul>
                     </div>
 
@@ -817,20 +741,20 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                       <button
                         type="button"
                         className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white/80 hover:bg-white/15"
-                        onClick={() => clearDismissedKeys()}
-                        title="Сбросить локальные dedupe/скрытия Security Coach"
+                        onClick={() => setNotice(clearDismissedKeys()?"Подсказки восстановлены.":"Не удалось восстановить подсказки.")}
+                        title="Снова показывать подсказки безопасности"
                       >
                         Сбросить скрытые подсказки
                       </button>
+                      <p role="status">{notice}</p>
 
                     </div>
 
                     <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-                      <div className="text-sm font-semibold text-white/85">Заметки по “реальному” внедрению</div>
+                      <div className="text-sm font-semibold text-white/85">Что применяется в звонках</div>
                       <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-white/70">
-                        <li>Следующий шаг: getUserMedia → реальный тест микрофона/камеры + применение AEC/NS/AGC constraints.</li>
-                        <li>VAD: WebAudio анализ энергии/RMS + порог из этой вкладки.</li>
-                        <li>PTT: привязка hotkey → включение/отключение audioTrack.enabled.</li>
+                        <li>Клавиша передачи речи, чувствительность, эхо и громкость здесь настраиваются для локальной проверки.</li>
+
                         <li>В нативном Эфире режимы «Сбалансированное» и «Сильное» очищают микрофон на устройстве. В режиме «Музыка» сохраняется исходный звук.</li>
                       </ul>
                     </div>

@@ -16,11 +16,11 @@ import {GroupAlerts} from "./screens/GroupAlerts";
 import {groups} from "./core/communities/groups";
 import {CommunityRoom} from "./screens/Community";
 import ExploreDiscover from "./screens/ExploreDiscover";
-import type { DmContact } from "./screens/Messages";
-const Messages = lazy(() => import("./screens/Messages"));
+
+
 import type { ServerItem } from "./screens/Servers";
 const VideoHub = lazy(() => import("./screens/VideoHub"));
-const Servers = lazy(() => import("./screens/Servers"));
+
 import SecurityCenter from "./screens/SecurityCenter";
 import Reputation from "./screens/Reputation";
 import ProfileMail from "./screens/ProfileMail";
@@ -40,7 +40,7 @@ import { pushSecurityEvent } from "./core/security/bus";
 import { dismiss, isDismissed } from "./core/security/storage";
 import { usePanicMode } from "./core/security/usePanicMode";
 import { SecurityCoachHost } from "./components/security/SecurityCoachHost";
-import CallWindow, { type CallWindowModel } from "./components/rtc/CallWindow";
+
 import VoiceVideoSettingsModal from "./components/settings/VoiceVideoSettingsModal";
 import { accountService } from "./core/identity/accountService";
 import IdentityPanel, { IdentityWelcome } from "./components/identity/IdentityPanel";
@@ -68,13 +68,9 @@ type RailView = "global" | "messages" | "servers";
 type SiteSurface = "browser" | "builder";
 
 // Ссылка выбирает только начальный экран. Сетевые команды из адреса не принимаются.
-function readChannelLink() {
-  const match = /^#section\/servers\/(wt|altdev|mid|cheb)\/([a-z]{1,16})$/.exec(window.location.hash);
-  return match ? { serverId: match[1], channelId: match[2] } : null;
-}
 
 function entrySection(): Section | SiteSurface {
-  if (readChannelLink()) return "servers";
+  if (window.location.hash.startsWith("#section/servers/")) return "servers";
   switch (window.location.hash) {
     case "#section/messages": return "messages";
     case "#section/servers": return "servers";
@@ -161,7 +157,7 @@ export default function App() {
   const [appearance, selectAppearance, accent, selectAccent] = useAppearance();
   const themeDialog = useRef<HTMLDialogElement>(null);
   const reducedMotion = useReducedMotion();
-  // Выбор профиля пока не управляет транспортом, но открытые вкладки не смешиваются.
+
   const [profile, setProfile] = usePrivacyProfile();
   const account = useSyncExternalStore(accountService.subscribe,accountService.getSnapshot);
   const [backup,setBackup] = useState<RecoveryKit|null>(null);
@@ -211,8 +207,8 @@ export default function App() {
   }
   const [qsOpen, setQsOpen] = useState(false);
   const [voiceVideoOpen, setVoiceVideoOpen] = useState(() => window.location.hash === "#section/av-settings");
-  const [channelLink, setChannelLink] = useState(readChannelLink);
-  const channelLinkHandled = useCallback(() => setChannelLink(null), []);
+
+
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [dmSearch, setDmSearch] = useState("");
   const [screening,watch]=useState<import("./core/communities/cinema").WatchRequest>();
@@ -225,11 +221,10 @@ export default function App() {
     function followSectionLink() {
       if (location.hash && !location.hash.startsWith("#section/")) return;
       const next = entrySection();
-      const channel = readChannelLink();
-      setChannelLink(channel);
-      if (channel) setSelectedServerId(channel.serverId);
+
       setMobilePanelOpen(false);
       setVoiceVideoOpen(location.hash === "#section/av-settings");
+      if (location.hash.startsWith("#section/servers/"))setDestinations({});
       if (next === "browser" || next === "builder") { setSiteSurface(next); return; }
       setSiteSurface(null);
       setRail(next === "messages" || next === "servers" ? next : "global");
@@ -258,100 +253,10 @@ export default function App() {
   // === Паника (локальный fail-closed режим) ===
   const [panic, setPanic] = usePanicMode();
 
-  // === Глобальное окно звонка (UI) ===
-  const [call, setCall] = useState<CallWindowModel | null>(null);
-
-  const openCall = (next: CallWindowModel) => {
-    if (panic) {
-      SecurityCoach.deniedByPolicy({
-        ok: false,
-        code: "PANIC_MODE",
-        title: "Действие заблокировано",
-        message: "Паника включена: звонки заблокированы (fail-closed).",
-        details: ["Выключите «Панику», чтобы продолжить."],
-      });
-      return;
-    }
-
-    if (call) {
-      SecurityCoach.deniedByPolicy({
-        ok: false,
-        code: "CALL_ALREADY_ACTIVE",
-        title: "Уже есть активный звонок",
-        message:
-          "Сейчас поддерживаем один звонок за раз. Завершите текущий звонок, чтобы начать новый.",
-        details: ["Если звонок «завис» — нажмите «Завершить» в окне звонка."],
-      });
-      return;
-    }
-
-    setCall(next);
-  };
-
-  useEffect(() => {
-    if (panic && call) {
-      setCall(null);
-      SecurityCoach.deniedByPolicy({
-        ok: false,
-        code: "CALL_ENDED_BY_PANIC",
-        title: "Звонок завершён",
-        message: "Паника включена: текущий звонок завершён и сетевые действия заблокированы.",
-        details: ["Выключите «Панику», когда будете готовы продолжить."],
-      });
-    }
-  }, [panic, call]);
-
-  // Данные (моки)
-  const dmList: DmContact[] = useMemo(
-    () => [
-      {
-        id: "henk",
-        callsign: "air",
-        title: "Henk",
-        subtitle: "в сети • 5 мин назад",
-        caps: { contactId: "henk", supportsAnon: true, supportsFast: true },
-      },
-      {
-        id: "valerych",
-        callsign: "walk",
-        title: "Валерыч",
-        subtitle: "anon-only • не в сети",
-        caps: { contactId: "valerych", supportsAnon: true, supportsFast: false },
-      },
-      {
-        id: "crystal",
-        callsign: "sonya",
-        title: "Crystallick",
-        subtitle: "fast-only • новое: 3",
-        caps: { contactId: "crystal", supportsAnon: false, supportsFast: true },
-      },
-      {
-        id: "dencoldgrey",
-        callsign: "leo",
-        title: "dencoldgrey",
-        subtitle: "Пишет…",
-        caps: { contactId: "dencoldgrey", supportsAnon: true, supportsFast: true },
-      },
-      {
-        id: "curdone",
-        callsign: "maya",
-        title: "Curd_one",
-        subtitle: "AFK",
-        caps: { contactId: "curdone", supportsAnon: true, supportsFast: true },
-      },
-    ],
-    []
-  );
-
-  const examples: ServerItem[] = useMemo(
-    () => [
-      { id: "wt", callsign: "studio-main", title: "War Thunder", subtitle: "Пример · текст/голос" },
-      { id: "cheb", callsign: "studio-library", title: "Cheburashka Lab", subtitle: "Пример · вики/файлы" },
-      { id: "altdev", callsign: "studio-notes", title: "AltNet Dev", subtitle: "Пример · вики/чат" },
-      { id: "mid", callsign: "me", title: "Midjourney", subtitle: "Пример · image-gen" },
-    ],
-    []
-  );
+  const available=!panic && account.status==="unlocked";
+  const dmList=available ? (trusted??[]).map(person=>({
+    id:person.id,title:person.displayName,subtitle:person.callsign,person,
+  })) : [];
 
   const communities=useCommunities(account,profile,panic);
   const groupList=communities.owner&&communities.channels.state?groups(communities.owner,communities.channels.state):[];
@@ -364,17 +269,24 @@ export default function App() {
   if(screening&&(!communities.owner||screening.scope!==communities.scope||panic))watch(undefined);
   const serverList:ServerItem[]=communities.owner?communities.rows.filter(row=>row.joined).map(row=>({
     id:row.id,title:row.name,subtitle:row.mine?"Мой сервер":row.person.callsign,community:row,
-  })):examples;
-  const [selectedDmId, setSelectedDmId] = useState<string>(dmList[0]?.id ?? "henk");
-  const [selectedServerId, setSelectedServerId] = useState<string>(() => readChannelLink()?.serverId ?? "");
-
-  const selectedDm = useMemo(
-    () => dmList.find((d) => d.id === selectedDmId) ?? dmList[0],
-    [dmList, selectedDmId]
-  );
-
-  const selectedServer=serverList.find(s=>s.id===selectedServerId) ??
-    examples.find(s=>s.id===selectedServerId) ?? (selectedServerId.includes(":")?undefined:serverList[0]);
+  })):[];
+  // Keep the last destination only within the unlocked profile and device.
+  const [destinations,setDestinations]=useState<Record<string,string>>({});
+  const selectedServerId=destinations[communities.scope];
+  const setSelectedServerId=useCallback((id:string)=>{
+    const scope=communities.scope;
+    if(scope)setDestinations(previous=>({...previous,[scope]:id}));
+  },[communities.scope]);
+  const selectedServer=serverList.find(s=>s.id===selectedServerId);
+  useEffect(()=>{
+    setTrustedDmId(null);
+    if(panic||account.status!=="unlocked")setDestinations({});
+    setServerSearch("");
+    setDmSearch("");
+    setQsOpen(false);
+    visitChannel(undefined);
+    watch(undefined);
+  },[profile,account.status,panic]);
 
   // Заголовок шапки
   const headerTitle = useMemo(() => {
@@ -443,8 +355,8 @@ export default function App() {
   }
   function showConversation(id: string) {
     openMessages();
-    setTrustedDmId(null);
-    setSelectedDmId(id);
+    setTrustedDmId(id);
+
     setMobilePanelOpen(false);
   }
 
@@ -527,16 +439,13 @@ export default function App() {
         severity: "warning",
         code: "PANIC_SECURITY_CENTER",
         title: "Паника включена",
-        message:
-          "Сеть отключена (fail-closed). Рекомендуем открыть Security Center: проверить устройства, отозвать неизвестные и выполнить ротацию.",
-        details: [
-          "Это подсказка UI (мок). В проде она будет запускаться по сигналам TAL/crypto и состоянию доверия устройств.",
-          "Ротация ключей/сессий не спасает, если скомпрометирован корень доверия — в этом случае требуется отзыв устройства.",
-        ],
+        message: "Действия клиента приостановлены. Проверьте устройства профиля в центре безопасности.",
+        details: ["Для полной изоляции отключите сеть в операционной системе."],
+
         dedupeKey,
         ttlMs: 15000,
         actions: [
-          { label: "Открыть Security Center", kind: "primary", onClick: () => openSecurityCenter() },
+          { label: "Открыть центр безопасности", kind: "primary", onClick: () => openSecurityCenter() },
           { label: "Не показывать снова", kind: "ghost", onClick: () => dismiss(dedupeKey) },
         ],
       });
@@ -556,7 +465,8 @@ export default function App() {
       { id: "s:security", kind: "section", label: "Центр безопасности", action: openSecurityCenter },
       { id: "s:profile", kind: "section", label: "Профиль", action: openProfile },
 
-      ...dmList.map(dm => ({ id: "dm:" + dm.id, kind: "dm" as const, label: dm.title, hint: "Личные сообщения", action: () => showConversation(dm.id) })),
+      ...dmList.map(dm => ({ id: "dm:" + dm.id, kind: "dm" as const, label: dm.title, hint: dm.subtitle, action: () => showConversation(dm.id) })),
+      ...groupList.map(group=>({id:groupPrefix+group.id,kind:"dm" as const,label:group.name,hint:"Группа",action:()=>openGroup(group.id)})),
       ...serverList.map(server => ({ id: "sv:" + server.id, kind: "server" as const, label: server.title, hint: server.subtitle, action: () => showServer(server.id) })),
     ];
 
@@ -669,29 +579,16 @@ export default function App() {
                 {(person,subtitle)=><ListItem key={person.id} person={person} title={person.displayName} subtitle={subtitle} active={trustedDmId===person.id}
                   onClick={()=>{setTrustedDmId(person.id);setSection("messages");setMobilePanelOpen(false);}}/>}
               </DialogList>}
-              {!!trusted?.length&&<div className="text-xs text-white/60 px-2 py-2">Примеры · только на устройстве</div>}
-              {dmList.filter((d) => d.title.toLocaleLowerCase("ru-RU").includes(dmSearch.trim().toLocaleLowerCase("ru-RU"))).map((d) => (
-                <ListItem
-                  key={d.id}
-                  title={d.title}
-                  callsign={d.callsign}
-                  subtitle={d.subtitle}
-                  active={!trustedDm&&!groupKey && selectedDmId === d.id}
-                  onClick={() => {
-                    setTrustedDmId(null);
-                    setSelectedDmId(d.id);
-                    setSection("messages");
-                    setMobilePanelOpen(false);
-                  }}
-                />
-              ))}
+              {!trusted?.length&&<button type="button" className="cm-btn" onClick={openProfile}>
+                {available?"Добавить контакт":"Открыть профиль"}</button>}
+
             </div>
           </div>
         )}
 
         {rail === "servers" && (
           <div className="flex flex-col h-full px-3">
-            <div className="text-xs text-white/60 px-2 mb-2">{communities.owner?"Мои серверы":"Примеры серверов"}</div>
+            <div className="text-xs text-white/60 px-2 mb-2">Мои серверы</div>
             <button type="button" className="cm-btn cm-find" data-server-discover onClick={openExplore}><Compass size={17}/> Путешествия</button>
             <div className="rounded-xl bg-white/5 border border-white/10 p-2 mb-2">
               <input
@@ -712,6 +609,7 @@ export default function App() {
                   subtitle={s.subtitle}
                   active={selectedServer?.id === s.id}
                   onClick={() => {
+                    visitChannel(undefined);
                     setSelectedServerId(s.id);
                     setSection("servers");
                     setMobilePanelOpen(false);
@@ -808,11 +706,11 @@ export default function App() {
             <VideoHub key={communities.scope} profile={profile} initialTag={videoTag} initialTab={mediaTab}
               visible={section==="video"&&!siteSurface} hub={communities} request={screening}
               travel={section==="explore"?controls=><ExploreDiscover key={communities.scope} hub={communities}
-                media={{...controls,lookup:travelLookup?.scope===communities.scope?{cid:travelLookup.cid,done:()=>setTravelLookup(undefined)}:undefined}} onSite={openSharedSite} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>:undefined}
-              consume={()=>watch(undefined)} servers={[...serverList,...examples]} back={showServer} openProfile={openProfile}/>
+                media={{...controls,lookup:travelLookup?.scope===communities.scope?{cid:travelLookup.cid,done:()=>setTravelLookup(undefined)}:undefined}} onSite={openSharedSite} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} openProfile={openProfile}/>:undefined}
+              consume={()=>watch(undefined)} servers={serverList} back={showServer} openProfile={openProfile}/>
           </Suspense>}
           {communities.owner&&<GroupAlerts key={communities.scope} hub={communities} open={(id,g)=>g?openGroup(id):showServer(id)}/>}
-          <AnimatePresence mode="wait">
+          <AnimatePresence key={profile+account.status+panic} mode="wait">
             <motion.main
               ref={sectionFrame}
               style={(section==="mail"||section==="video"||section==="explore"&&!!communities.owner) && !panic && account.status==="unlocked" && account.profiles ? {display:"none"} : undefined}
@@ -824,22 +722,19 @@ export default function App() {
               transition={{ duration: 0.18 }}
             >
               {section === "feed" && <IdentityWelcome status={account.status} open={openProfile}/>}
-              {section === "feed" && <WorkspaceHome contacts={dmList} servers={serverList} profile={profile} panic={panic}
+              {section === "feed" && <WorkspaceHome key={profile+account.status+panic} available={available} contacts={dmList} servers={serverList} profile={profile} panic={panic}
                 openDm={showConversation} openServer={showServer} explore={openExplore} openProfile={openProfile} security={openSecurityCenter} changeProfile={setProfile}/>}
 
               {section === "messages" && !panic && trustedDm && <div className="an-preferences"><VerifiedContact key={profile+trustedDm.id} contact={trustedDm} profile={profile} onOpenSite={openSharedSite}/></div>}
               {section==="messages"&&groupKey&&<GroupChat key={groupPrefix+groupKey} hub={communities} row={group} creating={groupKey==="new"} open={openGroup}/>}
-              {section === "messages" && selectedDm && !trustedDm && !groupKey && (
-                <Suspense fallback={<div role="status" className="p-4 text-sm">Открываем раздел…</div>}>
-                <Messages
-                  profile={profile}
-                  dm={selectedDm}
-                  onOpenSite={openSharedSite}
-                  onStartCall={openCall}
-                  onOpenVoiceVideoSettings={() => setVoiceVideoOpen(true)}
-                />
-                </Suspense>
-              )}
+              {section==="messages" && (panic||(!trustedDm&&!groupKey)) &&
+                <div className="an-explore cm-empty" data-dialog-empty>
+                  <h1>{panic?"Беседы приостановлены":dmList.length||groupList.length?"Выберите беседу":"Ваши беседы"}</h1>
+                  <p>{panic?"Проверьте режим паники в центре безопасности.":!available?"Откройте профиль для переписки.":"Добавьте контакт по приглашению или откройте группу из списка."}</p>
+                  <button type="button" className="cm-btn cm-primary" onClick={panic?openSecurityCenter:openProfile}>
+                    {panic?"Центр безопасности":available?"Добавить контакт":"Открыть профиль"}</button>
+                  {!!communities.owner&&<button type="button" className="cm-btn" onClick={()=>openGroup("new")}>Новая группа</button>}
+                </div>}
 
               {section==="servers"&&!selectedServer&&<div className="an-explore cm-empty"><Compass size={32}/>
                 <h1>{serverList.length?"Выберите сервер":"Мои серверы"}</h1>
@@ -851,33 +746,22 @@ export default function App() {
                 watch={r=>{watch(r);openVideo(r.server);}} row={selectedServer.community} hub={communities} explore={openExplore} video={()=>openVideo(selectedServer.id)}
                 contact={()=>{setTrustedDmId(selectedServer.community!.person.id);openMessages();setMobilePanelOpen(false);}}
                 site={openSharedSite}/>}
-              {section === "servers" && selectedServer && !selectedServer.community && (
-                <Suspense fallback={<div role="status" className="p-4 text-sm">Открываем раздел…</div>}>
-                <Servers
-                  profile={profile}
-                  server={selectedServer}
-                  onVideo={() => openVideo(selectedServer.id)}
-                  channelLink={channelLink}
-                  onChannelLinkHandled={channelLinkHandled}
-                  onOpenSite={openSharedSite}
-                  onStartCall={openCall}
-                  onOpenVoiceVideoSettings={() => setVoiceVideoOpen(true)}
-                />
-                </Suspense>
-              )}
 
               {section === "video" && !communities.owner && !siteSurface && <Suspense fallback={<p role="status">Открываем видео…</p>}>
                 {panic?<p>Просмотр остановлен в режиме «Паника».</p>:
                   <VideoHub initialTab={mediaTab} key={profile+videoTag+mediaTab+account.profiles?.[profile].id} profile={profile} initialTag={videoTag}
-                    servers={communities.owner?[...serverList,...examples]:examples} back={showServer} openProfile={openProfile}/>}
+                    servers={serverList} back={showServer} openProfile={openProfile}/>}
               </Suspense>}
-              {section === "explore" && !communities.owner && <ExploreDiscover key={communities.scope} hub={communities} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>}
+              {section === "explore" && !communities.owner && <ExploreDiscover key={communities.scope} hub={communities} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} openProfile={openProfile}/>}
 
-              {section === "mail" && <p role="status">Для доступа к почте разблокируйте профиль AltNet.</p>}
+              {section==="mail" && !available && <div className="an-explore cm-empty">
+                <p role="status">{panic?"Почта приостановлена в режиме паники.":"Для доступа к почте откройте профиль AltNet."}</p>
+                <button type="button" className="cm-btn" onClick={panic?openSecurityCenter:openProfile}>{panic?"Центр безопасности":"Открыть профиль"}</button>
+              </div>}
 
               {section === "reputation" && <Reputation key={profile} profile={profile} />}
 
-              {section === "security" && <SecurityCenter />}
+              {section === "security" && <SecurityCenter key={profile+account.status} profile={profile} account={account} openProfile={openProfile} />}
 
               {section === "profile" && <div className="an-preferences">
                 <IdentityPanel account={account} profile={profile} changeProfile={setProfile} invitation={invitation} onOpenSite={openSharedSite}
@@ -896,7 +780,7 @@ export default function App() {
                   <button className="an-pref-row" type="button" onClick={() => setVoiceVideoOpen(true)}><Mic size={19}/><span><b>Голос и видео</b><small>Микрофон, камера и режим ввода</small></span><ArrowRight size={16}/></button>
                 </section>
                 <section className="an-pref-section"><header><ShieldCheck size={21}/><h2>Безопасность</h2></header>
-                  <button className="an-pref-row" type="button" onClick={openSecurityCenter}><ShieldCheck size={19}/><span><b>Центр безопасности</b><small>Устройства, ключи и события</small></span><ArrowRight size={16}/></button>
+                  <button className="an-pref-row" type="button" onClick={openSecurityCenter}><ShieldCheck size={19}/><span><b>Центр безопасности</b><small>Устройства, восстановление и блокировка</small></span><ArrowRight size={16}/></button>
                   <p>При подозрении на компрометацию включите «Панику», чтобы заблокировать сетевые действия клиента.</p>
                   <div className="an-pref-actions"><button className="an-alert-action" type="button" onClick={() => { setPanic(true); SecurityCoach.suspectedCompromise(); }}>
                     <ShieldAlert size={17}/>Я думаю, устройство скомпрометировано</button>
@@ -944,8 +828,8 @@ export default function App() {
                 onDiscover={communities.owner&&!panic?cid=>{setTravelLookup({scope:communities.scope,cid});openExplore();}:undefined} onOpenBuilder={() => setSiteSurface("builder")}
                 onOpenContact={card=>{setInvitation(prev=>({value:card,sequence:prev.sequence+1}));openProfile();}}
                 returnTo={{
-                  label: section === "messages" ? group?.name??trustedDm?.displayName ?? selectedDm.title : section === "servers" ? selectedServer?.title??headerTitle : headerTitle,
-                  callsign: section === "messages" ? (trustedDm||groupKey ? undefined : selectedDm.callsign) : section === "servers" ? selectedServer?.callsign : undefined,
+                  label: section === "messages" ? group?.name??trustedDm?.displayName ?? headerTitle : section === "servers" ? selectedServer?.title??headerTitle : headerTitle,
+                  callsign: section === "servers" ? selectedServer?.callsign : undefined,
                   action: () => setSiteSurface(null),
                 }}
                 securityActions={{ panic, togglePanic: () => setPanic(!panic), openProfile }}
@@ -963,11 +847,8 @@ export default function App() {
       {/* Security Coach popover */}
       <SecurityCoachHost reading={siteSurface==="browser"} />
 
-      {/* Call Window */}
-      <CallWindow call={call} onEnd={() => setCall(null)} />
-
       {/* Voice & Video Settings */}
-      <VoiceVideoSettingsModal open={voiceVideoOpen} profile={profile} onClose={() => setVoiceVideoOpen(false)} />
+      <VoiceVideoSettingsModal key={profile+account.status+panic} open={voiceVideoOpen} profile={profile} onClose={() => setVoiceVideoOpen(false)} />
       {!panic&&account.status==="unlocked"&&account.profiles&&<SessionNotice key={profile+account.profiles[profile].deviceId}
         profile={profile} persona={account.profiles[profile]} open={()=>{openProfile();window.setTimeout(()=>document.querySelector("[data-private-replica]")?.scrollIntoView({block:"center"}),400);}}/>}
       <AppearanceDialog dialog={themeDialog} value={appearance} select={selectAppearance} accent={accent} selectAccent={selectAccent}/>

@@ -58,6 +58,8 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
   const loaded=!!state;
   useLayoutEffect(()=>{
     if(!loaded||!visit)return;
+    // A quick return from Travel may reuse the room during its exit transition.
+    select(visit.channel);
     const frame=requestAnimationFrame(()=>destination.current?.scrollIntoView({block:"start"}));
     return ()=>cancelAnimationFrame(frame);
   },[loaded,visit]);
@@ -234,7 +236,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
   return <section className="cr-panel" data-room-access={access} aria-label={privateGroup?"Каналы группы":"Каналы сервера"}>
     <header><Hash size={20}/><h2>Каналы</h2><span>{admin?room.authority&&authorityGrant(room.authority).mode==="shift"?"Управляющий":"Владелец":board&&roles[board.role]}</span></header>
     {visit?.agenda&&<div ref={destination}/>}
-    {!privateGroup&&<ServerStudio agenda={visit?.agenda} room={room} board={board} owner={owner} selected={channel?.id??1}
+    {!privateGroup&&<ServerStudio agenda={visit?.agenda?visit:undefined} room={room} board={board} owner={owner} selected={channel?.id??1}
       admin={admin} connected={!!stream&&!paused} now={now} busy={busy} visit={switchChannel}
       save={(change,done)=>edit({op:"server",version:room.seq,change},done)} send={sendServer}/>}
     {studioNotice&&failure&&<p role="alert">{failure}</p>}

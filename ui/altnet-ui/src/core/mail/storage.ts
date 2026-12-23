@@ -59,58 +59,8 @@ export function gcMailStoreByTTL(store: MailStoreV1, now = Date.now()): MailStor
 }
 
 
-export function seedMailStore(now = Date.now()): MailStoreV1 {
-  const t = now;
-  return {
-    version: 1,
-    messages: [
-      {
-        id: "in-1",
-        folder: "inbox",
-        createdAt: t - 1000 * 60 * 60 * 6,
-        updatedAt: t - 1000 * 60 * 60 * 6,
-        from: "support@altnet",
-        to: ["you@local"],
-        subject: "Добро пожаловать в AltNet (MVP)",
-        body:
-          "Это локальная имитация почты.\n\nВ дальнейшем: адрес = ключ/алиас, TTL, узлы-доставщики и E2E-полезная нагрузка.\n\nВажно: без E2E-контекста отправка должна быть заблокирована (fail-closed).",
-      },
-      {
-        id: "in-2",
-        folder: "inbox",
-        createdAt: t - 1000 * 60 * 45,
-        updatedAt: t - 1000 * 60 * 45,
-        expiresAt: t + 1000 * 60 * 60 * 6,
-        from: "relay@altnet",
-        to: ["you@local"],
-        subject: "Ваше письмо будет жить ограниченное время (TTL)",
-        body:
-          "В MVP это подсказка. В бою письма будут храниться на добровольных узлах-доставщиках ограниченное время.\n\nЕсли сообщение важно — закрепите/пиньте вложения (CID) локально и/или в манифесте сообщества.",
-      },
-      {
-        id: "sent-1",
-        folder: "sent",
-        createdAt: t - 1000 * 60 * 10,
-        updatedAt: t - 1000 * 60 * 10,
-        from: "you@local",
-        to: ["henk@local"],
-        subject: "Тест связи",
-        body: "Проверка: UI почты открывается из верхней панели.\n\nДоставка — мок; в следующем шаге добавим compose->send + вложения (CID).",
-        readAt: t - 1000 * 60 * 9,
-        delivery: "delivered",
-      },
-      {
-        id: "dr-1",
-        folder: "drafts",
-        createdAt: t - 1000 * 60 * 2,
-        updatedAt: t - 1000 * 60 * 2,
-        from: "you@local",
-        to: [""],
-        subject: "(черновик)",
-        body: "Черновик: допишу позже…",
-      },
-    ],
-  };
+export function seedMailStore(): MailStoreV1 {
+  return {version:1,messages:[]};
 }
 
 export function loadMailStore(now = Date.now(), readOnly = false): MailStoreV1 | null {

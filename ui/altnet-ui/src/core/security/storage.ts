@@ -35,12 +35,11 @@ export function dismiss(dedupeKey: string): void {
   writeDismissedKeys(keys);
 }
 
-export function clearDismissedKeys(): void {
-  if (typeof window === "undefined") return;
+export function clearDismissedKeys(): boolean {
   try {
     window.localStorage.removeItem(LS_KEY);
+    return window.localStorage.getItem(LS_KEY)===null;
   } catch {
-    // fail-silent: не хотим ломать UI из-за quota/disabled storage
+    return false;
   }
 }
-

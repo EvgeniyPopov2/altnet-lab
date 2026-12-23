@@ -4,6 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "test:client-audit": "node tests/client-audit.mjs",
+    "test:client-ui": "node tests/client-audit-ui.mjs",
     "test:browsers": "node tests/builder-browsers.mjs",
     "test:browser-local": "node tests/browser-local-ui.mjs",
     "test:browser-unixfs": "node tests/browser-unixfs-ui.mjs",

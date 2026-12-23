@@ -17,6 +17,7 @@ export type CanvasProps = {
   /** Обязателен, как и у SortableCanvas */
   onReorder: (next: Block[]) => void;
   /** Совместим с нативным InsertChoice */
+  onLibrary: () => void;
   onInsertAt?: NativeOnInsertAt;
   onMoveToRoot?: (index: number, id: string) => void;
 };
@@ -32,6 +33,7 @@ export default function Canvas(props: CanvasProps) {
 
   return (
     <SortableCanvas
+      onLibrary={props.onLibrary}
       cols={cols}
       gapX={gapX}
       gapY={gapY}

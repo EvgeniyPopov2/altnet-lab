@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import type { PrivacyProfile } from "../policy/types";
 
 export type DenoisePreset = "off" | "balanced" | "strong" | "music";
@@ -68,10 +68,12 @@ export function getDefaultRtcAudioConfig(profile: PrivacyProfile): RtcAudioConfi
 }
 
 export function readRtcAudioConfig(profile: PrivacyProfile): RtcAudioConfig {
-  const def = getDefaultRtcAudioConfig(profile);
-  if (typeof window === "undefined") return def;
+  return parseAudio(profile, typeof window === "undefined" ? null : stored(profile));
+}
 
-  const v = safeParseJson(stored(profile));
+function parseAudio(profile: PrivacyProfile, raw: string|null): RtcAudioConfig {
+  const def = getDefaultRtcAudioConfig(profile);
+  const v = safeParseJson(raw);
   if (!v || typeof v !== "object") return def;
 
   const o = v as Record<string, unknown>;
@@ -83,15 +85,16 @@ export function readRtcAudioConfig(profile: PrivacyProfile): RtcAudioConfig {
   };
 }
 
-export function writeRtcAudioConfig(profile: PrivacyProfile, cfg: RtcAudioConfig): void {
-  if (typeof window === "undefined") return;
+export function writeRtcAudioConfig(profile: PrivacyProfile, cfg: RtcAudioConfig): boolean {
+  if (typeof window === "undefined") return false;
   try {
     const next = JSON.stringify(cfg);
-    if (window.localStorage.getItem(lsKey(profile)) === next) return;
+    if (window.localStorage.getItem(lsKey(profile)) === next) return true;
     window.localStorage.setItem(lsKey(profile), next);
     window.dispatchEvent(new Event("altnet-rtc-audio-" + profile));
+    return true;
   } catch {
-    // fail-silent: quota/disabled storage не должны ломать UI
+    return false;
   }
 }
 
@@ -126,7 +129,8 @@ export function presetLongTitle(p: DenoisePreset): string {
  */
 export function useRtcAudioConfig(
   profile: PrivacyProfile,
-): [RtcAudioConfig, (patch: Partial<RtcAudioConfig>) => void, () => void] {
+): [RtcAudioConfig, (patch: Partial<RtcAudioConfig>) => void, () => void, boolean] {
+  const [failed,fail]=useState(false);
   const subscribe = useCallback((notify: () => void) => {
     const name = "altnet-rtc-audio-" + profile;
     window.addEventListener(name, notify);
@@ -137,8 +141,8 @@ export function useRtcAudioConfig(
     };
   }, [profile]);
   const raw = useSyncExternalStore(subscribe, () => stored(profile), () => null);
-  const cfg = useMemo(() => readRtcAudioConfig(profile), [profile, raw]);
+  const cfg = useMemo(() => parseAudio(profile, raw), [profile, raw]);
   return [cfg,
-    changes => writeRtcAudioConfig(profile, {...readRtcAudioConfig(profile), ...changes}),
-    () => writeRtcAudioConfig(profile, getDefaultRtcAudioConfig(profile))];
+    changes => fail(!writeRtcAudioConfig(profile, {...readRtcAudioConfig(profile), ...changes})),
+    () => fail(!writeRtcAudioConfig(profile, getDefaultRtcAudioConfig(profile))), failed];
 }

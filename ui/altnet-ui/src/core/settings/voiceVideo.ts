@@ -7,7 +7,7 @@ export type InputProcessingProfile = "isolation" | "studio" | "custom";
 export type DuckingMode = "off" | "when_i_speak" | "when_others_speak";
 
 export type VoiceVideoSettings = {
-  // Устройства (в MVP — только “моки”, чтобы UI был как у Discord)
+
   inputDeviceId: string;
   outputDeviceId: string;
 
@@ -15,7 +15,7 @@ export type VoiceVideoSettings = {
   micVolume: number;
   outputVolume: number;
 
-  // Профиль обработки микрофона (мок, маппинг на реальные DSP — позже)
+
   inputProcessingProfile: InputProcessingProfile;
 
   // Режим ввода
@@ -25,7 +25,7 @@ export type VoiceVideoSettings = {
 
   // Видео
   cameraDeviceId: string;
-  // Advanced (моки)
+
   highPriorityPackets: boolean;
   ducking: DuckingMode;
 };
@@ -108,12 +108,13 @@ export function readVoiceVideoSettings(profile: PrivacyProfile): VoiceVideoSetti
   };
 }
 
-export function writeVoiceVideoSettings(profile: PrivacyProfile, s: VoiceVideoSettings): void {
-  if (typeof window === "undefined") return;
+export function writeVoiceVideoSettings(profile: PrivacyProfile, s: VoiceVideoSettings): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(lsKey(profile), JSON.stringify(s));
+    return true;
   } catch {
-    // fail-silent
+    return false;
   }
 }
 
@@ -122,21 +123,22 @@ export function writeVoiceVideoSettings(profile: PrivacyProfile, s: VoiceVideoSe
  */
 export function useVoiceVideoSettings(
   profile: PrivacyProfile,
-): [VoiceVideoSettings, (patch: Partial<VoiceVideoSettings>) => void, () => void] {
-  const [state, setState] = useState(() => ({ profile, settings: readVoiceVideoSettings(profile) }));
-  if (state.profile !== profile) setState({ profile, settings: readVoiceVideoSettings(profile) });
+): [VoiceVideoSettings, (patch: Partial<VoiceVideoSettings>) => void, () => void, boolean] {
+  const [saveError,fail]=useState(false);
+  const [state, setState] = useState(() => ({ profile, changed:false,settings: readVoiceVideoSettings(profile) }));
+  if (state.profile !== profile) setState({ profile, changed:false,settings: readVoiceVideoSettings(profile) });
   const s = state.settings;
 
   useEffect(() => {
-    writeVoiceVideoSettings(state.profile, state.settings);
+    fail(state.changed && !writeVoiceVideoSettings(state.profile, state.settings));
   }, [state]);
 
   const patch = useCallback((changes: Partial<VoiceVideoSettings>) => {
-    setState(previous => previous.profile === profile ? { profile, settings: { ...previous.settings, ...changes } } : previous);
+    setState(previous => previous.profile === profile ? { profile, changed:true, settings: { ...previous.settings, ...changes } } : previous);
   }, [profile]);
 
   const reset = useCallback(() => setState(previous => previous.profile === profile
-    ? { profile, settings: getDefaultVoiceVideoSettings(profile) } : previous), [profile]);
+    ? { profile, changed:true, settings: getDefaultVoiceVideoSettings(profile) } : previous), [profile]);
 
-  return useMemo(() => [s, patch, reset] as const, [s, patch, reset]);
+  return useMemo(() => [s, patch, reset, saveError] as const, [s, patch, reset, saveError]);
 }

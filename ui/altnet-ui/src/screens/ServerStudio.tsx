@@ -1,4 +1,4 @@
-import {useState,type FormEvent,type CSSProperties} from "react";
+import {useLayoutEffect,useState,type FormEvent,type CSSProperties} from "react";
 import {ArrowDown,ArrowUp,CalendarDays,Check,ChevronRight,FolderTree,Palette,ShieldCheck,UsersRound,Flag,LockKeyhole} from "lucide-react";
 import {auditName,badges,patrolAllowed,capabilities,colors,initialServer,kinds,moods,powers,visible,type Badge,type Look,type Power,type Server,type ServerChange,type ServerRequest} from "../core/communities/server";
 import {roles,type Board,type Channel,type Hosted} from "../core/communities/rooms";
@@ -224,9 +224,10 @@ function Agenda({s,room,save,selected,admin,board,send,visit,connected,now}:Prop
     })}</div>
   </div>;
 }
-export function ServerStudio(props:Props&{agenda?:boolean}){
+export function ServerStudio(props:Props&{agenda?:{channel:number}}){
   const {room,board,admin,save,owner,selected,busy}=props;
   const [tab,open]=useState<Tab|undefined>(props.agenda?"agenda":undefined);
+  useLayoutEffect(()=>{ if(props.agenda)open("agenda"); },[props.agenda]);
   const s=room.server??initialServer(room.seq);
   const look=admin?s.look:board?.portal?.look;
   if(!look)return null;

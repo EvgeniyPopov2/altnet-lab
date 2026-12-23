@@ -92,7 +92,7 @@ export async function pumpOwnFastSync(inRoom=false) {
           !(rosterWaiting && status.state==="pending")) {
         let packet:string,version:string;
         try {({packet,version}=await accountService.prepareOwnDevicePacketForQueue("fast",device.id));}
-        catch(e) {
+        catch {
           // A revoked device may make causal history unverifiable. Transmit
           // only the separately authenticated roster, never claim data sync.
           packet=await accountService.prepareOwnRosterPacket("fast",device.id);version=before;

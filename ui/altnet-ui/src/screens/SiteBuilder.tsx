@@ -522,6 +522,7 @@ export default function SiteBuilder({
 
   // Сворачивание левой панели (как в Elementor)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 767px)").matches));
+  const [galleryOpen,setGalleryOpen]=useState(false);
   const [studioPanel,setStudioPanel]=useState<"widgets"|"layers"|"project">("widgets");
   const [themeChoice,setThemeChoice]=useState<"dark"|"light"|"app">(()=>{
     try {
@@ -1545,7 +1546,7 @@ export default function SiteBuilder({
         Часть медиа в редакторе и локальном предпросмотре не загружается: защищённый маршрут ещё не подключён. Адреса сохраняются в проекте; внешние изображения в HTML/ZIP пока заменяются заглушками. Для локального предпросмотра используйте PNG, JPEG, WebP или GIF в формате data.
       </div>}
       {unsupportedTypes.length > 0 && <div role="status" className="col-span-full rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">
-        Экспорт этих виджетов ещё не подключён: {unsupportedTypes.join(", ")}. На опубликованной странице вместо них будет показана заглушка.
+        Публикация в Alt заблокирована. Замените неподдерживаемые виджеты ({unsupportedTypes.join(", ")}) или сохраните черновик.
       </div>}
       {saveStatus === "saving" && !draftBlocked && <div role="status" className="col-span-full rounded-lg border border-[#6E59F2] bg-[#121528] p-3 text-sm text-[#e6e9f4]">Сохраняем большой черновик… <button type="button" className="underline" onClick={onExportJson}>Скачать текущий JSON</button></div>}
       {(draftBlocked || saveFailed) && (
@@ -1600,7 +1601,7 @@ export default function SiteBuilder({
           <button type="button" aria-label="Свернуть инструменты" onClick={()=>setSidebarCollapsed(true)}><X size={18}/></button>
         </div>
         <section className="studio-pane studio-widgets" hidden={studioPanel!=="widgets"}>
-        {!selBlock && <React.Suspense fallback={null}><ShowcaseGallery doc={doc} setDoc={setDoc} theme={editorTheme} onChangeProject={() => { setSelId(null); setTargetCell(null); }} /></React.Suspense>}
+        {!selBlock && <React.Suspense fallback={null}><ShowcaseGallery open={galleryOpen} setOpen={setGalleryOpen} doc={doc} setDoc={setDoc} theme={editorTheme} onChangeProject={() => { setSelId(null); setTargetCell(null); }} /></React.Suspense>}
         <div>
           {!selBlock && <Field label="Поиск виджета">
             <input
@@ -1904,6 +1905,12 @@ export default function SiteBuilder({
                 >
                   {templateOnCanvas("header")}
                   <Canvas
+                    onLibrary={()=>{
+                      setSelId(null);
+                      setTargetCell(null);
+                      setStudioPanel("widgets");
+                      setGalleryOpen(true);
+                    }}
                     key={JSON.stringify([mediaProject,doc.sitePages?.activeId])}
                     cols={canvasCols}
                     gapX={canvasGapX}

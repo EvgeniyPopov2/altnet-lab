@@ -44,29 +44,28 @@ try {
         await p.goto(origin+"/admin#section/security");
         // Подсказка исчезает по таймеру. Закрываем её только пока кнопка есть в DOM.
         const dismissCoach = () => button(p,"Закрыть все").evaluateAll(buttons => buttons.forEach(el => el.click()));
-        const heading=p.getByRole("heading",{name:"Устройства и сессии"});
-        await heading.waitFor(); await dismissCoach();
+        const center=p.locator("[data-security-center]");
+        await center.waitFor(); await dismissCoach();
         assert.equal(await p.locator("html").getAttribute("data-appearance"),theme);
-        await checkScreen(p.locator(".sc-scroll"));
-        const phone=p.getByRole("article",{name:"Телефон", exact:true});
-        const detail=phone.locator("summary");
-        await detail.focus(); await detail.press("Enter");
-        assert.ok(await phone.locator("code").isVisible());
-        await detail.press("Enter");
-        if (width===1440 && theme==="folio" && values.screenshots) {
-          await heading.scrollIntoViewIfNeeded(); await p.evaluate(()=>document.fonts.ready);
-          await p.screenshot({path:path.join(values.screenshots,"security-1440.png"),animations:"disabled"});
-        }
-        await dismissCoach(); await button(phone,"Доверять").click();
-        assert.equal(await phone.locator(".sc-trust").getAttribute("data-trust"),"trusted");
-        await button(phone,"Отозвать").click();
-        assert.equal(await phone.locator(".sc-trust").getAttribute("data-trust"),"revoked");
-        await dismissCoach(); await button(p,"Выполнить ротацию").click();
-        assert.equal(await p.locator(".sc-key dd").first().textContent(),"1");
-        await dismissCoach(); await p.locator(".sc-tools summary").filter({hasText:"Тестовое устройство"}).click();
-        await p.getByLabel("Статус устройства").selectOption("trusted");
-        await button(p,"Добавить устройство").click();
-        assert.ok(await p.getByRole("article",{name:/Устройство #/}).count());
+        assert.equal(await center.locator("[data-identity-device]").count(),0);
+        await button(center,"Открыть профиль").click();
+        await p.locator("[data-identity-state=absent]").waitFor();
+        await p.evaluate(async()=>{
+          const {accountService:a}=await import("/src/core/identity/accountService.ts");
+          await a.register({name:"Ветер",callsign:"Ветер-1",fastName:"Лёд",fastCallsign:"Станция-5",deviceName:"Стенд",password:crypto.randomUUID()});
+          location.hash="#section/profile";
+        });
+        await p.locator("[data-identity-state=unlocked]").waitFor();
+        await p.evaluate(()=>{location.hash="#section/security";});
+        const device=center.locator("[data-identity-device]");
+        await device.waitFor();
+        assert.match(await device.locator("b").textContent(),/^Устройство [A-F0-9]{10}$/);
+        assert.equal(await center.locator("[data-identity-device]").count(),1);
+        assert.ok(await center.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        await button(center,"Заблокировать AltNet").click();
+        await device.waitFor({state:"detached"});
+        await button(center,"Открыть профиль").click();
+        await p.locator("[data-identity-state=locked]").waitFor();
         // Независимый вход через реальную кнопку профиля, с возвратом фокуса после закрытия.
         await p.goto(origin+"/admin#section/profile");
         await p.reload();
@@ -85,19 +84,24 @@ try {
         await dialog.getByRole("button",{name:/Пользовательский/}).click();
         await dialog.getByRole("combobox",{name:"Шумоподавление"}).selectOption("music");
         const video=button(dialog,"Видео"); await video.focus(); await video.press("Enter");
-        const toggle=dialog.getByRole("switch",{name:"Разрешить видео в анонимном профиле"});
-        assert.equal(await toggle.getAttribute("aria-checked"),"false");
-        assert.ok(await dialog.getByRole("combobox",{name:"Устройство видео"}).isDisabled());
-        await toggle.click();
-        assert.ok(await dialog.getByRole("combobox",{name:"Устройство видео"}).isEnabled());
-        await toggle.click();
+        assert.equal(await dialog.getByRole("switch",{name:/Разрешить видео/}).count(),0);
+        assert.equal(await dialog.getByRole("combobox",{name:"Устройство видео"}).count(),0);
+        await dialog.getByText(/Для камеры, показа экрана/).waitFor();
+        await button(dialog,"Звуки").click();
+        const sounds=dialog.locator("[data-sound-preview]");
+        assert.equal(await sounds.locator("button").count(),4);
+        await sounds.locator("button").first().click();
+        await sounds.getByText(/Воспроизведение завершено/).waitFor();
+        await sounds.locator("button").last().click();
+        await sounds.locator("button").last().click();
+        await sounds.getByText("Остановлено").waitFor();
         await button(dialog,"Отладка").click();
         assert.ok(await dialog.getByText("Сводка",{exact:true}).isVisible());
         assert.equal(await p.evaluate(()=>window.testDeviceRequests),0);
         await p.keyboard.press("Escape"); await dialog.waitFor({state:"detached"});
         assert.ok(await opener.evaluate(el=>el===document.activeElement));
         assert.deepEqual(errors,[]);
-        console.log(theme,width,"— устройства, ротация, голос, видео, клавиатура");
+        console.log(theme,width,"— устройство, блокировка, голос, сигналы, запрет камеры Tor, клавиатура");
       } finally { await context.close(); }
     }
   }

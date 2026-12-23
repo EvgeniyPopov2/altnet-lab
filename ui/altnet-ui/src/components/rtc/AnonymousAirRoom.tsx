@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic, MicOff, Radio } from "lucide-react";
 import { AirSeal } from "./AirStage";
 import {beginAnonymousCall,beginOwnSyncCall,endOwnSyncCall,finishAnonymousCall} from "../../core/identity/deviceSyncAuto";
@@ -22,15 +22,17 @@ export default function AnonymousAirRoom({allowed}:{allowed:boolean}) {
   const active=useRef(false);
   const lease=useRef<number|undefined>(undefined);
   const revision=useRef(0);
-  async function invoke(op:string,arg:unknown=null) {
+  const invoke=useCallback(async (op:string,arg:unknown=null)=>{
     if (!api) throw new Error();
     const next=await api(op,JSON.stringify(arg)) as State & {airError?:string};
     if (next?.airError) throw new Error(next.airError);
     return next;
-  }
+  },[api]);
+  const hasCall=!!state;
   useEffect(()=>{
+    const generation=revision;
     return ()=>{
-      revision.current++;
+      generation.current++;
       const currentLease=lease.current;
       if (active.current && currentLease!==undefined && api) {
         // Keep the import gate closed until native cleanup is confirmed.
@@ -40,9 +42,9 @@ export default function AnonymousAirRoom({allowed}:{allowed:boolean}) {
       active.current=false;
       lease.current=undefined;
     };
-  },[api,allowed]);
+  },[api,allowed,invoke]);
   useEffect(()=>{
-    if (!state || !allowed || !active.current) return;
+    if (!hasCall || !allowed || !active.current) return;
     let stopped=false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -57,7 +59,7 @@ export default function AnonymousAirRoom({allowed}:{allowed:boolean}) {
     }
     timer=setTimeout(poll,550);
     return ()=>{stopped=true;clearTimeout(timer);};
-  },[Boolean(state),api,allowed]);
+  },[hasCall,invoke,allowed]);
   async function act(op:string,arg:unknown=null) {
     if (!allowed || !api || busy) return;
     const starting=op==="anonCreate" || op==="anonJoin";

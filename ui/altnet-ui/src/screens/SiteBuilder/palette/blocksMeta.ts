@@ -85,7 +85,7 @@ export const paletteMeta: PaletteMeta[] = [
   { id: "util-share",            title: "Share",            group: "Утилиты", icon: "util-share.svg",            description: "Поделиться",        type: "share" },
   { id: "util-progress-tracker", title: "Progress tracker", group: "Утилиты", icon: "util-progress-tracker.svg", description: "Шаги процесса",     type: "progresstracker" },
   { id: "util-countdown", title: "Countdown", group: "Утилиты",       icon: "util-countdown.svg", description: "Обратный отсчёт", type: "countdown" },
-  { id: "util-map",              title: "Map",            group: "Утилиты",       icon: "util-map.svg",              description: "Карта (заглушка + ссылка OSM)", type: "map" },
+  { id: "util-map",              title: "Map",            group: "Утилиты",       icon: "util-map.svg",              description: "Схема местоположения с координатами", type: "map" },
 
   // — Брендинг (пока как image/presets)
   { id: "brand-logo",    title: "Logo",     group: "Брендинг", icon: "brand-logo.svg", description: "Логотип", type: "img" },

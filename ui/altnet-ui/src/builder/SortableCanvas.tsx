@@ -20,6 +20,7 @@ type Props<T extends SortableLike> = {
   renderBlock: (b: T) => React.ReactNode;
   onReorder: (next: T[]) => void;
   /** Вставка нового блока в индекс (0..N). Вызывается при клике «+» и выборе типа. */
+  onLibrary: () => void;
   onInsertAt?: (index: number, type: InsertChoice, preset?: number[] | GridTemplate) => void;
   onMoveToRoot?: (index: number, id: string) => void;
 };
@@ -29,6 +30,7 @@ type InsertSlotVariant = "default" | "section";
 type InsertSlotProps = {
   id: string;
   variant?: InsertSlotVariant;
+  onLibrary: () => void;
   onInsert?: (type: InsertChoice, preset?: number[] | GridTemplate) => void;
   onMoveExisting?: (id: string) => void;
 };
@@ -85,7 +87,7 @@ function SortableItem({
   );
 }
 
-function InsertSlot({ id, onInsert, onMoveExisting, variant }: InsertSlotProps) {
+function InsertSlot({ onLibrary, id, onInsert, onMoveExisting, variant }: InsertSlotProps) {
   const { setNodeRef, isOver } = useDroppable({ id });
   const [widgetOver, setWidgetOver] = useState(false);
 
@@ -148,7 +150,8 @@ function InsertSlot({ id, onInsert, onMoveExisting, variant }: InsertSlotProps) 
                     <button
                       type="button"
                       className="h-10 w-10 rounded-full bg-[#111827] border border-[#2a2f45] flex items-center justify-center text-base text-[#e6e9f4] hover:bg-[#151a2e] transition"
-                      title="Библиотека (скоро)"
+                      title="Библиотека готовых сайтов" aria-label="Библиотека готовых сайтов"
+                      onClick={onLibrary}
                     >
                       📁
                     </button>
@@ -354,6 +357,7 @@ export default function SortableCanvas<T extends SortableLike>({
   blocks,
   renderBlock,
   onReorder,
+  onLibrary,
   onInsertAt,
   onMoveToRoot,
 }: Props<T>) {
@@ -387,7 +391,7 @@ export default function SortableCanvas<T extends SortableLike>({
             alignItems: "start",
           }}
         >
-          <InsertSlot
+          <InsertSlot onLibrary={onLibrary}
             key={blocks[0]?.id ?? "empty"}
             id="slot-0"
             variant={blocks.length === 0 ? "section" : "default"}
@@ -400,7 +404,7 @@ export default function SortableCanvas<T extends SortableLike>({
                 const target = i + direction;
                 if (target >= 0 && target < blocks.length) onReorder(arrayMove(blocks, i, target));
               }}>{renderBlock(b)}</SortableItem>
-              <InsertSlot id={`slot-${i + 1}`} onInsert={(t, preset) => onInsertAt?.(i + 1, t, preset)} onMoveExisting={(id) => onMoveToRoot?.(i + 1, id)} />
+              <InsertSlot onLibrary={onLibrary} id={`slot-${i + 1}`} onInsert={(t, preset) => onInsertAt?.(i + 1, t, preset)} onMoveExisting={(id) => onMoveToRoot?.(i + 1, id)} />
             </React.Fragment>
           ))}
         </div>

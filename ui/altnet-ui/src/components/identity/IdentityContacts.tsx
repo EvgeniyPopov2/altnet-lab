@@ -35,7 +35,9 @@ export function VerifiedContact({ profile, contact, back, onOpenSite }: {profile
   }
   return <section className="id-panel" ref={cardRef} tabIndex={-1} data-identity-contact={contact.id} aria-label={"Карточка контакта " + contact.displayName}>
     {back && <button className="id-back" onClick={back} type="button"><ArrowLeft size={15}/>К контактам</button>}
-    {!back&&workspaceRecords()?.linuxSites&&<ContactFiles key={profile+contact.id} profile={profile} contact={contact} thread/>}
+    {!back&&(workspaceRecords()?.linuxSites
+      ? <ContactFiles key={profile+contact.id} profile={profile} contact={contact} thread/>
+      : <p role="status">Для защищённой доставки сообщений и вложений откройте эту беседу в приложении AltNet.</p>)}
     <ProfileCard key={contact.id+":"+contact.revision} person={contact} profile={profile} mode="contact" onOpenSite={onOpenSite}>
       <ReputationControl profile={profile} kind="person" id={contact.id} label={contact.displayName}/>
     </ProfileCard>

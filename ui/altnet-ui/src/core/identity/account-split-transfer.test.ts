@@ -86,7 +86,7 @@ describe("Раздельное хранение и перенос контакт
     await source.register(options);
     const req=await target.createEnrollment({password,deviceName:"Новое"});
     const identity=source.getSnapshot().profiles!.fast.id;
-    const [_,response]=await Promise.all([
+    const [,response]=await Promise.all([
       source.setReputation("fast","person","c".repeat(64),"trusted","Перед одобрением"),
       source.approveEnrollment(req.request,req.pairingCode),
     ]);

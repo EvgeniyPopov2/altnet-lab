@@ -43,9 +43,10 @@ export default function ContactFiles({profile,contact,thread=false}:{profile:Pro
   const account=useSyncExternalStore(accountService.subscribe,accountService.getSnapshot,accountService.getSnapshot);
   const devices=contact.devices.filter(d=>!d.revoked);
   const device=devices.find(d=>d.id===picked)??devices[0];
-  if(!workspaceRecords()?.linuxSites||!device)return null;
+  if(!workspaceRecords()?.linuxSites)return null;
+  if(!device)return <p role="status">У контакта нет действующих устройств. Попросите обновлённую карточку.</p>;
   if(account.reputation?.[profile].some(m=>m.kind==="person"&&m.id===contact.id&&m.mark==="blocked"))
-    return <p data-files-blocked="">Обмен вложениями отключён отметкой «Избегать».</p>;
+    return <p data-files-blocked="">{thread?"Переписка и обмен вложениями отключены":"Обмен вложениями отключён"} отметкой «Избегать».</p>;
   const helpers=helperDevices(profile,[contact.id]);
   const helper=helpers.find(p=>p.device===via);
   const selector=devices.length>1&&<label>Устройство контакта <select value={device.id} onChange={e=>choose(e.target.value)}>

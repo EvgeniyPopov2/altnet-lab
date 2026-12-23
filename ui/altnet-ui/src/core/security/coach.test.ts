@@ -3,15 +3,16 @@ import { subscribeSecurityEvents } from "./bus";
 import { SecurityCoach } from "./coach";
 import type { SecurityEvent } from "./types";
 
-describe("подсказки о безопасности прототипа", () => {
+describe("подсказки о безопасности клиента", () => {
   it.each(["anon", "fast"] as const)("не обещают готовое соединение для профиля %s", (profile) => {
     const events: SecurityEvent[] = [];
     const unsubscribe = subscribeSecurityEvents((event) => events.push(event));
     try {
       SecurityCoach.intro(profile);
       expect(events).toHaveLength(1);
-      expect(events[0].message).toContain("не подтверждены");
-      expect(events[0].details?.join(" ")).toContain("не установлена");
+      expect(events[0].message).toContain(profile==="anon"?"Tor":"Yggdrasil");
+      expect(events[0].message).not.toMatch(/установлено|подключено|защищено|доставлено/i);
+      expect(events[0].details?.join(" ")).toContain("не подтверждает соединение");
     } finally {
       unsubscribe();
     }
@@ -23,7 +24,7 @@ describe("подсказки о безопасности прототипа", ()
     try {
       SecurityCoach.suspectedCompromise();
       expect(events[0].details?.join(" ")).toContain("операционной системы");
-      expect(events[0].details?.join(" ")).toContain("ещё не реализованы");
+      expect(events[0].details?.join(" ")).toContain("отзовите доступ неизвестных устройств");
     } finally {
       unsubscribe();
     }

@@ -5,7 +5,8 @@ const LS_KEY = "altnet.panic.v1";
 export function getPanicMode(): boolean {
   if (typeof window === "undefined") return false;
   if (nativePanel()) return policyStatus() !== "ready" || panelSettings().panic;
-  return window.localStorage.getItem(LS_KEY) === "1";
+  try { return window.localStorage.getItem(LS_KEY) === "1"; }
+  catch { return true; }
 }
 
 export async function setPanicMode(enabled: boolean): Promise<boolean> {

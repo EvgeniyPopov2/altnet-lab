@@ -18,112 +18,66 @@ try {
   for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1440, 900]]) {
     const ctx = await browser.newContext({ viewport: { width, height }, locale: "ru-RU", reducedMotion: "reduce" });
     try {
-      // Набор писем принадлежит только одноразовому профилю теста.
-      await ctx.addInitScript(() => {
-        localStorage.setItem("altnet.security.dismissed.v1", JSON.stringify(["intro/anon", "intro/fast"]));
-        if (localStorage.getItem("altnet.mail.store.v1")) return;
-        const letters = [
-          ["Майя · Полевая студия", "Письма с маяка", "Добрый вечер!\n\nСегодня смотритель пустил нас наверх. Когда откроешь запись, послушай первые несколько секунд. Перед голосом там слышно, как на ветру дрожит стекло.\n\nВыберем эту дорожку для нового выпуска?\n\nМайя"],
-          ["Лев · Редакция", "Сверяем заметки", "Оставил правки к дневнику экспедиции."],
-          ["Студия «Берег»", "Встреча в субботу", "Начнём в два у старого причала."],
-        ];
-        const messages = letters.map(([from, subject, body], i) => ({
-          id: "fixture-" + i, from, to: ["Студия · Полевой эфир"], subject, body, folder: "inbox",
-          createdAt: Date.UTC(2026, 10, 26 - i, 8, 12), updatedAt: Date.UTC(2026, 10, 26 - i, 8, 12),
-        }));
-        localStorage.setItem("altnet.mail.store.v1", JSON.stringify({ version: 1, messages }));
+      const origin=new URL(values.url).origin;
+      assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/);
+      await ctx.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      const page=await ctx.newPage(),errors=[];
+      page.setDefaultTimeout(12000);
+      page.on("pageerror",e=>errors.push(e.message));
+      await page.goto(origin+"/admin#section/profile");
+      await page.locator("[data-identity-state=absent]").waitFor();
+      await page.evaluate(async()=>{
+        const {accountService:a}=await import("/src/core/identity/accountService.ts");
+        await a.register({name:"Ветер",callsign:"Ветер-1",fastName:"Лёд",fastCallsign:"Станция-5",deviceName:"Стенд",password:crypto.randomUUID()});
+        location.hash="#section/mail";
       });
-      const page = await ctx.newPage();
-      const errors = [];
-      page.on("pageerror", error => errors.push(error.message));
-      await page.goto(new URL("/admin#section/mail", values.url).href);
-      const mail = page.getByRole("region", { name: "Почтовый ящик" });
-      const b = (name, root = mail) => root.getByRole("button", {name, exact:true});
+      const mail=page.getByRole("region",{name:"Почта AltNet",exact:true});
+      const b=name=>mail.getByRole("button",{name,exact:true});
       await mail.waitFor();
-      if (width >= 768) {
-        await b("Оформление", page).click();
-        const dialog = page.getByRole("dialog", { name: "Оформление" });
-        await dialog.getByRole("radio", { name:/Фолио/ }).check();
-        await b("Готово", dialog).click();
-        assert.equal(await page.locator(".altnet-client-layout").getAttribute("data-appearance"), "folio");
-      }
-      const list = mail.getByRole("complementary", { name: "Папки и письма" });
-      const folders = mail.getByRole("navigation", { name: "Почтовые папки" });
-      const chooseFolder = async name => {
-        if (!await list.isVisible()) await b("К списку писем").click();
-        await folders.getByRole("button", { name: new RegExp(name) }).click();
+      assert.equal(await mail.locator(".im-entry").count(),0);
+      await b("Настройки почты").click();
+      const prefs=page.locator(".im-prefs");
+      assert.equal(await prefs.locator("nav button").count(),11);
+      const choose=async i=>{
+        const tab=prefs.locator("nav button").nth(i);
+        const picker=prefs.getByLabel("Раздел настроек");
+        if(await picker.isVisible())await picker.selectOption(String(i));
+        else await tab.click();
+        assert.equal(await tab.getAttribute("aria-current"),"true");
+        assert.equal(await prefs.locator(".im-options h3").first().textContent(),await tab.textContent());
       };
-      const openLetter = async subject => list.getByRole("button", { name: new RegExp(subject) }).click();
-      const narrow = await mail.evaluate(el => el.clientWidth <= 700);
-      const heading = name => mail.getByRole("heading", { name, exact: true });
-      await openLetter("Письма с маяка");
-      await heading("Письма с маяка").waitFor();
-      assert.equal(await list.isVisible(), !narrow);
-      assert.ok(await mail.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-      if (values.screenshots && [390,1440].includes(width)) {
-        await page.evaluate(() => document.fonts.ready);
-        await page.screenshot({ animations:"disabled", path:path.join(values.screenshots, "mail-" + width + ".png") });
-      }
-      if (narrow) {
-        await b("К списку писем").click();
-        assert.ok(await list.isVisible());
-      }
-      const search = mail.getByRole("searchbox");
-      await search.fill("причала");
-      assert.equal(await list.locator(".an-mail-row").count(),1);
-      await search.press("Escape");
-      await b("Фильтры писем").click();
-      await b("Непрочитанные").click();
-      assert.equal(await list.locator(".an-mail-row").count(),2);
-      await b("Очистить фильтры").click();
-      await b("Фильтры писем").click();
-      await openLetter("Письма с маяка");
-      await b("Ответить").click();
-      assert.equal(await mail.getByLabel("Кому", {exact:true}).inputValue(),"Майя · Полевая студия");
-      await mail.getByLabel("Текст", {exact:true}).fill("Выбираю запись с маяка.");
-      const image = await page.evaluate(() => {
-        const canvas = document.createElement("canvas");
-        canvas.width = canvas.height = 8;
-        const paint = canvas.getContext("2d");
-        paint.fillStyle = "#8e69ad";
-        paint.fillRect(0, 0, 8, 8);
-        return canvas.toDataURL("image/png").split(",")[1];
-      });
-      await mail.locator("input[type=file]").setInputFiles({ name:"маяк.png", mimeType:"image/png", buffer:Buffer.from(image, "base64") });
-      await mail.getByRole("button", {name:/Убрать вложение/}).waitFor();
-      await b("Сохранить черновик").click();
-      await heading("Re: Письма с маяка").waitFor();
-      await b("Продолжить черновик").click();
-      await mail.getByLabel("Тема", {exact:true}).fill("Наш выпуск");
-      await b("Сохранить черновик").click();
-      await heading("Наш выпуск").waitFor();
-      await page.reload();
+      for(let i=0;i<11;i++)await choose(i);
+      await choose(8);
+      await prefs.locator(".im-themes [data-theme=forest]").click();
+      await prefs.locator("footer .pm-primary").click();
       await mail.waitFor();
-      await chooseFolder("Черновики");
-      await openLetter("Наш выпуск");
-      await heading("Наш выпуск").waitFor();
-      const store = () => page.evaluate(() => JSON.parse(localStorage.getItem("altnet.mail.store.v1")).messages);
-      assert.equal((await store()).filter(m => m.folder === "drafts").length, 1);
-      assert.equal((await store()).find(m => m.folder === "drafts").body, "Выбираю запись с маяка.");
-      const attachments = (await store()).find(m => m.folder === "drafts").attachments;
-      assert.equal(attachments.length, 1);
-      assert.equal(attachments[0].mime, "image/png");
-      await b("Переслать").click();
-      assert.equal(await mail.getByLabel("Кому", {exact:true}).inputValue(), "");
-      await mail.getByRole("button", {name:/Убрать вложение/}).waitFor();
-      await b("Отменить редактирование").click();
-      await b("Продолжить черновик").click();
-      await b("Отправить").click();
-      assert.equal((await store()).filter(m => m.folder === "sent").length, 0);
-      const notice = page.getByRole("button", { name:"Понятно", exact:true });
-      if (await notice.isVisible()) await notice.click();
-      await b("Отменить редактирование").click();
-      await mail.getByText("Сведения и действия", { exact:true }).click();
-      await mail.getByRole("combobox", { name:"Переместить в папку" }).selectOption("inbox");
-      await heading("Наш выпуск").waitFor();
-      assert.equal((await store()).find(m => m.subject === "Наш выпуск").folder, "inbox");
+      assert.equal(await mail.getAttribute("data-theme"),"forest");
+      await b("Написать").click();
+      await mail.getByLabel("Тема",{exact:true}).fill("Письмо с маяка");
+      await mail.getByLabel("Текст письма").fill("Вечерний сигнал");
+      await mail.getByText("Черновик сохранён",{exact:true}).waitFor();
+      assert.ok(await mail.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+      await b("Закрыть письмо").click();
+      await b("Написать").waitFor();
+      const drafts=mail.locator("[data-folder=drafts]");
+      if(!await drafts.isVisible())await b("Папки").click();
+      await drafts.click();
+      await mail.getByLabel("Поиск в папке").fill("здесь нет результатов");
+      assert.equal(await mail.locator(".im-entry").count(),0);
+      await b("Очистить поиск").click();
+      await mail.locator(".pm-item",{hasText:"Письмо с маяка"}).click();
+      assert.equal(await mail.getByLabel("Текст письма").inputValue(),"Вечерний сигнал");
+      if(values.screenshots)await page.screenshot({path:path.join(values.screenshots,"mail-"+width+".png"),animations:"disabled"});
+      await b("Закрыть письмо").click();
+      await b("Написать").waitFor();
+      assert(!await page.evaluate(()=>JSON.stringify(localStorage).includes("Вечерний сигнал")));
+      await page.evaluate(()=>{location.hash="#section/profile";});
+      await page.locator("[data-identity-state=unlocked]").waitFor();
+      await page.evaluate(()=>{location.hash="#section/mail";});
+      await mail.waitFor();
+      assert.equal(await mail.getAttribute("data-theme"),"forest");
       assert.deepEqual(errors,[]);
-      console.log(values.engine, width, "— папки, чтение, поиск, фильтры, черновик, запрет отправки, перемещение");
-    } finally { await ctx.close(); }
+      console.log(width,"11 вкладок, тема, автосохранение, поиск, открытие черновика OK");
+    }finally{await ctx.close();}
   }
-} finally { await browser.close(); }
+}finally{await browser.close();}
