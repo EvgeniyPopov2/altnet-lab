@@ -23,13 +23,13 @@ window.run=async bodies=>{
   for(const [i,src] of bodies.entries()){
     const data=Uint8Array.from(atob(src),c=>c.charCodeAt(0));
     const file=new File([data],"test.webm",{type:i>=2?"video/webm":"audio/webm"});
-    const plan=await makeMovie(["Полярный свет","Тёплый ветер","Горизонт","Большая экспедиция"][i],[file],()=>{},new AbortController().signal);
+    const plan=await makeMovie(["Полярный свет","Тёплый ветер","Горизонт","Большая экспедиция","Ночной поезд"][i],[file],()=>{},new AbortController().signal);
     store.set(plan.root,plan.car.buffer.slice(plan.car.byteOffset,plan.car.byteOffset+plan.car.byteLength));
     for(const [key,read] of plan.parts){
       const car=await read();
       store.set(key,car.buffer.slice(car.byteOffset,car.byteOffset+car.byteLength));
     }
-    if(i!==1){
+    if(i!==1&&i!==4){
       const album={cid:plan.root,files:{}};
       window.packs.push(album);
       if(i===2)window.cinemaPack=album;
@@ -63,12 +63,12 @@ window.run=async bodies=>{
   const a=client(),b=client(),password=crypto.randomUUID();
   const opts={name:"Профиль",callsign:"T",fastName:"Орбита",fastCallsign:"Север",password,deviceName:"Стенд"};
   await a.register(opts);await b.register(opts);
-  if(items.length===4)await a.rename("fast",{name:"Орбита",callsign:"Север",showcase:{glyph:"wave",palette:"frost",bio:"Тест",items:items.splice(3)}});
+  if(items.length===5)await a.rename("fast",{name:"Орбита",callsign:"Север",showcase:{glyph:"wave",palette:"frost",bio:"Тест",items:items.splice(3)}});
   await b.rename("fast",{name:"Полюс",callsign:"Зенит",showcase:{glyph:"wave",palette:"frost",bio:"Тест",items}});
   const id=b.getSnapshot().profiles.fast.id;
   await a.trustContact("fast",await b.exportCard("fast"),id);
   await a.movieShelf("fast",a.getSnapshot().profiles.fast.id,{op:"follow",id,value:true});
-  for(const k of ["getSnapshot","movieShelf","subscribe"])accountService[k]=a[k].bind(a);
+  for(const k of ["getSnapshot","movieShelf","subscribe","discovery","publicationRatings","getReputationSummary","setReputation"])accountService[k]=a[k].bind(a);
   document.documentElement.dataset.appearance="pulse";
   const mount=createRoot(document.querySelector("main"));
   window.lock=()=>a.lock();
@@ -89,7 +89,7 @@ const assets=join(out,"dist","assets");
 const css=readdirSync(assets).filter(n=>n.endsWith(".css")).map(n=>readFileSync(join(assets,n),"utf8")).join("\n");
 const bodies=["media-fixture3/public-mp3-0.webm","media-fixture1/public-flac-0.webm","media-fixture1/public-mkv-2160.webm"].map(n=>readFileSync(join(out,n)).toString("base64"));
 if(process.argv.includes("--long"))bodies[2]=readFileSync(join(out,"long-test.webm")).toString("base64");
-if(process.argv.includes("--travel"))bodies.push(readFileSync(join(out,"feature.webm")).toString("base64"));
+if(process.argv.includes("--travel"))bodies.push(readFileSync(join(out,"feature.webm")).toString("base64"),bodies[2]);
 const report=[];
 for(const engine of [chromium,firefox]){
  const browser=await engine.launch({headless:true});
@@ -104,7 +104,7 @@ for(const engine of [chromium,firefox]){
   await page.addScriptTag({content:js.outputFiles[0].text});
   const ids=await page.evaluate(b=>window.run(b),bodies);
   if(engine===chromium)writeFileSync(join(out,"screening.json"),JSON.stringify(await page.evaluate(()=>window.cinemaPack)));
-  if(engine===chromium&&bodies.length===4)writeFileSync(join(out,"travel-media.json"),JSON.stringify(await page.evaluate(()=>window.packs)));
+  if(engine===chromium&&bodies.length===5)writeFileSync(join(out,"travel-media.json"),JSON.stringify(await page.evaluate(()=>window.packs)));
   await page.locator("[data-tr-feature]").waitFor();
   await page.locator("[data-tr-tab=music]").click();
   await page.locator("[data-tr-all]").waitFor();
@@ -146,7 +146,7 @@ for(const engine of [chromium,firefox]){
   await page.locator("[data-video-close]").click();
   await page.setViewportSize({width:1200,height:800});
   await page.evaluate(()=>window.surface(false,true));
-  if(bodies.length===4){
+  if(bodies.length===5){
     await page.locator("[data-tr-tab=film]").click();
     await page.locator("[data-tr-play]").click();
     await ready();
@@ -161,6 +161,32 @@ for(const engine of [chromium,firefox]){
   await page.locator("[data-tr-play]").first().click();
   await ready();
   assert.equal(await video.evaluate(v=>v.videoHeight),2160);
+  if(bodies.length===5){
+    const gesture=page.locator(".ds-gesture");
+    const now=()=>page.locator("[data-video-player]").getAttribute("data-video-player");
+    const current=await now();
+    const other=ids[2]===current?ids[4]:ids[2];
+    await gesture.waitFor();
+    if(engine===chromium)await page.screenshot({path:join(out,"playing-reel.png")});
+    await gesture.dispatchEvent("wheel",{deltaY:125});
+    await page.locator('[data-video-player="'+other+'"]').waitFor();
+    await ready();
+    await page.keyboard.press("ArrowUp");
+    await page.locator('[data-video-player="'+current+'"]').waitFor();
+    await ready();
+    await page.setViewportSize({width:390,height:844});
+    const area=await gesture.boundingBox();
+    assert(area&&area.height>140&&area.width<390);
+    if(engine===chromium)await page.screenshot({path:join(out,"playing-reel-mobile.png")});
+    const x=area.x+area.width/2,y=area.y+area.height/2;
+    await page.mouse.move(x,y+60);
+    await page.mouse.down();
+    await page.mouse.move(x,y-60,{steps:8});
+    await page.mouse.up();
+    await page.locator('[data-video-player="'+other+'"]').waitFor();
+    await ready();
+    await page.setViewportSize({width:1200,height:800});
+  }
   const reads=await page.evaluate(()=>window.reads);
   assert(ids.every(cid=>reads.some(r=>r.cid===cid&&r.volume)));
   await page.getByLabel("Свернуть плеер").click();
@@ -169,7 +195,7 @@ for(const engine of [chromium,firefox]){
   if(engine===chromium)await page.screenshot({path:join(out,"mini-video.png")});
   await page.evaluate(()=>window.lock());
   await page.locator("iframe").waitFor({state:"detached"});
-  report.push({engine:engine.name(),travel:true,filmSeek:bodies.length===4,noPreload:true,lock:true,background:true,mini:true,verified:ids.length,requests:reads.length,queue:true,height:2160});
+  report.push({engine:engine.name(),travel:true,reels:bodies.length===5,filmSeek:bodies.length===5,noPreload:true,lock:true,background:true,mini:true,verified:ids.length,requests:reads.length,queue:true,height:2160});
   console.log(report.at(-1));
  }catch(e){
   console.log(await page.evaluate(()=>[window.reads,document.querySelector('[role="alert"]')?.textContent]));

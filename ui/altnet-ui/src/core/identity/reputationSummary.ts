@@ -36,14 +36,30 @@ export async function summarizeReputation(
   signal?: AbortSignal,
   acceptedV2:ReadonlySet<string>=new Set(),
 ): Promise<ReputationSummary> {
+  const id=reputationId(subject.kind,subject.id);
+  const summaries=await summarizeRatings(profile,ownId,contacts,documents,subject.kind,signal,acceptedV2,id);
+  return summaries.get(id)!;
+}
+
+// Проверяем набор подписей один раз для всех публикаций, независимо от числа
+// результатов поиска. Для отдельного запроса сохраняем подсчёт ошибок.
+export async function summarizeRatings(
+  profile: Profile,
+  ownId: string,
+  contacts: readonly ConfirmedReputationContact[],
+  documents: readonly string[],
+  kind: ReputationKind,
+  signal?: AbortSignal,
+  acceptedV2:ReadonlySet<string>=new Set(),
+  only?: string,
+): Promise<Map<string,ReputationSummary>> {
   if ((profile !== "anon" && profile !== "fast") || !fingerprint.test(ownId) ||
       !Array.isArray(contacts) || contacts.length > MAX_CONTACTS ||
       !Array.isArray(documents) || documents.length > MAX_DOCUMENTS ||
-      (subject.kind !== "person" && subject.kind !== "content")) {
+      (kind !== "person" && kind !== "content")) {
     throw new Error("Недопустимый набор данных репутации.");
   }
   signal?.throwIfAborted();
-  const id = reputationId(subject.kind, subject.id);
   const cards = new Map<string, string>();
   for (const contact of contacts) {
     if (!contact || !fingerprint.test(contact.id) || typeof contact.card !== "string" ||
@@ -71,8 +87,14 @@ export async function summarizeReputation(
     if(!unique.has(key))unique.set(key,document);
   }
 
-  const byIssuer = new Map<string, Set<ReputationMark>>();
-  const v2ByIssuer = new Map<string, string[]>();
+  type Group={byIssuer:Map<string,Set<ReputationMark>>;v2ByIssuer:Map<string,string[]>};
+  const groups=new Map<string,Group>();
+  const groupFor=(id:string):Group=>{
+    const row=groups.get(id)??{byIssuer:new Map(),v2ByIssuer:new Map()};
+    groups.set(id,row);
+    return row;
+  };
+  if(only)groupFor(only);
   let rejectedDocuments = 0;
   for (const token of unique.values()) {
     signal?.throwIfAborted();
@@ -92,7 +114,8 @@ export async function summarizeReputation(
           if(!acceptedV2.has(await digest(token))) throw error;
           checked=await inspectReputationV2HistoricalEvent(token,profile,card);
         }
-        if(checked.event.kind!==subject.kind || checked.event.id!==id) continue;
+        if(checked.event.kind!==kind || (only&&checked.event.id!==only)) continue;
+        const {v2ByIssuer}=groupFor(checked.event.id);
         const group=v2ByIssuer.get(checked.event.issuer) ?? [];
         group.push(token);v2ByIssuer.set(checked.event.issuer,group);continue;
       }
@@ -105,7 +128,8 @@ export async function summarizeReputation(
       }
       const checked = await inspectReputationStatement(token, profile, card);
       signal?.throwIfAborted();
-      if (checked.kind !== subject.kind || checked.id !== id) continue;
+      if (checked.kind !== kind || (only&&checked.id !== only)) continue;
+      const {byIssuer}=groupFor(checked.id);
       const marks = byIssuer.get(checked.issuer) ?? new Set<ReputationMark>();
       marks.add(checked.mark);
       byIssuer.set(checked.issuer, marks);
@@ -115,29 +139,34 @@ export async function summarizeReputation(
     }
   }
 
-  const votes: ReputationVote[] = [];
-  const conflictingIssuers: string[] = [];
-  const counts: Record<ReputationMark, number> = { trusted: 0, caution: 0, blocked: 0 };
-  // An authenticated v2 history supersedes that author's legacy votes for
-  // this subject. Retaining all events is necessary to detect old replays.
-  for(const [issuer,events] of v2ByIssuer) {
-    byIssuer.delete(issuer);
-    try {
-      const state=await evaluateReputationV2(profile,cards.get(issuer)!,{kind:subject.kind,id},events,signal);
-      if(state.state==="active" && state.mark) byIssuer.set(issuer,new Set([state.mark]));
-      else if(state.state==="conflict" || state.state==="incomplete") conflictingIssuers.push(issuer);
-    } catch {signal?.throwIfAborted();conflictingIssuers.push(issuer);}
-  }
-  for (const [issuer, marks] of byIssuer) {
-    if (marks.size !== 1) {
-      conflictingIssuers.push(issuer);
-      continue;
+  const summaries=new Map<string,ReputationSummary>();
+  for(const [id,{byIssuer,v2ByIssuer}] of groups){
+    signal?.throwIfAborted();
+    const votes: ReputationVote[] = [];
+    const conflictingIssuers: string[] = [];
+    const counts: Record<ReputationMark, number> = { trusted: 0, caution: 0, blocked: 0 };
+    // An authenticated v2 history supersedes that author's legacy votes for
+    // this subject. Retaining all events is necessary to detect old replays.
+    for(const [issuer,events] of v2ByIssuer) {
+      byIssuer.delete(issuer);
+      try {
+        const state=await evaluateReputationV2(profile,cards.get(issuer)!,{kind,id},events,signal);
+        if(state.state==="active" && state.mark) byIssuer.set(issuer,new Set([state.mark]));
+        else if(state.state==="conflict" || state.state==="incomplete") conflictingIssuers.push(issuer);
+      } catch {signal?.throwIfAborted();conflictingIssuers.push(issuer);}
     }
-    const mark = marks.values().next().value as ReputationMark;
-    votes.push({ issuer, mark });
-    counts[mark]++;
+    for (const [issuer, marks] of byIssuer) {
+      if (marks.size !== 1) {
+        conflictingIssuers.push(issuer);
+        continue;
+      }
+      const mark = marks.values().next().value as ReputationMark;
+      votes.push({ issuer, mark });
+      counts[mark]++;
+    }
+    votes.sort((a, b) => a.issuer.localeCompare(b.issuer));
+    conflictingIssuers.sort();
+    summaries.set(id,{kind,id,votes,counts,conflictingIssuers,rejectedDocuments});
   }
-  votes.sort((a, b) => a.issuer.localeCompare(b.issuer));
-  conflictingIssuers.sort();
-  return { kind: subject.kind, id, votes, counts, conflictingIssuers, rejectedDocuments };
+  return summaries;
 }

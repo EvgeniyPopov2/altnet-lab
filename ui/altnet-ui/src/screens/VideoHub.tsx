@@ -22,6 +22,7 @@ import type {ServerItem} from "./Servers";
 import "./videoHub.css";
 
 import {playable,type QueueClip} from "../core/communities/travel";
+import {useDiscovery} from "../core/communities/useDiscovery";
 import type {TravelControls} from "./Travel";
 type Props={travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
 const tabs=["Для вас","Музыка","Клипы","Плейлисты","Подписки","Каналы","Сохранённые","История"] as const;
@@ -136,6 +137,8 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
   const server=servers.find(s=>s.id===tag);
   const movieTag=server?.community?.tag??tag;
   const unavailable=tag.includes(":")&&!server;
+  const directoryState=useDiscovery(profile,owner);
+  const sources=directoryState.view.sources;
   const channels=[owner,...owner.contacts];
   const person=channels.find(c=>c.id===channel);
   useEffect(()=>{
@@ -163,8 +166,8 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
     void open(r.cid,undefined,r);
   });
   useEffect(()=>{if(request&&shelf)ask(request);},[request,shelf,ask]);
-  const recheck=useMediaEvent((clip:QueueClip)=>playable(clip,owner,marks,shelf));
-  const blocked=!!playing&&!playable(queue?.items[queue.index]??playing,owner,marks,shelf);
+  const recheck=useMediaEvent((clip:QueueClip)=>playable(clip,owner,marks,shelf,sources));
+  const blocked=!!playing&&!playable(queue?.items[queue.index]??playing,owner,marks,shelf,sources);
   const deny=useMediaEvent(()=>stop("Запись скрыта или больше недоступна."));
   useEffect(()=>{if(blocked)deny();},[blocked,deny]);
   function release(r:Watching){
@@ -182,7 +185,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
   }
   function playList(items:QueueClip[],index:number,keep=false){
     const c=items[index];
-    if(!c||!playable(c,owner,marks,shelf)){
+    if(!c||!playable(c,owner,marks,shelf,sources)){
       fail("Материал недоступен или отмечен как нежелательный.");return;
     }
     void open(c.cid,{items,index},undefined,keep);
@@ -261,7 +264,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
   const seePaused=paused && !channel && !tag && !q && tab==="Для вас";
   const missing=data.following.filter(id=>!channels.some(c=>c.id===id));
   const result=directory?cards.length:found.length;
-  return <>{travel?travel({data,marks,change,play:playList,error}):<div className="vh-page" ref={top} data-video-hub={profile}>
+  return <>{travel?travel({data,marks,change,play:playList,error,directoryState}):<div className="vh-page" ref={top} data-video-hub={profile}>
     <header className="vh-row">
       <div className="vh-id"><ShieldCheck size={16}/> {network} · {owner.callsign}</div>
       <button className="vh-action" data-video-link aria-expanded={panel==="link"} onClick={()=>{setPanel(panel==="link"?undefined:"link");}}><Link2 size={16}/>По ссылке</button>
@@ -326,7 +329,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
     {tab==="Для вас" && !tag && <p className="vh-foot"><Clapperboard size={16}/> Вверху — ролики и каналы с вашей отметкой доверия и подписки. Владелец карточки выбирает подборку, авторство материала проверяйте отдельно.</p>}
     </>}
   </div>}
-    {playing&&<CinemaPlayer key={playing.cid+":"+playing.room?.session} film={playing} visible={visible} hub={hub}
+    {playing&&<CinemaPlayer reel={!!queue?.items[queue.index]?.reel&&playing.kind==="short"} key={playing.cid+":"+playing.room?.session} film={playing} visible={visible} hub={hub}
       nextShow={r=>void open(r.cid,undefined,r)}
       stop={stop} mini={mini} fold={fold} repeat={repeat} toggle={()=>loop(!repeat)}
       count={queue&&((queue.index+1)+" / "+queue.items.length)} upNext={queue?.items[queue.index+1]?.title}

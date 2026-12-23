@@ -101,13 +101,49 @@ try {
     await p.waitForTimeout(210);
     assert.ok(await explore.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1),"Подборка "+w);
     if(shots)await p.screenshot({path:join(shots,"travel-"+w+".png"),animations:"disabled"});
-    for(const key of ["servers","short","music","film","live","mix"]){
+    for(const key of ["network","servers","short","music","film","live","mix"]){
       await section(key);
       assert.ok(await explore.evaluate(el=>el.scrollWidth<=el.clientWidth+1),key+" "+w);
+      if(shots&&(key==="network"||key==="short"))await p.screenshot({path:join(shots,key+"-"+w+".png"),animations:"disabled"});
       if(shots&&key==="music"&&(w===320||w===390||w===1380))await p.screenshot({path:join(shots,"travel-music-"+w+".png"),animations:"disabled"});
     }
   }
   await p.setViewportSize({width:1380,height:940});
+  await section("network");
+  const results=p.locator("[data-ds-result]");
+  assert.equal(await results.count(),6);
+  await p.getByRole("button",{name:"По рейтингу"}).click();
+  await p.getByText("Для этих публикаций пока нет подтверждённых оценок.").waitFor();
+  await p.getByRole("button",{name:"По рейтингу"}).click();
+  await explore.getByRole("searchbox").fill("Луны");
+  assert.equal(await results.count(),1);
+  const rating=results.first().locator(".ds-rating");
+  await rating.getByRole("button",{name:/^Рейтинг/}).click();
+  await rating.getByText("От проверенных контактов оценок пока нет.").waitFor();
+  const trust=rating.getByRole("button",{name:"Доверяю",exact:true});
+  await trust.click();
+  await rating.locator("[aria-pressed=true]").waitFor();
+  await trust.click();
+  await rating.locator("[aria-pressed=true]").waitFor({state:"detached"});
+  await explore.getByRole("searchbox").fill("");
+  await p.getByRole("button",{name:"Обмен каталогом"}).click();
+  await p.getByLabel("Устройство для каталога").selectOption({index:1});
+  await p.getByRole("button",{name:"Настроить обмен"}).click();
+  await p.getByRole("button",{name:"Разрешить обмен"}).waitFor();
+  if(shots)await p.screenshot({path:join(shots,"directory.png"),animations:"disabled"});
+  await p.getByRole("button",{name:"Обмен каталогом"}).click();
+  await b.page.locator('.an-rail-link[aria-label="Путешествия"]').click();
+  await b.page.locator("[data-tr-tab=network]").click();
+  await b.page.getByRole("button",{name:"Обмен каталогом"}).click();
+  await b.page.getByLabel("Имя в открытом каталоге").fill("Лунная станция");
+  await b.page.locator("[data-network-settings] input[type=checkbox]").first().check();
+  await b.page.getByRole("button",{name:"Опубликовать выбранное"}).click();
+  await b.page.getByRole("button",{name:"Снять с публикации"}).waitFor();
+  assert(await b.page.evaluate(()=>Object.keys(localStorage).some(k=>k.startsWith("altnet.discovery."))&&
+    Object.values(localStorage).every(v=>!v.includes("Лунная станция"))));
+  await b.page.getByRole("button",{name:"Снять с публикации"}).click();
+  await b.page.getByText("Снятие подготовлено.",{exact:false}).waitFor();
+  await section("mix");
   await hero.getByLabel("Вперёд в подборке").click();
   await hero.getByLabel("Назад в подборке").click();
   await section("film");
@@ -147,6 +183,9 @@ try {
   assert.equal(await p.locator("[data-tr-play]").count(),2);
   assert(!await p.evaluate(()=>Object.values(localStorage).some(x=>/Архитектура звука|миров далеких|"topics":\["m"\]/.test(String(x)))));
   console.log("Путешествия · поиск, три категории медиа, интересы, скрытие и 4 ширины OK");
+  await section("music");
+  await p.locator(".ds-mix").first().getByRole("button",{name:"В плейлист"}).click();
+  await p.locator(".ds-mix").first().getByText("Сохранено").waitFor();
   await p.locator(".ms-doors button").last().click();
   await p.getByText("Север ночью · 2").waitFor();
   await p.locator(".ms-item").first().getByText("Письма с Луны").waitFor();

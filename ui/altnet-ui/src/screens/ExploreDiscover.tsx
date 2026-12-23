@@ -42,8 +42,8 @@ function Examples({ servers, onOpenServer }: { servers: { id: string }[]; onOpen
   </section>;
 }
 
-type DiscoverProps={media?:TravelControls;onMedia?:(tab?:MediaTab)=>void;hub:Communities;demo:{id:string}[];onOpenServer:(id:string,channel?:number,agenda?:boolean)=>void;openProfile:()=>void};
-export default function ExploreDiscover({hub,demo,media,onMedia,onOpenServer,openProfile}:DiscoverProps){
+type DiscoverProps={onSite?:import("./Discovery").OpenSite;media?:TravelControls;onMedia?:(tab?:MediaTab)=>void;hub:Communities;demo:{id:string}[];onOpenServer:(id:string,channel?:number,agenda?:boolean)=>void;openProfile:()=>void};
+export default function ExploreDiscover({hub,demo,media,onSite,onMedia,onOpenServer,openProfile}:DiscoverProps){
   const [creating,create]=useState(false),[error,fail]=useState(false);
   const {owner}=hub;
   if(!owner)return <>
@@ -61,7 +61,7 @@ export default function ExploreDiscover({hub,demo,media,onMedia,onOpenServer,ope
     {creating&&owner.primary&&<CommunityEditor key={owner.revision} owner={owner} profile={hub.profile}
       cancel={()=>create(false)} done={id=>{create(false);if(id)onOpenServer(id);}}/>}
     {hub.error&&<p role="alert">Список серверов недоступен. <button className="an-text-action" onClick={hub.retry}>Повторить</button></p>}
-    {media&&onMedia&&<Travel hub={hub} media={media} open={onOpenServer} video={onMedia} profile={openProfile}/>}
+    {media&&onMedia&&<Travel hub={hub} onSite={onSite} media={media} open={onOpenServer} video={onMedia} profile={openProfile}/>}
     {!!hub.missing.length&&<details className="cm-missing"><summary>Недоступные серверы · {hub.missing.length}</summary>
       <p>Карточка недоступна, объявление снято или стоит отметка «Избегать». Можно убрать запись с устройства.</p>
       {hub.missing.map(id=><button type="button" key={id} className="cm-btn" data-community-forget onClick={()=>void hub.change({id,join:false}).catch(()=>fail(true))}>Убрать · {id.slice(0,8)} · {id.slice(-6)}</button>)}

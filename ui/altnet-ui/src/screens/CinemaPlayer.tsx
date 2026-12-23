@@ -16,6 +16,7 @@ import "./cinema.css";
 export type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number;kind:"film"|"music"|"short";room?:Watching};
 type Sample={at:number;rate:number;paused:boolean;muted:boolean;volume:number;waiting:boolean;reason:string};
 type Props={
+  reel?:boolean;
   nextShow:(r:WatchRequest)=>void;film:Playing;hub?:Communities;visible:boolean;children:ReactNode;stop:(reason?:string)=>void;
   progress:(s:number)=>void;ended:()=>void;mini:boolean;fold:(v:boolean)=>void;
   next?:()=>void;prev?:()=>void;repeat:boolean;toggle:()=>void;count?:string;upNext?:string;
@@ -26,8 +27,16 @@ function time(t:number){
     .map((v,i)=>String(v).padStart(i?2:1,"0")).join(":");
 }
 
-export default function CinemaPlayer({film,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
+export default function CinemaPlayer({film,reel,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
   const frame=useRef<HTMLIFrameElement>(null),box=useRef<HTMLElement>(null);
+  const swipe=useRef<{x:number;y:number}>(null);
+  const lastStep=useRef(0);
+  const step=useMediaEvent((direction:number)=>{
+    const at=Date.now();
+    if(at-lastStep.current<240)return;
+    const play=direction>0?next:prev;
+    if(play){lastStep.current=at;play();}
+  });
   const [full,expand]=useState(false);
   const [overlay,mount]=useState<HTMLDivElement|null>(null);
   const [offset,place]=useState<{left:number;top:number}>();
@@ -56,6 +65,9 @@ export default function CinemaPlayer({film,nextShow,hub,visible,children,stop,pr
     const reset=()=>place(undefined);
     const keyboard=(e:KeyboardEvent)=>{
       if(mini||e.defaultPrevented)return;
+      if(reel&&!room&&!full&&!e.repeat&&!(e.target instanceof HTMLInputElement)&&["ArrowUp","ArrowDown"].includes(e.key)){
+        e.preventDefault();step(e.key==="ArrowDown"?1:-1);return;
+      }
       if(e.key==="Escape"){if(full)expand(false);else minimize();}
       if(e.code==="Space"&&!e.repeat&&e.target===document.body){e.preventDefault();togglePlay();}
     };
@@ -63,7 +75,7 @@ export default function CinemaPlayer({film,nextShow,hub,visible,children,stop,pr
     window.addEventListener("keydown",keyboard);
     if(ready)send("compact",{compact:mini});
     return ()=>{window.removeEventListener("resize",reset);window.removeEventListener("keydown",keyboard);};
-  },[mini,ready,full,minimize,togglePlay]);
+  },[mini,ready,full,minimize,togglePlay,reel,room,step]);
   useEffect(()=>{
     if(guest&&ready)send("follow",{follow:!local});
   },[guest,ready,local]);
@@ -121,7 +133,8 @@ export default function CinemaPlayer({film,nextShow,hub,visible,children,stop,pr
     if(guest)detach(true);
     send(op,{at});
   };
-  return createPortal(<div className={"an-theatre"+(mini?" an-mini":"")+(audio?" an-song":"")+(full&&!mini?" an-wide":"")} data-media-mode={mini?"mini":"expanded"}
+  const vertical=reel&&!mini&&!room&&!full;
+  return createPortal(<div className={"an-theatre"+(vertical?" ds-reel":"")+(mini?" an-mini":"")+(audio?" an-song":"")+(full&&!mini?" an-wide":"")} data-media-mode={mini?"mini":"expanded"}
     onClick={e=>{if(e.target===e.currentTarget&&!mini)minimize();}}>
     <article aria-label="Плеер AltNet" ref={box} className="vh-page cinema-deck" data-video-player={film.cid}
       style={mini&&offset?{...offset,bottom:"auto",right:"auto"}:undefined}>
@@ -136,7 +149,7 @@ export default function CinemaPlayer({film,nextShow,hub,visible,children,stop,pr
           place({left:Math.max(4,Math.min(innerWidth-rect.width-4,e.clientX-drag.current.x)),
             top:Math.max(4,Math.min(innerHeight-rect.height-4,e.clientY-drag.current.y))});
         }} onLostPointerCapture={()=>drag.current=null}>{mini?<GripHorizontal/>:audio?<Music2/>:<Clapperboard/>}</span>
-        <div><small>{room?(guest?"Вместе · ":"Ведущий · ")+label:audio?"ALT / SOUND":"ALT / КИНО"}</small>
+        <div><small>{room?(guest?"Вместе · ":"Ведущий · ")+label:audio?"ALT / SOUND":vertical?"ALT / КЛИПЫ":"ALT / КИНО"}</small>
           <strong dir="auto" title={film.title}>{film.title}</strong></div>
         <button aria-label={mini?"Развернуть плеер":"Свернуть плеер"} onClick={()=>mini?fold(false):minimize()}>{mini?<Maximize2/>:<ChevronDown/>}</button>
         <button data-video-close aria-label={room&&!guest?"Завершить показ":"Закрыть плеер"} onClick={()=>stop()}><X/></button>
@@ -145,6 +158,18 @@ export default function CinemaPlayer({film,nextShow,hub,visible,children,stop,pr
       <LocalSiteFrame html={stageHtml} paths={["index.html"]} fragment="" assetCount={1} loadMedia={film.loadMedia}
         title={film.title} frameRef={frame} className="vh-frame" autoplay onEnded={ended}
         movie={{start:film.start,duration,progress,ready:()=>setReady(true)}}/>
+      {vertical&&<button type="button" className="ds-gesture" aria-label="Клип · пауза или воспроизведение" title="Листайте вверх и вниз или нажимайте стрелки"
+        onPointerDown={e=>{swipe.current={x:e.clientX,y:e.clientY};e.currentTarget.setPointerCapture(e.pointerId);}}
+        onPointerCancel={()=>{swipe.current=null;}}
+        onPointerUp={e=>{
+          const start=swipe.current;swipe.current=null;
+          if(!start)return;
+          const dy=start.y-e.clientY,dx=start.x-e.clientX;
+          if(Math.abs(dy)>=42&&Math.abs(dy)>Math.abs(dx))step(dy);
+          else if(Math.abs(dy)+Math.abs(dx)<12)togglePlay();
+        }}
+        onClick={e=>{if(!e.detail)togglePlay();}}
+        onWheel={e=>{if(!e.ctrlKey&&Math.abs(e.deltaY)>22)step(e.deltaY);}}/>}
       {room&&<div ref={mount} className="hall-sparks" aria-hidden="true"/>}
       </div>
       <div className="deck-meter">

@@ -1,0 +1,48 @@
+.ds-settings,.ds-mixes {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:14px}
+.ds-settings>div,.ds-hit,.ds-mix {min-width:0;display:grid;align-content:start;gap:12px;padding:18px;border:1px solid var(--an-line);border-radius:16px;background:var(--an-panel)}
+.ds-count,.ds-settings h2,.ds-settings label,.ds-mix span,.ds-rating>button {display:flex;align-items:center;gap:8px}
+.ds-count {justify-content:space-between;flex-wrap:wrap}
+.ds-settings :is(select,input:not([type=checkbox])) {width:100%;min-height:42px;padding:0 12px;border:1px solid var(--an-line);background:var(--an-bg);border-radius:10px;color:var(--an-ink)}
+.ds-settings input[type=checkbox]{height:18px;width:18px;accent-color:var(--an-accent)}
+.ds-hit h3,.ds-mix h3 {font:750 22px/1.26 var(--an-display);letter-spacing:-.03em}
+.ds-count,.ds-hit small,.ds-settings p,.ds-mix p,.ds-tip,.ds-rating small {font-size:13px;color:var(--an-muted)}
+.ds-hit code {display:block;font-size:12px;user-select:all;white-space:normal;margin-top:8px;overflow-wrap:anywhere}
+.ds-hit summary {cursor:pointer}
+.ds-mix {overflow:hidden;isolation:isolate;position:relative;background:linear-gradient(115deg,var(--an-panel),color-mix(in srgb,var(--an-accent) 15%,var(--an-panel)))}
+.ds-mix:after {content:"";position:absolute;z-index:-1;right:-60px;top:-104px;width:240px;aspect-ratio:1;border-radius:50%;background:repeating-radial-gradient(transparent 0 7px,var(--an-accent) 8px 9px);opacity:.2}
+.ds-mix:nth-child(2):after {right:-100px;top:-55px;transform:scaleX(1.35)}
+.ds-mix span,.ds-settings h2 svg {color:var(--an-accent)}
+.ds-mix .tr-choices button:disabled {opacity:.68;cursor:default}
+.ds-mix .tr-choices button:first-child {background:var(--an-accent);color:var(--an-on-accent)}
+.ds-rating {font-size:13px}
+.ds-rating>button {min-height:36px;font-weight:600}
+.ds-rating>button:hover,.ds-rating>button[aria-expanded=true] {color:var(--an-accent)}
+.ds-rating>div {display:grid;gap:10px;padding:9px 0}
+.tr-tile .ds-rating {padding:0 13px 4px;border-top:1px solid var(--an-line)}
+.ds-tip {margin:0 0 12px}
+.ds-hit {border-top:2px solid color-mix(in srgb,var(--an-accent) 46%,var(--an-line))}
+.ds-hit>span,.ds-hit>details {font-size:14px}
+.ds-hit>span {color:var(--an-muted)}
+.ds-hit>.ds-rating {border-top:1px solid var(--an-line);padding-top:6px}
+.ds-hit>button {justify-self:start}
+.tr-page .tr-title button[aria-pressed=true]{background:var(--an-accent);color:var(--an-on-accent)}
+.tr-grid[data-tr-layout=short] {grid-template-columns:minmax(0,420px);justify-content:center;max-height:clamp(360px,70dvh,780px);overflow-y:auto;scroll-snap-type:y mandatory;scrollbar-width:thin}
+.tr-grid[data-tr-layout=short] .tr-tile {scroll-snap-align:start;scroll-snap-stop:always}
+.tr-grid[data-tr-layout=short] .tr-art {aspect-ratio:auto;height:clamp(200px,70dvh - 194px,550px)}
+.an-theatre.ds-reel .cinema-deck {width:min(475px,100%)}
+.an-theatre.ds-reel .cinema-standalone {display:block;position:relative;isolation:isolate;width:100%;height:clamp(200px,100dvh - 242px,780px);overflow:hidden;background:#050609;border-radius:14px}
+.an-theatre.ds-reel .cinema-standalone .vh-frame {width:100%;height:100%;max-height:none;aspect-ratio:auto}
+.ds-gesture {position:absolute;inset:0 0 52px;z-index:1;width:100%;height:calc(100% - 52px);background:transparent;touch-action:none;cursor:pointer}
+@media (prefers-reduced-motion:no-preference) {
+  .ds-reel .cinema-standalone {animation:ds-in .22s ease-out}
+  @keyframes ds-in {from {transform:translateY(12px);opacity:.4}}
+}
+@container(max-width:540px){
+  .tr-page .tr-nav.ms-doors {display:flex;min-width:0;max-width:100%;overflow-x:auto;flex-wrap:nowrap;scroll-snap-type:x proximity;scrollbar-width:thin;padding-bottom:5px}
+  .tr-page .tr-nav.ms-doors button {flex:0 0 auto;padding:7px 10px;min-width:75px;scroll-snap-align:start}
+  .tr-page .tr-nav.ms-doors button:last-child {grid-column:auto}
+  .tr-page .ds-hit {gap:9px;padding:14px}
+  .tr-page .ds-hit h3 {font-size:20px}
+  .tr-page .tr-title {flex-wrap:wrap}
+  .ds-count .cm-btn {width:auto}
+}

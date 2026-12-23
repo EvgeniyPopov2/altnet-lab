@@ -508,6 +508,36 @@ describe("Почтовый ящик Tor",()=>{
       await a.vault.close();await b.vault.close();
     },false),false);
   },60000);
+  it("отделяет каталог от переписки и требует согласия на каждом устройстве Tor",async()=>{
+    await fixture(async a=>fixture(async b=>{
+      await prepareContactPair(a,b);
+      const codeA=await a.action("offer"),codeB=await b.action("offer");
+      await a.action("accept",{code:codeB});
+      await b.action("accept",{code:codeA});
+      for(const x of [a,b])await x.action("cardsOn");
+      const tag="c123456789012345",seq=Date.now();
+      const token=(x,y,n)=>roomExchange(x.own.session,"anon",y.own.session.personas.anon,x.peer.device,true,{
+        kind:"discovery",tag,seq:seq+n,epoch:1,hello:n===0,end:n===2,ads:[],
+      },true);
+      const event=(token,type="incoming")=>({type,index:0,token,hash:createHash("sha256").update(token).digest("hex")});
+      const start=await token(a,b,0),next=await token(a,b,1);
+      const set=(x,packet,chat="directory")=>x.action("queue",{kind:"community",id:tag,packet,chat});
+      expect(await set(a,start,"on")).toBe("invalid");
+      expect(await set(a,start)).toBe("unchanged");
+      await expect(a.receive(event(next,"channel"))).rejects.toThrow();
+      expect(await b.receive(event(start))).not.toEqual({letters:[start]});
+      expect(await set(b,await token(b,a,0))).toBe("unchanged");
+      await a.receive({type:"saved",index:0,hash:event(start).hash});
+      expect(await a.receive(event(next,"channel"))).toBe("channel");
+      expect(await b.receive(event(next))).toEqual({letters:[next]});
+      const stop=await token(a,b,2);
+      await expect(a.receive(event(stop,"channel"))).rejects.toThrow();
+      expect(await set(a,stop,"directoryStop")).toBe("unchanged");
+      await expect(a.receive(event(await token(a,b,3),"channel"))).rejects.toThrow();
+      expect(await b.receive(event(stop))).toEqual({letters:[stop]});
+      await a.vault.close();await b.vault.close();
+    },false),false);
+  },60000);
   it("разрешает именную доставку только по согласованному маршруту и сохраняет отзыв при повторе",async()=>{
     await fixture(async a=>fixture(async b=>{
       const tag="c123456789012345",cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";

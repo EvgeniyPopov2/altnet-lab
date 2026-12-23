@@ -15,6 +15,9 @@ vi.mock("../settings/profile", () => ({ getPrivacyProfile: () => state.profile }
 vi.mock("../rtc/contactAir", () => ({
   airRequest: (op:string,arg:unknown) => {
     state.requests.push({op,arg});
+    if(op==="airReputationStatus")return Promise.resolve([]);
+    if((op==="airReputationSend"||op==="airChannelSync")&&(arg as {stream?:string}).stream)
+      return digest((arg as {token:string}).token).then(id=>({id}));
     if(op==="airReputationNext") return Promise.resolve(state.item);
     if(op==="airReputationSend") return Promise.resolve({id:"queued"});
     return Promise.resolve({});
@@ -52,6 +55,53 @@ async function paired() {
 beforeEach(()=>{state.profile="fast";state.item=null;state.requests=[];});
 
 describe("Защищённая доставка оценок",()=>{
+  it("доставляет открытый каталог через защищённую очередь и отзывает запись без подмешивания оценок",async()=>{
+    const values=new Map<string,string>();
+    const localStorage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,s:string)=>values.set(key,s)};
+    const now=vi.spyOn(Date,"now"),start=Date.now();
+    try{
+      const a=new AccountService(memory()),b=new AccountService(memory());
+      await a.register(options);await b.register(options);
+      const cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+      await a.rename("fast",{name:"Автор",callsign:"Автор",showcase:{glyph:"wave",palette:"frost",bio:"Тест",items:[{cid,title:"Озеро"}]}});
+      const p=a.getSnapshot().profiles!.fast,q=b.getSnapshot().profiles!.fast;
+      await b.trustContact("fast",await a.exportCard("fast"),p.id);
+      await a.trustContact("fast",await b.exportCard("fast"),q.id);
+      const permit=async(x:AccountService,id:string,peer:string,end=false)=>{
+        const setup=await x.discovery("fast",id,{op:"prepare",peer,end});
+        await setup.send!();
+      };
+      vi.stubGlobal("window",Object.assign(new EventTarget(),{localStorage,location:{protocol:"http:"}}));
+      const peer=q.id+":"+q.deviceId;
+      await permit(a,p.id,peer);
+      await permit(b,q.id,p.id+":"+p.deviceId);
+      await a.discovery("fast",p.id,{op:"publish",alias:"Зелёный маяк",cids:[cid]});
+      expect([...values.values()].join("")).not.toContain("Зелёный маяк");
+      async function deliver(){
+        state.requests=[];
+        await a.discovery("fast",p.id,{op:"sync"});
+        const arg=state.requests.find(r=>r.op==="airChannelSync")?.arg as {token:string;contact:string};
+        expect(arg.contact).toBe(q.id);
+        expect(arg.token).not.toContain(cid);
+        state.item={id:await digest(arg.token),sender:p.id,device:p.deviceId,token:arg.token};
+        expect(await b.receiveFastReputation()).toBe("accepted");
+        return (await b.discovery("fast",q.id)).view.sources;
+      }
+      now.mockReturnValue(start+40000);
+      expect((await deliver())[0].alias).toBe("Зелёный маяк");
+      expect((await b.getReputationSummary("fast","content",cid)).votes).toEqual([]);
+      await a.discovery("fast",p.id,{op:"publish",alias:"",cids:[]});
+      now.mockReturnValue(start+80000);
+      expect(await deliver()).toEqual([]);
+      await permit(a,p.id,peer,true);
+      expect((await a.discovery("fast",p.id)).view.links).toHaveLength(0);
+      await b.discovery("fast",q.id,{op:"unlink",peer:p.id+":"+p.deviceId});
+      expect((await b.discovery("fast",q.id)).view.links).toHaveLength(0);
+      state.profile="anon";
+      await expect(b.discovery("fast",q.id)).rejects.toThrow();
+    }finally{now.mockRestore();vi.unstubAllGlobals();}
+  },30000);
+
   it("не принимает сохранённый документ за оценку другого подтверждённого контакта",async()=>{
     const {reader,token}=await paired();
     expect(await reader.receiveFastReputation()).toBe("accepted");

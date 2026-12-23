@@ -25,7 +25,7 @@ import { lockPrivateSession, nativePanel, requestAccountEdit, requestAccountUnlo
 import { getPrivacyProfile } from "../settings/profile";
 import { reputationId, validateReputation, type ReputationBook, type ReputationKind, type ReputationMark } from "./reputation";
 import { canonicalReputationStatement,inspectReputationStatement,sameReputationDocument } from "./reputationStatement";
-import { summarizeReputation, type ReputationSummary } from "./reputationSummary";
+import { summarizeReputation, summarizeRatings, type ReputationSummary } from "./reputationSummary";
 import { validateReputationInbox, validReputationDelivery, type ReputationInbox } from "./reputationInbox";
 import {validateReputationEvents,reputationGraphBundle,inspectReputationGraph,GRAPH_PREFIX,type ReputationEvents} from "./reputationGraph";
 import {evaluateReputationV2,inspectReputationV2Event,inspectReputationV2HistoricalEvent} from "./reputationV2";
@@ -41,6 +41,9 @@ import type {RoomKey,Settings} from "../communities/alerts";
 import type {Move} from "../communities/forum";
 import {collectBallot} from "../communities/council";
 import {receiveBoard,type GroupAction} from "../communities/succession";
+import type {CatalogueBatch,Index,NetworkView} from "../communities/catalogue";
+export type DiscoveryAction={op:"unlink";peer:string}|{op:"publish";alias:string;cids:string[]}|{op:"prepare";peer:string;end:boolean}|{op:"sync"};
+export type DiscoveryResult={view:NetworkView;send?:()=>Promise<void>};
 type RoomCommand=
   | GroupAction
   | {op:"issueLink";review?:true;tag:string;peer:Peer;role:MemberRole;minutes:number}
@@ -851,7 +854,7 @@ export class AccountService {
     return {owner,check,signal,box:cryptoAccount.fileExchange(session,profile,peer,device,check)};
   }
   // Письма и черновики не входят в синхронизацию карточек и не доступны службе хранения.
-  async mailArchive(profile:Profile,owner:string,device:string,signal:AbortSignal,kind:"profile-mail"|"external-mail"|"recovery-parts"="profile-mail") {
+  async mailArchive(profile:Profile,owner:string,device:string,signal:AbortSignal,kind:"profile-mail"|"external-mail"|"recovery-parts"|"discovery"="profile-mail") {
     if(kind==="external-mail"&&profile!=="fast")throw Error(closed);
     checkProfile(profile);
     const epoch=this.begin(),session=this.requireLive().session;
@@ -867,7 +870,7 @@ export class AccountService {
     let raw=window.localStorage.getItem(key);
     const data=raw===null?null:await cryptoAccount.communityData(session,profile,"read",raw,kind);
     check();
-    return {data,check,save:async(text:string)=>{
+    return {data,check,...(kind==="discovery"?{unchanged:()=>window.localStorage.getItem(key)===raw}:{}),save:async(text:string)=>{
       check();
       const encrypted=await cryptoAccount.communityData(session,profile,"write",text,kind);
       const commit=()=>{
@@ -918,6 +921,109 @@ export class AccountService {
     return result;
   }
 
+  private directoryWrites:Promise<void>=Promise.resolve();
+  discovery(profile:Profile,owner:string,command?:DiscoveryAction){
+    return this.updateDiscovery(profile,owner,command);
+  }
+  private directoryTurn=0;
+  private updateDiscovery(profile:Profile,owner:string,command?:DiscoveryAction|{op:"receive";peer:string;packet:CatalogueBatch}){
+    checkProfile(profile);
+    const signal=this.begin(),live=this.requireLive(),device=live.session.deviceIds[profile];
+    const me=live.session.personas[profile];
+    const run=async():Promise<DiscoveryResult>=>{
+      const api=await import("../communities/catalogue");
+      const archive=await this.mailArchive(profile,owner,device,signal,"discovery");
+      const check=()=>{
+        archive.check();
+        if(live!==this.live||me.id!==owner)throw Error(closed);
+      };
+      check();
+      const state:Index=archive.data===null?api.emptyIndex():JSON.parse(archive.data);
+      const marks=live.book.reputation?.[profile]??[];
+      const keyOf=(id:string,d:string)=>id+":"+d;
+      const lookup=(slot:string)=>{
+        const [id,d]=slot.split(":");
+        const p=live.cards[profile].find((c,i)=>!live.book[profile][i].removed&&c.id===id);
+        if(!p||!active(p,{id,device:d})||marks.some(m=>m.id===id&&m.mark!=="trusted"))return;
+        return {p,d};
+      };
+      api.purge(state);
+      for(const l of [...state.links])if(!lookup(l.peer))api.connectIndex(state,l.peer,true);
+      const items=me.showcase?.items??[];
+      if(state.mine?.ad.items.length&&state.mine.ad.items.some(a=>!items.some(b=>a.cid===b.cid&&a.title===b.title))){
+        await api.announce(state,profile,"",[]);
+      }
+      const tagFor=async(peer:string)=>"c"+(await digest("AltNet directory v1|"+profile+"|"+[keyOf(owner,device),peer].sort().join("|"))).slice(0,15);
+      const save=async()=>{
+        const value=JSON.stringify(state);
+        if(value===archive.data||!archive.data&&!state.links.length&&!state.mine)return;
+        await archive.save(value);
+        window.dispatchEvent(new Event("altnet:directory"));
+      };
+      if(command?.op==="unlink")api.connectIndex(state,command.peer,true);
+      if(command?.op==="publish"){
+        const share=items.filter(i=>command.cids.includes(i.cid));
+        if(!this.snapshot.profiles?.[profile]?.primary||share.length!==command.cids.length||
+          share.some(a=>marks.some(m=>m.id===a.cid&&m.mark!=="trusted")))throw Error("Проверьте выбранные публикации.");
+        await api.announce(state,profile,command.alias,share);
+      }
+      if(command?.op==="receive"){
+        if(!lookup(command.peer)||command.packet.tag!==await tagFor(command.peer))throw new RoomRejected();
+        await api.receiveIndex(state,profile,command.peer,command.packet).catch(()=>{throw new RoomRejected();});
+      }
+      check();
+      await save();
+      const view=await api.networkView(state,marks);
+      check();
+      const manual=command?.op==="prepare";
+      if(!manual&&command?.op!=="sync")return {view};
+      const due=manual?[]:state.links.filter(l=>l.last<Date.now()-30000&&api.prepareBatch(state,l.peer,"c000000000000000",marks).packet.ads.length);
+      const peer=manual?command.peer:due.length?due[this.directoryTurn++%due.length].peer:undefined;
+      if(!peer)return {view};
+      const dest=lookup(peer);
+      if(!dest)throw new RoomRejected();
+      const {p,d}=dest,end=manual&&command.end;
+      const tag=await tagFor(peer);
+      if(manual&&!end){
+        api.connectIndex(state,peer,false);
+        const link=state.links.find(l=>l.peer===peer)!;
+        link.sent=[];link.last=0;
+      }
+      const link=state.links.find(l=>l.peer===peer);
+      if(!link)throw new RoomRejected();
+      if(!manual&&profile==="fast"&&link.hash){
+        const delivery=await this.fastReputationDeliveryStatus(p.id,link.hash);
+        if(delivery.some(r=>r.device===d&&r.state==="pending"))return {view};
+      }
+      const {packet,accept}=api.prepareBatch(state,peer,tag,marks,end,Date.now(),manual);
+      const token=await cryptoAccount.roomExchange(live.session,profile,p,d,true,packet,true);
+      if(typeof token!=="string")throw new RoomRejected();
+      const hash=await digest(token),stream=await digest([owner,p.id,d,tag,"discovery"].join("|"));
+      const send=async()=>{
+        check();
+        if(!archive.unchanged?.()||Date.now()-packet.seq>60000)throw Error("Подготовьте обмен заново.");
+        if(profile==="fast"){
+          const result=await airRequest<{id:string}>(manual?"airReputationSend":"airChannelSync",
+            {contact:p.id,device:d,token,stream,epoch:end?0:1});
+          if(result?.id!==hash)throw Error("Нет подтверждения очереди.");
+        }else if(manual){
+          await this.mailbox({op:"queue",issuer:p.id,device:d,kind:"community",id:tag,packet:token,chat:end?"directoryStop":"directory"});
+        }else if(!torSessionOpen()||!window.altNetSecurity?.mailChannel||
+          await window.altNetSecurity.mailChannel(p.id,d,token)!==true)throw Error("Ожидание Tor.");
+        archive.check();
+        if(end)api.connectIndex(state,peer,true);
+        else {accept();link.hash=hash;}
+        await save();
+      };
+      check();
+      if(manual)return {view,send};
+      await send();
+      return {view:await api.networkView(state,marks)};
+    };
+    const result=this.directoryWrites.then(run);
+    this.directoryWrites=result.then(()=>{},()=>{});
+    return result;
+  }
   private roomWrites:Promise<void>=Promise.resolve();
   rooms(profile:Profile,owner:string,command?:RoomCommand) {
     checkProfile(profile);
@@ -1003,11 +1109,15 @@ export class AccountService {
       }else if(command?.op==="incoming"){
         const {id,device,token}=command;
         const peer={id,device},other=contact(peer);
-        const packet=await cryptoAccount.roomExchange(session,profile,other,device,false,token).catch(()=>{throw new RoomRejected();});
+        const packet=await cryptoAccount.roomExchange(session,profile,other,device,false,token,true).catch(()=>{throw new RoomRejected();});
         if(typeof packet==="string")throw new RoomRejected();
         guard();
-        if(packet.kind==="ticket")throw new RoomRejected();
-        if(packet.kind==="chat"&&packet.claim){
+        if(packet.kind==="discovery"){
+          await this.updateDiscovery(profile,owner,{op:"receive",peer:id+":"+device,packet});
+          guard();
+          state=old;
+        }else if(packet.kind==="ticket")throw new RoomRejected();
+        else if(packet.kind==="chat"&&packet.claim){
           const t=await cryptoAccount.roomExchange(session,profile,other,device,true,packet.claim).catch(()=>{throw new RoomRejected();});
           if(typeof t==="string"||t.kind!=="ticket")throw new RoomRejected();
           state=redeem(old,person,peer,packet,t);
@@ -1275,6 +1385,18 @@ export class AccountService {
     const work=this.shelfWrites.then(update);
     this.shelfWrites=work.then(()=>{},()=>{});
     return work;
+  }
+  async publicationRatings(profile:Profile,owner:string) {
+    checkProfile(profile);
+    const signal=this.begin(),live=this.requireLive();
+    if(this.syncProfile()!==profile||live.session.personas[profile].id!==owner)throw Error(closed);
+    const records=live.book.receivedReputation?.[profile]??[];
+    const contacts=live.cards[profile].flatMap((card,i)=>live.book[profile][i].removed?[]:[{id:card.id,card:live.book[profile][i].token}]);
+    const accepted=new Set(records.filter(r=>r.token.startsWith("alt://reputation/v2/")).map(r=>r.id));
+    const ratings=await summarizeRatings(profile,owner,contacts,records.map(r=>r.token),"content",signal,accepted);
+    await this.fresh(live,signal);
+    if(this.syncProfile()!==profile)throw Error(closed);
+    return ratings;
   }
   async getReputationSummary(profile:Profile,kind:ReputationKind,id:string):Promise<ReputationSummary> {
     checkProfile(profile);

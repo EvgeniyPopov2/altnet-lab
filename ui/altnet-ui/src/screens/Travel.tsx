@@ -1,6 +1,9 @@
 import {useEffect,useMemo,useState} from "react";
 import {ArrowRight,Bookmark,CalendarDays,Check,ChevronLeft,ChevronRight,Clapperboard,Compass,
   EyeOff,Headphones,ListMusic,Play,Plus,Radio,Search,ShieldAlert,ShieldCheck,SlidersHorizontal,Sparkles,UsersRound,Video,X} from "lucide-react";
+import {MixCards,NetworkSettings,RankedResults,Rating,SearchResults,type OpenSite} from "./Discovery";
+import {mixes,publications} from "../core/communities/exploration";
+import type {NetworkView} from "../core/communities/catalogue";
 import {CommunityCard} from "./Community";
 import {JoinLink} from "./GroupManagement";
 import MovieCover from "./MovieCover";
@@ -13,10 +16,10 @@ import type {ReputationEntry} from "../core/identity/reputation";
 import {initialInterests,type Change,type Shelf} from "../core/sites/movieShelf";
 import "./travel.css";
 
-export type TravelControls={data:Shelf;marks:ReputationEntry[];error:string;change:(a:Change)=>void;play:(items:QueueClip[],index:number)=>void};
-type Props={hub:Communities;media:TravelControls;open:(id:string,channel?:number,agenda?:boolean)=>void;video:(tab?:MediaTab)=>void;profile:()=>void};
+export type TravelControls={directoryState:{view:NetworkView;warning?:string};data:Shelf;marks:ReputationEntry[];error:string;change:(a:Change)=>void;play:(items:QueueClip[],index:number)=>void};
+type Props={onSite?:OpenSite;hub:Communities;media:TravelControls;open:(id:string,channel?:number,agenda?:boolean)=>void;video:(tab?:MediaTab)=>void;profile:()=>void};
 const sections=[
-  ["mix","Для вас",Sparkles],["servers","Сообщества",UsersRound],["music","Музыка",Headphones],
+  ["mix","Для вас",Sparkles],["servers","Сообщества",UsersRound],["network","Публикации",Search],["music","Музыка",Headphones],
   ["film","Фильмы",Clapperboard],["short","Клипы",Video],["live","Трансляции",Radio]
 ] as const;
 type Tab=typeof sections[number][0];
@@ -63,13 +66,14 @@ function Programme({events,open}:{events:Showtime[];open:Props["open"]}){
   })}</div>;
 }
 
-export default function Travel({hub,media,open,video,profile}:Props){
+export default function Travel({hub,media,open,video,profile,onSite}:Props){
   const [tab,go]=useState<Tab>("mix"),[query,search]=useState(""),[prefs,settings]=useState(false);
   const [category,choose]=useState(""),[mine,onlyMine]=useState(false),[limit,more]=useState(12),[slide,focus]=useState(0);
   const [clock,tick]=useState(Date.now);
   const {rows,profile:mode}=hub,owner=hub.owner!,state=hub.ready&&!hub.channels.error?hub.channels.state:undefined;
-  const {marks,change,play,data}=media;
-  const index=useMemo(()=>travelIndex(owner,rows,data,marks),[owner,rows,data,marks]);
+  const {marks,change,play,data,directoryState:{view,warning}}=media;
+  const [settingsOpen,showSettings]=useState(false);
+  const index=useMemo(()=>travelIndex(owner,rows,data,marks,view.sources),[owner,rows,data,marks,view.sources]);
   const shows=useMemo(()=>showtimes(owner,mode,rows,state,marks,Math.max(clock,Date.now()),data.interests?.hidden),[owner,mode,rows,state,marks,clock,data.interests]);
   const live=shows.some(e=>e.kind!=="event");
   useEffect(()=>{
@@ -83,6 +87,10 @@ export default function Travel({hub,media,open,video,profile}:Props){
   const servers=index.servers.filter(({row:r})=>(!mine||r.joined)&&(!category||category===r.topic)&&findServer(r,q)&&
     (!mix||!r.caution||hasQuery));
   const items=index.media.filter(m=>(mix||m.kind===tab)&&fits(q,m.clip.title,m.author,m.tag&&"#"+m.tag,m.topic&&topics[m.topic],m.clip.cid,names[m.kind]));
+  const hits=publications(owner,view.sources,marks,data,q);
+  const external=hits.filter(h=>h.network&&h.row&&!mine&&(!category||h.row.topic===category));
+  const results=tab==="network"?hits:mix&&hasQuery?hits.filter(h=>!h.clip&&!h.row):[];
+  const playlists=tab==="music"&&!hasQuery?mixes(items,data):[];
   const events=shows.filter(e=>fits(q,e.row.name,e.channelName,e.title,e.detail,e.row.person.callsign));
   const selected=slide%Math.max(1,items.length);
   const featured=items[selected];
@@ -91,13 +99,17 @@ export default function Travel({hub,media,open,video,profile}:Props){
   function reset(next:Tab){
     go(next);focus(0);more(12);choose("");onlyMine(false);
   }
+  function begin(list:Picked[],index=0){
+    const kind=list[index].kind;
+    video(kind==="music"?"Музыка":kind==="short"?"Клипы":undefined);
+    play(list.map(m=>({...m.clip,sourceId:m.source,tag:m.tag,network:m.network,reel:kind==="short"})),index);
+  }
   function launch(item:Picked,all=false,random=false){
     const list=all?items.filter(m=>m.kind===item.kind):[item];
     if(random)for(let i=list.length-1;i>0;i--){
       const j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]];
     }
-    video(item.kind==="music"?"Музыка":item.kind==="short"?"Клипы":undefined);
-    play(list.map(m=>({...m.clip,sourceId:m.source,tag:m.tag})),random?0:list.indexOf(item));
+    begin(list,random?0:list.indexOf(item));
   }
   function actions(m:Picked){
     const value=saved.has(m.clip.cid),followed=data.following.includes(m.source);
@@ -115,7 +127,7 @@ export default function Travel({hub,media,open,video,profile}:Props){
   return <div className="tr-page">
     <div className="tr-tools">
       <label className="an-explore-search"><Search size={18}/><input aria-label="Поиск сообществ и медиа" type="search" autoComplete="off" spellCheck={false}
-        maxLength={160} value={query} onChange={e=>{search(e.target.value);more(12);focus(0);}} placeholder="Серверы и медиа"/>
+        maxLength={160} value={query} onChange={e=>{search(e.target.value);more(12);focus(0);}} placeholder="Серверы и публикации"/>
         {query&&<button type="button" aria-label="Очистить поиск" onClick={()=>search("")}><X size={15}/></button>}</label>
       <button className="cm-btn" type="button" aria-label="Настроить подборку" aria-expanded={prefs} onClick={()=>settings(!prefs)}><SlidersHorizontal size={17}/><span>Интересы</span></button>
     </div>
@@ -126,6 +138,13 @@ export default function Travel({hub,media,open,video,profile}:Props){
         <Icon size={17}/>{title}{key==="live"&&live&&<i aria-label="Есть активный показ"/>}</button>)}
       <button type="button" onClick={()=>video("Плейлисты")}><ListMusic size={17}/>Плейлисты</button>
     </nav>
+    {tab==="network"&&<div className="ds-count">
+      <span>{view.links.length?"Издатели в сети · "+view.sources.length:"Только карточки профиля и контактов"}</span>
+      <button className="cm-btn" aria-expanded={settingsOpen} onClick={()=>showSettings(!settingsOpen)}>Обмен каталогом</button>
+    </div>}
+    {tab==="network"&&settingsOpen&&<NetworkSettings owner={owner} mode={mode} marks={marks} view={view} warning={warning}/>}
+    {(tab==="network"||!!results.length)&&<RankedResults owner={owner} limit={limit} hits={results} mode={mode} marks={marks} open={onSite} play={m=>launch(m)}/>}
+    {tab==="network"&&!results.length&&<p className="tr-info">{hasQuery?"Совпадений нет. Проверьте запрос или обновите каталог.":"Публикации появятся из витрин и подключённых каталогов."}</p>}
     {spotlight&&<section className="tr-hero" data-tr-feature={featured.kind} aria-label="Выбор для вас">
       <Artwork item={featured}/>
       <div className="tr-intro">
@@ -147,6 +166,8 @@ export default function Travel({hub,media,open,video,profile}:Props){
       <p>{mode==="fast"?"Камеры и экран доступны в установленном клиенте через Yggdrasil.":"В анонимном профиле доступны кинозалы и афиша. Для прямого эфира нужен быстрый профиль."} Для входа откройте нужный канал и подтвердите подключение.</p>
       {hub.channels.error&&<button className="cm-btn" onClick={hub.channels.refresh}>Повторить загрузку каналов</button>}
     </div>}
+    {!!playlists.length&&<MixCards lists={playlists} data={data} change={change} play={begin}/>}
+    {tab==="short"&&!!items.length&&<p className="ds-tip">Листайте вверх и вниз. Откройте клип для непрерывного просмотра.</p>}
     {!!visible.length&&<section><div className="tr-title"><h2>{mix?hasQuery?"Медиа · "+items.length:"Ещё для вас":sections.find(s=>s[0]===tab)?.[1]+" · "+items.length}</h2>
       {tab==="music"&&<div className="tr-choices"><button data-tr-all onClick={()=>launch(items[0],true)}>Слушать всё</button>
         {items.length>1&&<button onClick={()=>launch(items[0],true,true)}>Перемешать</button>}</div>}</div>
@@ -156,34 +177,36 @@ export default function Travel({hub,media,open,video,profile}:Props){
             <Artwork item={m}/><span className="tr-badge">{names[m.kind]}</span>
             <span className="tr-start"><Play fill="currentColor" size={15}/></span>
             <strong dir="auto">{m.clip.title}</strong><small><bdi>{m.author}</bdi> · {m.reason}</small>
-          </button>{actions(m)}
+          </button>{actions(m)}<Rating cid={m.clip.cid} title={m.clip.title} mode={mode} marks={marks}/>
         </article>)}
       </div>
     </section>}
-    {!mix&&tab!=="live"&&!browsing&&!items.length&&<section className="tr-info">
+    {!mix&&tab!=="live"&&tab!=="network"&&!browsing&&!items.length&&<section className="tr-info">
       <h2>{hasQuery?"Совпадений нет":"Пока нет публикаций"}</h2><p>Здесь появятся записи из вашей карточки и карточек контактов. В медиатеке можно добавить свою запись или открыть материал по CID.</p>
       <button className="cm-btn" onClick={()=>video(tab==="music"?"Музыка":tab==="short"?"Клипы":undefined)}>Открыть медиатеку</button>
     </section>}
     {browsing&&<section>
-      <div className="tr-title"><h2>Сообщества · {servers.length}</h2>
+      <div className="tr-title"><h2>Сообщества · {servers.length+external.length}</h2>
         <button type="button" className="cm-btn" aria-pressed={mine} onClick={()=>onlyMine(!mine)}>Мои серверы · {rows.filter(c=>c.joined).length}</button></div>
       <div className="an-filters" role="group" aria-label="Категория">
         {Object.entries({"":"Все",...topics}).map(([code,label])=><button type="button" key={code} aria-pressed={code===category} onClick={()=>{choose(code);more(12);}}>{label}</button>)}
       </div>
       <JoinLink hub={hub} server key={hub.scope}/>
+      {!!external.length&&<SearchResults hits={external.slice(0,limit)} mode={mode} marks={marks} open={onSite} play={m=>launch(m)}/>}
       {servers.length?<div className="an-directory cm-grid">
         {servers.slice(0,limit).map(({row,reason})=><div className="tr-server" key={row.id+":"+row.person.revision}>
           <header><span>{row.caution?<ShieldAlert size={15}/>:row.trusted?<ShieldCheck size={15}/>:<Compass size={15}/>}{reason}</span><button aria-label={"Скрыть сервер "+row.name} onClick={()=>change({op:"hide",id:row.id})}><EyeOff size={16}/></button></header>
+          <Rating cid={row.cid} title={row.name} mode={mode} marks={marks}/>
           <CommunityCard row={row} invitation={receivedBoard(state,row)?.packet} open={open} hub={hub}/>
         </div>)}
-      </div>:<div className="an-card cm-empty" role="status"><Compass size={26}/>
+      </div>:external.length?null:<div className="an-card cm-empty" role="status"><Compass size={26}/>
         {rows.length?<><h2>Нет доступных сообществ по этим условиям</h2>
           <button className="an-text-action" onClick={()=>{reset("servers");search("");}}>Сбросить фильтры</button></>:
           <><h2>Пока нет объявлений</h2><p>Сообщества появятся при обновлении подписанных карточек контактов.</p>
             <button className="an-text-action" onClick={profile}>Открыть профиль и контакты <ArrowRight size={15}/></button></>}
       </div>}
     </section>}
-    {Math.max(browsing?servers.length:0,tab==="live"?events.length:0,!mix||hasQuery?items.length:0)>limit&&
+    {Math.max(results.length,browsing?Math.max(servers.length,external.length):0,tab==="live"?events.length:0,!mix||hasQuery?items.length:0)>limit&&
       <button type="button" className="cm-btn" onClick={()=>more(limit+12)}>Показать ещё</button>}
   </div>;
 }

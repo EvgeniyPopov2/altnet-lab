@@ -1,3 +1,4 @@
+import {parseBatch,type CatalogueBatch} from "./catalogue";
 import {base64url} from "jose";
 import {ed25519,x25519} from "@noble/curves/ed25519.js";
 import {fields,requireValue,envelope,unpack,open,seal,sign,verify,type SecretKey} from "../identity/accountCrypto";
@@ -32,11 +33,18 @@ async function withKey<T>(local:SecretKey,me:Endpoint,peer:Endpoint,send:boolean
     return await run(key,context,from);
   }finally{raw.fill(0);privateKey?.fill(0);shared?.fill(0);key?.fill(0);}
 }
-export async function exchange(local:SecretKey,me:Endpoint,peer:Endpoint,send:boolean,body:Packet|string){
+type Wire=Packet|CatalogueBatch;
+function parseWire(value:unknown,allow:boolean){
+  if(allow&&(value as Wire)?.kind==="discovery")return parseBatch(value);
+  return parsePacket(value);
+}
+export function exchange(local:SecretKey,me:Endpoint,peer:Endpoint,send:boolean,body:Packet|string):Promise<Packet|string>;
+export function exchange(local:SecretKey,me:Endpoint,peer:Endpoint,send:boolean,body:Wire|string,allow:boolean):Promise<Wire|string>;
+export async function exchange(local:SecretKey,me:Endpoint,peer:Endpoint,send:boolean,body:Wire|string,allow=false){
   return withKey(local,me,peer,send,"AltNet community delivery v1|",async(key,context,from)=>{
     if(typeof body!=="string"){
       requireValue(send);
-      const signature=await sign(SIGN,{context,packet:parsePacket(body)},local);
+      const signature=await sign(SIGN,{context,packet:parseWire(body,allow)},local);
       const token=envelope(ROOM_PREFIX,await seal(BOX,signature,key));
       requireValue(token.length<=60000,"Слишком большая лента.");
       return token;
@@ -46,7 +54,7 @@ export async function exchange(local:SecretKey,me:Endpoint,peer:Endpoint,send:bo
     requireValue(typeof encrypted==="string");
     const claims=await verify(SIGN,await open(BOX,encrypted,key),publicKey(from));
     fields(claims,["context","packet"]);requireValue(context===claims.context);
-    return parsePacket(claims.packet);
+    return parseWire(claims.packet,allow);
   });
 }
 

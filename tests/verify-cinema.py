@@ -93,8 +93,9 @@ def main(out, anon=False, travel=False):
         group = [a.read() for a in agents]
         port = host.call("setup", group=group, pack=pack, albums=albums)
         hosts = rendezvous(stack, connections, homes, port) if anon else [None]*2
-        for a, onion in zip(guests, hosts):
-            a.send(dict(op="setup", group=group, port=port, onion=onion))
+        for i, (a, onion) in enumerate(zip(guests, hosts), 1):
+            known = [p if k in (0, i) else None for k, p in enumerate(group)]
+            a.send(dict(op="setup", group=known, port=port, onion=onion))
         assert all([a.read() for a in guests])
 
         def both(op):
@@ -104,9 +105,14 @@ def main(out, anon=False, travel=False):
 
         print("Three isolated clients ready", flush=True)
         if travel:
+            for remove in (False, True):
+                assert guests[0].call("mesh", remove=remove, ids=[a["cid"] for a in albums])
+                assert host.call("mesh", remove=remove)
+                assert guests[1].call("mesh", remove=remove)
+            print("Two hops, search, music, short video and signed withdrawal verified", flush=True)
             catalogue = host.call("catalogue")
             assert both("catalogue") == [catalogue, catalogue]
-            print("Signed catalogue, search, ranking and three media files verified on three nodes", flush=True)
+            print("Signed catalogue, rating deduplication, search, ranking and three media files verified on three nodes", flush=True)
         decoded = host.call("start")
         assert all(not x["playing"] and x["ms"] == 0 for x in both("read"))
         # Как CinemaPlayer, ведущий обновляет часы даже на паузе, пока
@@ -153,7 +159,7 @@ def main(out, anon=False, travel=False):
                   video=decoded, samples=samples, rejectedTamper=True, rejectedReplay=True,
                   rejectedWrongProfile=True, stopped=True)
     if travel:
-        result.update(catalogue=catalogue, search=True, signed=True, profileIsolation=True,
+        result.update(mesh=True, removed=True, verifiedRating=True, catalogue=catalogue, search=True, signed=True, profileIsolation=True,
                       recommendations=True, blockedFiltered=True, program=True, broadcastListing=not anon)
     report.write_text(json.dumps(result, indent=2))
     print("Cinema ok", decoded["height"], decoded["frames"], decoded["audioFrames"], flush=True)

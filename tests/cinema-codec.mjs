@@ -11,14 +11,65 @@ import {filmIndex} from "../ui/altnet-ui/src/core/sites/ipfsSitePackage";
 import {verifyFilmLink,volumeBlocks} from "../ui/altnet-ui/src/core/sites/film";
 import {live,position} from "../ui/altnet-ui/src/core/communities/cinema";
 import {receiveBatch,emptyRooms,applyEdit,activate,hosted,mergeLetter,snapshotFor,readyPacket,streamFor,checkedStore} from "../ui/altnet-ui/src/core/communities/rooms";
-import {invitation,renameAccount} from "../ui/altnet-ui/src/core/identity/account";
+import {summarizeReputation,summarizeRatings} from "../ui/altnet-ui/src/core/identity/reputationSummary";
+import {invitation,renameAccount,signReputationStatement} from "../ui/altnet-ui/src/core/identity/account";
 import {inspectInvitation} from "../ui/altnet-ui/src/core/identity/accountRoster";
 import {travelIndex,findServer,terms,showtimes} from "../ui/altnet-ui/src/core/communities/travel";
-import {directory} from "../ui/altnet-ui/src/core/communities/directory";
+import {announcement,directory} from "../ui/altnet-ui/src/core/communities/directory";
 import {emptyShelf,editShelf,videoSelection} from "../ui/altnet-ui/src/core/sites/movieShelf";
-let albums,discovery;
+import {emptyIndex,connectIndex,prepareBatch,receiveIndex,announce,networkView} from "../ui/altnet-ui/src/core/communities/catalogue";
+import {mixes,publications} from "../ui/altnet-ui/src/core/communities/exploration";
+
+const index=emptyIndex(),slot=i=>group[i].person.id+":"+group[i].device;
+async function mesh(q){
+  for(const i of idx?[0]:[1,2])connectIndex(index,slot(i),false);
+  async function ship(i){
+    const p=group[i],{packet,accept}=prepareBatch(index,slot(i),tag,[]);
+    assert.equal(packet.ads.length,1);
+    const token=await roomExchange(session,profile,p.person,p.device,true,packet,true);
+    assert(typeof token==="string"&&!token.includes("Сияние")&&!token.includes(tag));
+    accept();
+    return token;
+  }
+  async function take(i,token){
+    const p=group[i];
+    await assert.rejects(roomExchange(session,profile,p.person,p.device,false,token));
+    const data=await roomExchange(session,profile,p.person,p.device,false,token,true);
+    assert.equal(data.kind,"discovery");
+    assert(await receiveIndex(index,profile,slot(i),data));
+    assert(!await receiveIndex(index,profile,slot(i),data));
+  }
+  if(idx===1){
+    assert(!group[2]);
+    await announce(index,profile,"Сияние",q.remove?[]:[
+      announcement({tag,topic:"m",name:"Тайга",movie:false,cid:q.ids[2]}),
+      videoSelection({cid:q.ids[0],title:"Звук тайги",kind:"music"}),
+      videoSelection({cid:q.ids[1],title:"Закат",kind:"short"})]);
+    assert(await request("R",await ship(0)));
+  }else if(!idx){
+    await take(1,responses[1]);
+    packets[2]=await ship(2);
+  }else{
+    assert(!group[1]);
+    await take(0,await request("B"));
+    const me={...group[idx].person,primary:true,contacts:[group[0].person]};
+    const {sources}=await networkView(index,[]),shelf=emptyShelf();
+    assert.equal(sources.length,q.remove?0:1);
+    const hits=publications(me,sources,[],shelf,terms("сияние тайга"));
+    assert.equal(hits.length,q.remove?0:1);
+    if(!q.remove){
+      assert(hits[0].network&&hits[0].row.name==="Тайга");
+      const media=travelIndex(me,[],shelf,[],sources).media.filter(v=>v.network);
+      assert.equal(media.length,2);
+      assert.equal(mixes(media,shelf)[0].tracks[0].clip.title,"Звук тайги");
+      assert(media.some(v=>v.kind==="short"&&v.clip.title==="Закат"));
+    }
+  }
+  return true;
+}
+let albums,discovery,testVote;
 async function catalogue(){
-  const source=await request("D");
+  const {source,vote}=await request("D");
   const host=await inspectInvitation(source,profile);
   assert(host.id===group[0].person.id&&host.devices.some(d=>d.id===group[0].device&&!d.revoked));
   await assert.rejects(inspectInvitation(source,profile==="fast"?"anon":"fast"));
@@ -29,6 +80,15 @@ async function catalogue(){
   const shelf=editShelf(emptyShelf(),{op:"follow",id:host.id,value:true});
   const picks=travelIndex(me,rows,shelf,[]).media;
   assert.equal(picks.length,3);
+  const subject={kind:"content",id:picks.find(p=>p.kind==="music").clip.cid};
+  const verified=await summarizeReputation(profile,me.id,[{id:host.id,card:source}],[vote,vote],subject);
+  assert.equal(verified.votes.length,1);
+  assert.equal(verified.counts.trusted,1);
+  const scores=await summarizeRatings(profile,me.id,[{id:host.id,card:source}],[vote,vote],"content");
+  assert.equal(scores.size,1);
+  assert.deepEqual(scores.get(subject.id),verified);
+  assert.equal((await summarizeReputation(profile,me.id,[],[vote],subject)).votes.length,0);
+  await assert.rejects(summarizeReputation(profile==="anon"?"fast":"anon",me.id,[{id:host.id,card:source}],[vote],subject));
   assert(picks.every(m=>m.reason==="Вы подписаны"&&m.source===host.id));
   const marks=[{kind:"person",id:host.id,mark:"blocked",label:"Тест"}];
   assert(!travelIndex(me,rows,shelf,marks).media.length);
@@ -184,6 +244,7 @@ async function step(q){
         showcase:{glyph:"wave",palette:"frost",bio:"Тест",items}});
       lockAccount(session);session=next.session;
       group[0].person=session.personas[profile];
+      testVote=await signReputationStatement(session,profile,{kind:"content",id:albums[0].cid,mark:"trusted",label:"Тест"});
     }
     owner={...group[0].person,deviceId:group[0].device,primary:true,contacts:group.slice(1).map(g=>g.person),
       showcase:albums?session.personas[profile].showcase:{items:[{title:"#"+tag+" ◈1e Показ",cid:pack.cid}]}};
@@ -213,7 +274,7 @@ async function step(q){
           return;
         }
         if(op==="P")return socket.end("true\n");
-        if(albums&&op==="D")return socket.end(JSON.stringify(invitation(session,profile))+"\n");
+        if(albums&&op==="D")return socket.end(JSON.stringify({source:invitation(session,profile),vote:testVote})+"\n");
         if(albums&&/^[012]$/.test(op))return socket.end(JSON.stringify(albums[Number(op)])+"\n");
         if(!["M","B"].includes(op)||!packets[i])return socket.destroy();
         socket.end(JSON.stringify(op==="B"?packets[i]:pack)+"\n");
@@ -223,6 +284,7 @@ async function step(q){
     server.listen(anon?0:17938,anon?"127.0.0.1":ips[0]);await once(server,"listening");
     return server.address().port;
   }
+  if(q.op==="mesh")return mesh(q);
   if(!idx){
     if(q.op==="catalogue")return Promise.all(albums.map((a,i)=>decode(a,["music","short","film"][i])));
     if(q.op==="broadcast"){

@@ -311,11 +311,15 @@ export function fileExchange(session:AccountSession,profile:Profile,peer:Persona
     {person:peer,device},()=>{check();owned(session);});
 }
 
+type NormalPacket=import("../communities/rooms").Packet|string;
+type WirePacket=NormalPacket|import("../communities/catalogue").CatalogueBatch;
+export function roomExchange(session:AccountSession,profile:Profile,peer:Persona,device:string,send:boolean,value:NormalPacket):Promise<NormalPacket>;
+export function roomExchange(session:AccountSession,profile:Profile,peer:Persona,device:string,send:boolean,value:WirePacket,allow:true):Promise<WirePacket>;
 export async function roomExchange(session:AccountSession,profile:Profile,peer:Persona,device:string,send:boolean,
-  value:import("../communities/rooms").Packet|string){
+  value:WirePacket,allow=false){
   const {exchange}=await import("../communities/packet");
   const result=await exchange(owned(session).local.keys[profile],{person:session.personas[profile],device:session.deviceIds[profile]},
-    {person:peer,device},send,value);
+    {person:peer,device},send,value,allow);
   owned(session);
   return result;
 }
@@ -330,7 +334,7 @@ export async function groupCommand(session:AccountSession,profile:Profile,owner:
   owned(session);
   return result;
 }
-export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"|"keeper-groups"|"profile-mail"|"external-mail"|"recovery-parts"|"device-space"|"device-part"|"motion"|"story-archive"="communities") {
+export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"|"keeper-groups"|"profile-mail"|"external-mail"|"recovery-parts"|"device-space"|"device-part"|"motion"|"story-archive"|"discovery"="communities") {
   const key=base64url.decode(owned(session).local.storageKey);
   const type="altnet-"+kind+"-"+profile+"-v1+jwe";
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}

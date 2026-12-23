@@ -65,8 +65,10 @@ export function mailAction(action){
     names.push("id","kind","packet");
     check(typeof d.id==="string"&&/^c[a-f0-9]{15}$/.test(d.id)&&typeof d.packet==="string"&&
       d.packet.length<=60000&&/^alt:\/\/community\/v1\/[\w-]+$/.test(d.packet));
-    if("chat" in d){names.push("chat");check(d.chat==="on"||d.chat==="mirror"||d.chat==="stop");}
-    if(d.chat==="stop")detail="Остановить обмен копиями, убрать временную историю этой пары и уведомить участника?\n#"+d.id;
+    if("chat" in d){names.push("chat");check(d.chat==="on"||d.chat==="mirror"||d.chat==="stop"||d.chat==="directory"||d.chat==="directoryStop");}
+    if(d.chat==="directory")detail="Разрешить автоматический обмен открытыми объявлениями каталога через Tor с этим устройством? Подписанные публикации смогут получить и другие участники.";
+    else if(d.chat==="directoryStop")detail="Остановить обмен каталогом с этим устройством? Отправленные объявления могут остаться у получателей.";
+    else if(d.chat==="stop")detail="Остановить обмен копиями, убрать временную историю этой пары и уведомить участника?\n#"+d.id;
     else if(d.chat==="mirror")detail="Разрешить взаимное хранение и доставку через Tor с этим устройством? Оно сможет читать сообщения общих каналов. Зашифрованные копии для восстановления будут сохраняться до подтверждения владельцем.\n#"+d.id;
     else if(d.chat)detail="Включить автоматический обмен сообщениями в этом сервере через Tor для указанного устройства? Новые сообщения и доступные каналы будут передаваться при открытом профиле без повторного ввода пароля.\n#"+d.id;
     else detail="Отправить выбранную версию каналов или предложение через Tor? Копия может остаться на устройстве получателя.\n#"+d.id;
@@ -135,6 +137,7 @@ async function mirrorAllowed(session,live,state,p,body,send){
 // Для закрытой группы основанием служит персональная подписанная версия от
 // проверенного устройства. Одной метки из исходящей команды недостаточно.
 async function roomAllowed(session,p,other,body){
+  if(body.kind==="discovery")return true;
   if(body.kind==="ticket")return false;
   if(body.kind==="ballot")return isPrimaryAccount(session)&&!body.automatic;
   if(body.kind==="board")return body.group?isPrimaryAccount(session):hasRoom(session.personas.anon,body.tag);
@@ -224,10 +227,12 @@ export async function planMailAction(session,row,state,d,generate,guard){
   if(d.kind==="community"){
     check(p.cards===true);
     const other=live.cards.anon.find(x=>x.id===p.issuer);
-    const body=await roomExchange(session,"anon",other,p.device,true,d.packet);
+    const body=await roomExchange(session,"anon",other,p.device,true,d.packet,true);
     check(body.tag===d.id);
-    const automatic=body.kind==="mirror"||body.kind==="chat"&&!body.quit&&!body.claim||body.kind==="board"&&!body.offer&&body.chat!==undefined;
-    if(body.kind==="mirror"){
+    const automatic=body.kind==="discovery"&&!body.end||body.kind==="mirror"||body.kind==="chat"&&!body.quit&&!body.claim||body.kind==="board"&&!body.offer&&body.chat!==undefined;
+    if(body.kind==="discovery"){
+      check(d.chat===(body.end?"directoryStop":"directory"));
+    }else if(body.kind==="mirror"){
       check(d.chat===(body.end?"stop":"mirror")&&!body.entries.length&&!body.copies.length&&!body.parcel&&await mirrorAllowed(session,live,state,p,body,true));
     }else{
       check(await roomAllowed(session,p,other,body));
@@ -326,7 +331,7 @@ export async function routesFor(session,row,state,guard,receipts=new Set()){
         if(j.kind==="community"){
           if(!p.cards||await digest(j.token)!==j.hash)continue;
           const other=live.cards.anon.find(x=>x.id===p.issuer);
-          const body=await roomExchange(session,"anon",other,p.device,true,j.token);
+          const body=await roomExchange(session,"anon",other,p.device,true,j.token,true);
           if(body.tag!==j.id||!!j.ballot!==(body.kind==="ballot"))continue;
           if(body.kind==="mirror"){
             if(!await mirrorAllowed(session,live,state,p,body,true).catch(()=>false))continue;
@@ -411,12 +416,14 @@ export async function applyMailEvent(session,row,state,event,signal){
     // разрешение, сменить сервер, получателя, тип документа, роль или эпоху.
     check(p.cards===true&&typeof event.token==="string"&&event.token.length<=60000&&await digest(event.token)===event.hash);
     const other=live.cards.anon.find(x=>x.id===p.issuer);
-    const body=await roomExchange(session,"anon",other,p.device,true,event.token);
+    const body=await roomExchange(session,"anon",other,p.device,true,event.token,true);
     const job=p.jobs.find(j=>j.kind==="community"&&j.id===body.tag&&j.automatic);
     check(job&&await digest(job.token)===job.hash);
-    const prior=await roomExchange(session,"anon",other,p.device,true,job.token);
+    const prior=await roomExchange(session,"anon",other,p.device,true,job.token,true);
     check(prior.kind===body.kind&&prior.tag===body.tag&&prior.epoch===body.epoch&&prior.seq<=body.seq);
-    if(body.kind==="mirror"){
+    if(body.kind==="discovery"){
+      check(!body.end&&!prior.end&&!body.hello);
+    }else if(body.kind==="mirror"){
       check(!body.end&&!prior.end&&prior.target===body.target&&prior.root.id===body.root.id&&prior.root.device===body.root.device&&
         await mirrorAllowed(session,live,state,p,body,true));
     }else if(body.kind==="board"){
@@ -453,9 +460,15 @@ export async function applyMailEvent(session,row,state,event,signal){
   if(event.token?.startsWith("alt://community/v1/")){
     check(p.cards===true&&await digest(event.token)===event.hash);
     const other=live.cards.anon.find(x=>x.id===p.issuer);
-    const body=await roomExchange(session,"anon",other,p.device,false,event.token);
+    const body=await roomExchange(session,"anon",other,p.device,false,event.token,true);
     const {tag,kind,seq}=body;
     if(kind==="ticket")return null;
+    if(kind==="discovery"){
+      const enabled=p.jobs.find(j=>j.kind==="community"&&j.id===tag&&j.automatic);
+      if(!enabled||seq>Date.now()+120000||seq<Date.now()-259200000)return null;
+      const previous=await roomExchange(session,"anon",other,p.device,true,enabled.token,true);
+      if(previous.kind!=="discovery"||previous.end)return null;
+    }
     if(kind==="mirror"){
       if(!await mirrorAllowed(session,live,state,p,body,false))return null;
       if(body.entries.length||body.copies.length||body.parcel){

@@ -22,6 +22,7 @@ function interests(raw:Interests):Interests{
 }
 export type Shelf = {interests?:Interests;following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
 export type Change =
+  | {op:"mix";name:string;items:Clip[]}
   | {op:"personal";value:boolean}
   | {op:"topic";topic:Topic}
   | {op:"hide";id:string;undo?:boolean}
@@ -89,6 +90,11 @@ export function editShelf(previous:Shelf, change:Change):Shelf {
       if(!change.remove)next.links.unshift({...change.link,url});
       break;
     }
+    case "mix":{
+      if(!change.items.length||change.items.length>40||change.items.some(t=>t.kind!=="music"))throw Error();
+      next.playlists=[...(previous.playlists??[]),{name:change.name,items:change.items.map(clean)}];
+      break;
+    }
     case "playlist":{
       const lists=previous.playlists??[];
       if(change.remove)next.playlists=lists.filter(t=>t.name!==change.name);
@@ -141,11 +147,14 @@ export function videoSelection(clip:Clip,tag=""):Selection {
   return {cid:clean(clip).cid,title:(prefix+(label||"Видео")).slice(0,60).replace(/[\uD800-\uDBFF]$/,"").trim()};
 }
 export function channelClips(person:ContactPreview):Listing[] {
-  return (person.showcase?.items??[]).flatMap(item=>{
+  return mediaItems(person.showcase?.items??[]).map(clip=>({...clip,channel:person}));
+}
+export function mediaItems(items:Selection[]):Listing[] {
+  return items.flatMap(item=>{
     const match=/^▶ (?:#([a-z0-9-]{1,16}) )?(.+)$/.exec(item.title);
     if(!match)return [];
     const kind=match[2].startsWith("♫ ")?"music":match[2].startsWith("▸ ")?"short":undefined;
-    try{return [{...clean({cid:item.cid,title:readAnnouncement(item)?.name??(kind?match[2].slice(2):match[2]),kind}),channel:person,tag:match[1]}];}
+    try{return [{...clean({cid:item.cid,title:readAnnouncement(item)?.name??(kind?match[2].slice(2):match[2]),kind}),tag:match[1]}];}
     catch{return [];}
   });
 }

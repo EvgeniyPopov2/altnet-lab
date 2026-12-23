@@ -795,7 +795,7 @@ export default function App() {
             <VideoHub key={communities.scope} profile={profile} initialTag={videoTag} initialTab={mediaTab}
               visible={section==="video"&&!siteSurface} hub={communities} request={screening}
               travel={section==="explore"&&!siteSurface?controls=><ExploreDiscover key={communities.scope} hub={communities}
-                media={controls} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>:undefined}
+                media={controls} onSite={openSharedSite} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>:undefined}
               consume={()=>watch(undefined)} servers={[...serverList,...examples]} back={showServer} openProfile={openProfile}/>
           </Suspense>}
           {communities.owner&&<GroupAlerts key={communities.scope} hub={communities} open={(id,g)=>g?openGroup(id):showServer(id)}/>}

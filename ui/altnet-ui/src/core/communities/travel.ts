@@ -1,20 +1,23 @@
 import type {Profile,ProfileView} from "../identity/accountService";
 import type {ReputationEntry} from "../identity/reputation";
-import {channelClips,initialInterests,resumeAt,type Clip,type Shelf,type MediaKind} from "../sites/movieShelf";
-import {topics,type Community,type Topic} from "./directory";
+import type {PublicSource} from "./catalogue";
+import {channelClips,mediaItems,initialInterests,resumeAt,type Clip,type Shelf,type MediaKind} from "../sites/movieShelf";
+import {topics,readAnnouncement,type Community,type Topic} from "./directory";
 import {live} from "./cinema";
 import type {Board,Store} from "./rooms";
 
-export type QueueClip=Clip & {sourceId?:string;tag?:string};
-export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[],shelf?:Shelf){
+export type QueueClip=Clip & {sourceId?:string;tag?:string;network?:boolean;reel?:boolean};
+export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[],shelf?:Shelf,sources:PublicSource[]=[]){
   if(!item.sourceId)return !marks.some(m=>m.id===item.cid&&m.mark==="blocked");
   const source=[owner,...owner.contacts].find(c=>c.id===item.sourceId);
   const hidden=shelf?.interests?.hidden??[];
-  return !!source?.devices.some(d=>!d.revoked)&&!hidden.includes(item.cid)&&!hidden.includes(item.sourceId+":"+item.tag)&&
-    !marks.some(m=>(m.id===item.cid||m.id===item.sourceId)&&(m.mark==="blocked"||m.mark==="caution"))&&
-    channelClips(source).some(c=>c.cid===item.cid&&c.tag===item.tag);
+  if(hidden.includes(item.cid)||hidden.includes(item.sourceId+":"+item.tag)||
+    marks.some(m=>(m.id===item.cid||m.id===item.sourceId)&&m.mark!=="trusted"))return false;
+  const clips=item.network?mediaItems(sources.find(p=>p.id===item.sourceId&&p.issued>Date.now()-3*86400000)?.items??[]):
+    source?.devices.some(d=>!d.revoked)?channelClips(source):[];
+  return clips.some(c=>c.cid===item.cid&&c.tag===item.tag);
 }
-export type Picked={clip:Clip;kind:MediaKind;source:string;author:string;tag?:string;topic?:Topic;reason:string;score:number;progress:number};
+export type Picked={network?:boolean;clip:Clip;kind:MediaKind;source:string;author:string;tag?:string;topic?:Topic;reason:string;score:number;progress:number};
 export type Showtime={row:Community;channel:number;channelName:string;session:number;kind:"broadcast"|"cinema"|"event";title:string;start:number;detail:string};
 export type TravelIndex={media:Picked[];servers:{row:Community;reason:string;score:number}[]};
 export function terms(input:string){
@@ -31,7 +34,7 @@ export function findServer(c:Community,q:string[]){
 
 // Представления карточек уже проверены при импорте. Метка другого автора
 // не даёт ему ни репутацию сервера, ни связь с его закрытыми каналами.
-export function travelIndex(owner:ProfileView,rows:Community[],shelf:Shelf,marks:ReputationEntry[]):TravelIndex{
+export function travelIndex(owner:ProfileView,rows:Community[],shelf:Shelf,marks:ReputationEntry[],sources:PublicSource[]=[]):TravelIndex{
   const prefs=shelf.interests??initialInterests(),personal=prefs.personal;
   const hidden=new Set(prefs.hidden),ratings=new Map(marks.map(m=>[m.id,m.mark]));
   const follow=new Set(personal?shelf.following:[]);
@@ -86,6 +89,22 @@ export function travelIndex(owner:ProfileView,rows:Community[],shelf:Shelf,marks
       reason:f[0]?.[1]??(author.id===owner.id?"Ваш канал":"Из карточки контакта"),
       progress:next&&h?Math.min(1,next/h.duration):0,score:f.reduce((sum,[n])=>sum+n,0)-(h&&!next?2:0)};
   }).sort((a,b)=>b.score-a.score||a.clip.title.localeCompare(b.clip.title,"ru"));
+  const known=new Set(media.map(m=>m.clip.cid));
+  for(const s of sources){
+    if(!safe(s.id)||s.issued<=Date.now()-3*86400000)continue;
+    for(const c of mediaItems(s.items)){
+      if(known.has(c.cid)||hidden.has(c.cid)||hidden.has(s.id+":"+c.tag)||!safe(c.cid))continue;
+      const topic=s.items.map(readAnnouncement).find(a=>a&&a.tag===c.tag)?.topic;
+      const h=seen.get(c.cid),kind=h?.kind??c.kind??"film",f=score(s.id,topic,c.cid);
+      const next=kind==="film"&&resumeAt(h);
+      if(next)f.unshift([15,"Продолжить просмотр"]);
+      if(saved.has(c.cid))f.push([3,"В ваших подборках"]);
+      known.add(c.cid);
+      media.push({network:true,clip:{cid:c.cid,title:c.title,kind},kind,tag:c.tag,topic,author:s.alias,source:s.id,
+        score:f.reduce((sum,[n])=>sum+n,0),reason:f[0]?.[1]??"Открытый каталог",progress:next&&h?Math.min(1,next/h.duration):0});
+    }
+  }
+  media.sort((a,b)=>b.score-a.score);
   const unique=new Set<string>(),first=new Set<string>(),head:Picked[]=[],rest:Picked[]=[];
   for(const m of media){
     if(unique.has(m.clip.cid))continue;
