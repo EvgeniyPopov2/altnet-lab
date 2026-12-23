@@ -264,11 +264,13 @@ def main(out,big=False,video=False,mode="test"):
         test["lab"]["prepare"](path)
     checks={}
     with ExitStack() as stack:
-        connections=[stack.enter_context(closing(test["ssh"](i))) for i in (1,2,3)]
+        nodes=(1,2,3)
+        connections=[stack.enter_context(closing(test["ssh"](i))) for i in nodes]
+        check_hosts=runpy.run_path(str(Path(__file__).with_name("story-lab-hosts.py")))["check_story_hosts"]
+        check_hosts(run,nodes,connections,manifest["package"])
         homes=[]
         ips=[]
-        for i,c in enumerate(connections):
-            assert run(c,"hostname;cat /opt/altnet-browser/BUILD-SHA256").splitlines()==["node"+str(i+1),manifest["package"]]
+        for c in connections:
             assert not run(c,"ss -Htnl 'sport = :17938'")
             home=run(c,"umask 077; mktemp -d /dev/shm/altnet-names.XXXXXXXX")
             assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}',home)
@@ -368,7 +370,7 @@ def main(out,big=False,video=False,mode="test"):
         checks["delayedDataRejectedOnTwoVms"]=True
         checks["remainingPairStillWorks"]=True
     report.write_text(json.dumps(dict(package=manifest["package"],transport="Yggdrasil test sockets",
-                                      synthetic=True,checks=checks),indent=2))
+                                      synthetic=True,vmByParticipant=nodes,checks=checks),indent=2))
     print(checks)
 
 if __name__=="__main__":

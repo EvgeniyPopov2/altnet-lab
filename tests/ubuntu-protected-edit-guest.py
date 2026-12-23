@@ -80,17 +80,29 @@ def story_audience(step):
     wait(lambda:visible('.reel-history .story-row'),phase,20)
     click(browser,'.reel-history .story-row')
     wait(lambda:browser.panel("return win.document.querySelector('.reel-history .reel-stamp')?.naturalWidth>0;"),phase,18)
+    # Исчезновение старого кадра по таймеру само по себе не доказывает переход.
+    animated=browser.panel("""const stage=win.document.querySelector('.reel-history .story-stage');
+        for (const type of ['animationstart','animationend']){
+          stage.addEventListener(type, ev=>{
+            if(ev.animationName==='pin-leave' && ev.target.matches('.story-back[inert][aria-hidden=true]'))
+              stage.setAttribute('data-test-'+type,'yes');
+          },true);
+        }
+        return !win.matchMedia('(prefers-reduced-motion: reduce)').matches;""")
     click(browser,'.reel-player .reel-controls button:nth-child(2)')
     wait(lambda:browser.panel("return win.document.querySelector('.reel-player audio')?.currentTime>0;"),phase,20)
     if browser.panel("return win.document.querySelector('.reel-title')?.textContent==='Private-Story-TEST';"):
         click(browser,'[aria-label="Следующий кадр"]')
     wait(lambda:browser.panel("return win.document.querySelector('.reel-title')?.textContent==='Second-Frame-TEST';"),phase,12)
+    wait(lambda:not visible(".story-back"),phase,5)
+    played=visible(".story-stage[data-test-animationstart][data-test-animationend]")
+    assert played==animated
+    checks[("crossfade" if animated else "reducedMotion")+str(step)]=True
     checks["archiveMusic"+str(step)]=True
     if step==1:
         click(browser,'.reel-history>.reel-controls button:nth-child(2)')
     wait(lambda:browser.panel("return !!win.document.querySelector('.reel-history>.reel-controls')?.innerText.includes('Открепить');"),phase,15)
     checks["archivePinned"+str(step)]=True
-    wait(lambda:not visible(".story-back"),phase,5)
     click(browser,'.story-sheet nav button:nth-last-child(2)')
     wait(lambda:visible('.music-item'),phase,12)
     click(browser,'.music-item button')

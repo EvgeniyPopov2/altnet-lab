@@ -213,15 +213,19 @@ async function main(){
           {input:Buffer.from(buf),timeout:20000,maxBuffer:4*1024*1024});
         return new Int16Array(raw.buffer,raw.byteOffset,raw.byteLength/2);
       };
+      let audio;
       const verifySong=async file=>{
         assert.equal(file.type,"audio/ogg");
         const pcm=decode(await file.arrayBuffer());
         assert(Math.abs(pcm.length-72000)<100);
+        const hz=[];
         for(let i=6000;i<=54000;i+=12000){
           let crossings=0;
           for(let j=i;j<i+12000;j++)if(pcm[j]<=0&&pcm[j+1]>0)crossings++;
           assert(Math.abs(crossings*2-660)<10);
+          hz.push(crossings*2);
         }
+        audio={samplesAt24kHz:pcm.length,hz};
       };
       if(action==="feedPublish"){
         assert.equal(n,1);
@@ -317,7 +321,7 @@ async function main(){
       }
       assert.equal(await account.exportCard(other),untouched);
       assert(!JSON.stringify([...storage]).includes("Только автору"));
-      output({checked:true,isolated:true,...(series?{series:true}:{}),...(series&&action==="feedRemove"?{archive:true}:{})});
+      output({checked:true,isolated:true,...(series?{series:true}:{}),...(audio?{audio}:{}),...(series&&action==="feedRemove"?{archive:true}:{})});
       continue;
     }
     if(action==="checkStory"||action==="checkPrivate"){

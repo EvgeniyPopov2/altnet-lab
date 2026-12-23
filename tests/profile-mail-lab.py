@@ -307,7 +307,18 @@ async def main(stack):
                 e.step=result["key"]
                 raise
             result=await js(dict(failed=True) if reply is None else dict(data=enc(reply)))
-        assert all(v is True for v in result.values())
+        # В протокол пропускаем только численные результаты синтетического теста.
+        if cfg.get("series") and "audio" in result:
+            assert action in ("feedPublish","feedAnswer","feedOffline")
+            audio=result.pop("audio")
+            assert type(audio) is dict and set(audio)=={"samplesAt24kHz","hz"}
+            count,hz=audio["samplesAt24kHz"],audio["hz"]
+            assert type(count) is int and abs(count-72000)<100
+            assert type(hz) is list and len(hz)==5 and all(type(v) is int and abs(v-660)<10 for v in hz)
+            assert result.get("series") is True and all(v is True for v in result.values())
+            result["audio"]=audio
+        else:
+            assert all(v is True for v in result.values())
         if action=="keep":
             with closing(store.database(profile,identity["id"])) as db:
                 assert store.offline_request(db,tag(0),dict(mode="index"))==b"[]"

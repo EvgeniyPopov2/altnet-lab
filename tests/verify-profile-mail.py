@@ -65,6 +65,9 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    tasks.append(pool.submit(stage,c,home,code,tar))
    x.append((c,home))
   for t in tasks:t.result()
+  if series:
+   check_hosts=runpy.run_path(str(repo/"tests/story-lab-hosts.py"))["check_story_hosts"]
+   check_hosts(run,nodes,[c for c,_ in x],sha)
   for n,(c,home) in enumerate(x,1):
    host=run(c,"ip -6 -o addr show tun0 scope global|awk '{print $4}'|cut -d/ -f1") if fast else None
    cmd=f"cd {home} && HOME={home} TMPDIR={home} timeout 900 python3 -IBu mail.py"
@@ -125,14 +128,19 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    if series:
     assert {"local-music-source","local-music-cut"}.issubset(result["0"]["calls"])
     assert not any(key.startswith("local-") for key in result["3"]["calls"])
-    assert "pull" not in result["9"]["calls"] and "list" not in result["9"]["calls"]
+    assert result["9"]["action"]=="feedOffline" and all(c.startswith("local-") for c in result["9"]["calls"])
     for step in (2,9):
      row=result[str(step)]
+     audio=row["result"]["audio"]
+     assert abs(audio["samplesAt24kHz"]-72000)<100
+     assert len(audio["hz"])==5 and all(abs(v-660)<10 for v in audio["hz"])
      assert row["result"]["series"] and "local-png" in row["calls"] and "local-voice" in row["calls"]
      assert ("local-circle" in row["calls"])==fast
     assert result["6"]["result"]["archive"]
    with (out/(("series-" if series else "feed-")+profile+".json")).open("x") as f:
-    json.dump(dict(profile=profile,transportBuild=sha,trial=result),f,indent=2)
+    report=dict(profile=profile,transportBuild=sha,trial=result)
+    if series:report.update(vmByParticipant=nodes,authorStoppedBeforeReader=True)
+    json.dump(report,f,indent=2)
    return
   if media:
    for a,b in [(0,1),(1,2)]:
