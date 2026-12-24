@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/binary"
-	"image/jpeg"
 	"io"
 	"math"
 	"time"
@@ -28,6 +25,9 @@ func (p *pair) startAudio() {
 	audio := &audioIO{stop, make(chan []byte, 8)}
 	p.sound = audio
 	p.emit(event{Op: "talking"})
+	if p.video.supported {
+		p.emit(event{Op: "videoReady"})
+	}
 	go p.audio(ctx, audio, nil)
 }
 func (p *pair) level(data []byte) {
@@ -41,10 +41,27 @@ func (p *pair) level(data []byte) {
 			peak = x
 		}
 	}
-	p.latest(event{Op: "level", ID: uint64(peak * 100 / 32768)})
+	// Шкала от −80 до 0 дБ, исходный звук остаётся без усиления.
+	var value uint64
+	if peak > 0 {
+		value = uint64(math.Max(1, math.Round(100+25*math.Log10(float64(peak)/32768))))
+	}
+	// Короткий звук между двумя запросами интерфейса тоже должен быть виден.
+	for i := len(p.events) - 1; i >= 0; i-- {
+		if p.events[i].Op == "level" {
+			if value > p.events[i].ID {
+				p.events[i].ID = value
+			}
+			return
+		}
+	}
+	p.emit(event{Op: "level", ID: value})
 }
 func (p *pair) latest(e event) {
 	for i := len(p.events) - 1; i >= 0; i-- {
+		if e.Op == "remoteFrame" && p.events[i].Op == "remoteOff" || e.Op == "selfFrame" && p.events[i].Op == "cameraOff" {
+			break
+		}
 		if p.events[i].Op == e.Op {
 			p.events[i] = e
 			return
@@ -64,11 +81,23 @@ func (p *pair) audio(ctx context.Context, a *audioIO, test *previewIO) {
 	defer out.Close()
 	go func() { speaker.Wait(); cancel() }()
 	go func() {
+		// Сначала накапливаем 3 пакета (60 мс), чтобы первые кадры не
+		// опустошали очередь воспроизведения до прихода следующего пакета.
+		// По таймеру выводим и неполное начало, например при выключении звука.
+		first := true
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case data := <-a.play:
+				if first {
+					first = false
+					var ok bool
+					data, ok = playbackStart(ctx, data, a.play)
+					if !ok {
+						return
+					}
+				}
 				if _, err := out.Write(data); err != nil {
 					cancel()
 					return
@@ -147,36 +176,30 @@ func (p *pair) startPreview(mode string) bool {
 	} else {
 		go func() {
 			defer p.deviceError(nil, test)
-			cam := deviceCmd(ctx, p.l, "preview")
-			r, err := cam.StdoutPipe()
-			if err != nil || cam.Start() != nil {
-				return
-			}
-			defer func() { cancel(); cam.Wait() }()
-			frames := bufio.NewReaderSize(r, 128*1024)
-			for ctx.Err() == nil {
-				var data []byte
-				for len(data) <= 128*1024 {
-					part, err := frames.ReadSlice(0xd9)
-					if err != nil {
-						return
-					}
-					data = append(data, part...)
-					if len(data) >= 2 && data[len(data)-2] == 255 {
-						break
-					}
-				}
-				cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-				if err != nil || len(data) > 128*1024 || cfg.Width > 1920 || cfg.Height > 1080 {
-					return
-				}
+			p.readCamera(ctx, func(data []byte) {
 				p.mu.Lock()
+				defer p.mu.Unlock()
 				if test == p.preview {
-					p.latest(event{Op: "image", Value: "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data)})
+					p.latest(event{Op: "image", Value: imageURL(data)})
 				}
-				p.mu.Unlock()
-			}
+			})
 		}()
 	}
 	return true
+}
+
+func playbackStart(ctx context.Context, data []byte, play <-chan []byte) ([]byte, bool) {
+	timer := time.NewTimer(65 * time.Millisecond)
+	defer timer.Stop()
+	for i := 1; i < 3; i++ {
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-timer.C:
+			return data, true
+		case next := <-play:
+			data = append(data, next...)
+		}
+	}
+	return data, ctx.Err() == nil
 }

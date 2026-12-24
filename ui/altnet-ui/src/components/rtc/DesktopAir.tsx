@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from "react";
-import {ArrowUp,CheckCheck,Copy,Headphones,Link2,Mic,MicOff,Phone,PhoneOff,ShieldCheck,X} from "lucide-react";
+import {ArrowUp,CheckCheck,Copy,Headphones,Link2,Mic,MicOff,Phone,PhoneOff,ShieldCheck,Video,VideoOff,X} from "lucide-react";
 import "./desktopAir.css";
 
 type Reply={op:string;value?:string;id?:number};
@@ -14,10 +14,17 @@ export default function DesktopAir({close}:{close:()=>void}){
   const [code,check]=useState(""),[message,write]=useState(""),[rows,lines]=useState<Line[]>([]);
   const [voice,call]=useState<Voice>("off"),[muted,mute]=useState(false),[level,meter]=useState(0);
   const [received,ack]=useState(0),[notice,note]=useState("");
+  const [capable,enableVideo]=useState(false),[camera,live]=useState(false);
+  const [localFrame,self]=useState(""),[remoteFrame,peer]=useState("");
+  const stale=useRef<number|undefined>(undefined);
+  function clearVideo(){
+    window.clearTimeout(stale.current);
+    enableVideo(false);live(false);self("");peer("");
+  }
   const end=useRef<HTMLDivElement>(null),alive=useRef(true),busy=useRef(false),pending=useRef(false);
   const api=window.altNetSecurity!.desktopAir!;
   function finish(){
-    set("closed");link("");check("");call("off");meter(0);
+    clearVideo();set("closed");link("");check("");call("off");meter(0);
   }
   function apply(events:Reply[]){
     for(const {op,value="",id=0} of events){
@@ -31,8 +38,20 @@ export default function DesktopAir({close}:{close:()=>void}){
         case "call":call("incoming");break;
         case "talking":call("on");mute(false);break;
         case "level":meter(id);break;
-        case "end":call("off");meter(0);break;
-        case "deviceError":note("Звук недоступен. Проверьте микрофон и устройство вывода в системе.");call("off");break;
+        case "videoReady":enableVideo(true);break;
+        case "cameraOn":live(true);break;
+        case "cameraOff":live(false);self("");break;
+        case "cameraError":note("Нет изображения. Проверьте доступ к камере в системе. Голосовая связь продолжается.");break;
+        case "selfFrame":if(value.startsWith("data:image/jpeg;base64,"))self(value);break;
+        case "remoteFrame":
+          if(value.startsWith("data:image/jpeg;base64,")){
+            peer(value);window.clearTimeout(stale.current);
+            stale.current=window.setTimeout(()=>peer(""),3000);
+          }
+          break;
+        case "remoteOff":window.clearTimeout(stale.current);peer("");break;
+        case "end":clearVideo();call("off");meter(0);break;
+        case "deviceError":clearVideo();note("Звук недоступен. Проверьте микрофон и устройство вывода в системе.");call("off");break;
         case "closed":finish();break;
       }
     }
@@ -46,7 +65,7 @@ export default function DesktopAir({close}:{close:()=>void}){
       if(!alive.current)return;
       if(op==="text")write("");
       if(op==="mute"||op==="unmute")mute(op==="mute");
-      if(op==="end"){call("off");meter(0);}
+      if(op==="end"){clearVideo();call("off");meter(0);}
       if(op==="call")call("calling");
       if(op==="confirm")set("approved");
       if(op==="host"||op==="join"){set("waiting");link("");}
@@ -61,11 +80,11 @@ export default function DesktopAir({close}:{close:()=>void}){
   }
   useEffect(()=>{
     alive.current=true;
-    return ()=>{alive.current=false;void api("close","").catch(()=>{});};
+    return ()=>{window.clearTimeout(stale.current);alive.current=false;void api("close","").catch(()=>{});};
   },[api]);
   useEffect(()=>{
     if(phase==="idle"||phase==="closed")return;
-    const id=window.setInterval(()=>void send("poll"),voice==="on"?140:400);
+    const id=window.setInterval(()=>void send("poll"),voice==="on"?60:400);
     return ()=>window.clearInterval(id);
   },[phase,voice]);
   useEffect(()=>end.current?.scrollIntoView({block:"nearest"}),[rows]);
@@ -93,11 +112,19 @@ export default function DesktopAir({close}:{close:()=>void}){
       <p>Если цифры отличаются, закройте сеанс. Микрофон пока выключен.</p>
       {phase==="verify"&&<button className="pair-accent" onClick={()=>void send("confirm",code)}>Код совпадает</button>}
     </div>}
+    {phase==="online"&&voice==="on"&&(camera||remoteFrame)&&<div className="pair-stage">
+      {remoteFrame?<img className="pair-peer" src={remoteFrame} alt="Видео собеседника"/>:
+        <div className="pair-no-video"><Headphones/><span>Собеседник на связи без видео</span></div>}
+      {camera&&<div className="pair-preview">{localFrame?<img src={localFrame} alt="Ваша камера"/>:<span>Запуск камеры…</span>}
+        <small>Вы</small></div>}
+    </div>}
     {phase==="online"&&<div className="pair-controls">
       {voice==="off"||voice==="incoming"?<button className="pair-accent" onClick={()=>void send("call")}><Phone/>{voice==="incoming"?"Принять звонок":"Позвонить"}</button>:voice==="calling"?<span>Вызываем…</span>:<>
-        <button onClick={()=>void send(muted?"unmute":"mute")}>{muted?<MicOff/>:<Mic/>}{muted?"Включить":"Выключить"}</button>
-        <meter aria-label="Микрофон" value={muted?0:level} max={100}/></>}
-      {voice!=="off"&&<button onClick={()=>void send("end")}><PhoneOff/>{voice==="incoming"?"Отклонить":"Завершить"}</button>}
+        <button onClick={()=>void send(muted?"unmute":"mute")}>{muted?<MicOff/>:<Mic/>}{muted?"Включить микрофон":"Выключить микрофон"}</button>
+        <meter aria-label="Микрофон" value={muted?0:level} max={100}/>
+        {capable?<button className="pair-camera" aria-pressed={camera} onClick={()=>void send(camera?"videoOff":"videoOn")}>
+          {camera?<VideoOff/>:<Video/>}{camera?"Выключить камеру":"Включить камеру"}</button>:<small>Только голос · у собеседника прежняя версия</small>}</>}
+      {voice!=="off"&&<button className="pair-end" onClick={()=>void send("end")}><PhoneOff/>{voice==="incoming"?"Отклонить":"Завершить"}</button>}
     </div>}
     {(phase==="online"||phase==="closed")&&<div className="pair-chat" role="log">
       {rows.map(row=><div key={String(row.mine)+row.id} className={row.mine?"pair-mine":""}>{row.text}

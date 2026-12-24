@@ -627,8 +627,8 @@ async function desktopCommand(msg,arg){
   const valid=()=>!securityBusy&&!securityFailed&&!passwordChange&&!privateSession&&
     securityOwner(panel,inner)&&!panel.parentElement.hidden&&!readPolicy()?.panic&&readPolicy()?.profile==="fast";
   if(!valid()||typeof value!=="string"||value.length>4096||
-     !["host","join","confirm","poll","text","call","mute","unmute","end","close","microphone","preview","speaker"].includes(op))throw Error();
-  if(!["poll","mute","end","close"].includes(op)&&(msg.data.gesture!==true||Services.focus.activeWindow!==panel.ownerDocument.defaultView))throw Error();
+     !["host","join","confirm","poll","text","call","mute","unmute","videoOn","videoOff","end","close","microphone","preview","speaker"].includes(op))throw Error();
+  if(!["poll","mute","videoOff","end","close"].includes(op)&&(msg.data.gesture!==true||Services.focus.activeWindow!==panel.ownerDocument.defaultView))throw Error();
   const test=["microphone","speaker","preview"].includes(op);
   if(op==="close"){
     if(desktopPair?.panel===panel&&desktopPair.inner===inner&&desktopPair.test===(value==="test"))await stopDesktop();
@@ -650,7 +650,7 @@ async function desktopCommand(msg,arg){
   const request=o.chain.then(async()=>{
     guard();
     clearTimeout(o.timer);
-    o.timer=setTimeout(()=>void stopDesktop(o).catch(()=>{}),o.test?5000:12000);
+    o.timer=setTimeout(()=>void stopDesktop(o).catch(()=>{}),o.test&&op==="poll"?5000:12000);
     const proc=await o.opening;
     guard();
     await proc.stdin.write(JSON.stringify({op,value})+"\n");

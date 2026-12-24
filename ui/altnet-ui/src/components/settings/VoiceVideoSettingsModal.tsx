@@ -208,7 +208,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
   const [videoTesting, setVideoTesting] = useState(false);
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
 
-  const micTest=probe.native?{...micWeb,running:probe.mode==="microphone",level:probe.level,speaking:probe.level>.03,clipped:probe.level>.95,error:probe.error}:micWeb;
+  const micTest=probe.native?{...micWeb,running:probe.mode==="microphone",level:probe.level,speaking:probe.level>.4,clipped:probe.level>.99,error:probe.error}:micWeb;
   const webPreview = useCameraPreview({
     active: !probe.native && open && tab === "video" && videoTesting && profile === "fast",
     deviceId: vv.cameraDeviceId,
@@ -432,7 +432,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-white/50">
                         <div className="flex items-center gap-2">
                           <span className={micTest.speaking ? "text-emerald-200" : "text-white/50"}>
-                            {!micTest.running ? "Микрофон выключен" : micTest.speaking ? "● Есть голос" : "○ Тишина"}
+                            {!micTest.running ? "Микрофон выключен" : probe.native ? (micTest.speaking ? "● Есть сигнал" : micTest.level>0 ? "◌ Тихий сигнал" : "○ Тишина") : micTest.speaking ? "● Есть голос" : "○ Тишина"}
                           </span>
                           {micTest.clipped && <span className="text-amber-200">Клиппинг</span>}
                         </div>

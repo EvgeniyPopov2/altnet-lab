@@ -114,8 +114,10 @@ func deviceCmd(ctx context.Context, l location, mode string) (cmd *exec.Cmd) {
 		return exec.CommandContext(ctx, "/usr/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-f", "video4linux2", "-i", "/dev/video0", "-vf", "fps=10,scale=480:270:force_original_aspect_ratio=decrease", "-c:v", "mjpeg", "-q:v", "6", "-f", "image2pipe", "pipe:1")
 	}
 	name := "/usr/bin/parec"
+	latency := "--latency-msec=40"
 	if mode == "speaker" {
 		name = "/usr/bin/pacat"
+		latency = "--latency-msec=80"
 	}
-	return exec.CommandContext(ctx, name, "--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=40")
+	return exec.CommandContext(ctx, name, "--raw", "--rate=16000", "--channels=1", "--format=s16le", latency)
 }

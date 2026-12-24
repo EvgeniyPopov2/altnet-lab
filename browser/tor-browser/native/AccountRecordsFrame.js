@@ -17,7 +17,7 @@ if (!this.altNetAccountFrameLoaded) {
     const call = (op, expected, next, security=false) => new win.Promise((resolve, reject) => {
       if (!current(doc) || jobs.size >= 8) { reject(new win.Error("Хранилище недоступно")); return; }
       const id = ++sequence;
-      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail","contactCar","torCopies","meshCar","meshStart"].includes(op)?180000:10000);
+      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail","contactCar","torCopies","meshCar","meshStart"].includes(op)?180000:op==="desktopAir"?13000:10000);
       jobs.set(id, {inner, doc, resolve, reject, timer,security});
       const gesture=win.windowUtils.isHandlingUserInput===true&&win.navigator.userActivation?.isActive===true;
       try { sendAsyncMessage(security?"AltNet:Security":"AltNet:Account", {inner,id,op,expected,gesture,next:next && typeof next==="object" ? Cu.waiveXrays(next) : next}); }

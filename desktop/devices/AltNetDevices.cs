@@ -94,20 +94,46 @@ class AltNetDevices {
         }
     }
     static async Task Camera(){
+        // Некоторые UVC-камеры после повторного открытия сообщают об
+        // успешном запуске, но не присылают первый кадр. Только в этом
+        // случае заново создаём сеанс, в пределах текущего запроса.
+        if(!await ReadCamera(true)) {
+            await Task.Delay(250);
+            await ReadCamera(false);
+        }
+    }
+    static async Task<bool> ReadCamera(bool first){
         using(var capture=new MediaCapture()){
             await WindowsRuntimeSystemExtensions.AsTask(capture.InitializeAsync(new MediaCaptureInitializationSettings{
                 StreamingCaptureMode=StreamingCaptureMode.Video, MemoryPreference=MediaCaptureMemoryPreference.Cpu,
                 SharingMode=MediaCaptureSharingMode.SharedReadOnly}));
             var source=capture.FrameSources.Values.First(s=>s.Info.SourceKind==MediaFrameSourceKind.Color);
             using(var reader=await WindowsRuntimeSystemExtensions.AsTask(capture.CreateFrameReaderAsync(source))){
+                // Забираем кадр в момент уведомления. Если кодировщик занят,
+                // освобождаем устаревший кадр и оставляем только самый свежий.
+                var ready=new AutoResetEvent(false);
+                MediaFrameReference pending=null;
+                reader.FrameArrived += (sender,args)=>{
+                    try{
+                        var current=sender.TryAcquireLatestFrame();
+                        if(current==null)return;
+                        var old=Interlocked.Exchange(ref pending,current);
+                        if(old!=null)old.Dispose();
+                        ready.Set();
+                    }catch(ObjectDisposedException){}
+                };
                 if(await WindowsRuntimeSystemExtensions.AsTask(reader.StartAsync())!=MediaFrameReaderStartStatus.Success)throw new IOException();
                 var pipe=Console.OpenStandardOutput();
-                int idle=0;
+                var watch=System.Diagnostics.Stopwatch.StartNew();
+                bool delivered=false;
                 for(;;){
-                    await Task.Delay(95);
-                    using(var frame=reader.TryAcquireLatestFrame()){
-                        if(frame==null||frame.VideoMediaFrame==null){if(++idle>60)throw new IOException();continue;}
-                        idle=0;
+                    if(!ready.WaitOne(first && !delivered ? 3500 : 6500)){
+                        if(first && !delivered)return false;
+                        throw new IOException("timeout");
+                    }
+                    using(var frame=Interlocked.Exchange(ref pending,null)){
+                        if(frame==null||frame.VideoMediaFrame==null||watch.ElapsedMilliseconds<90)continue;
+                        watch.Restart();
                         using(var raw=frame.VideoMediaFrame.SoftwareBitmap)
                         using(var rgb=SoftwareBitmap.Convert(raw,BitmapPixelFormat.Bgra8,BitmapAlphaMode.Ignore))
                         using(var store=new InMemoryRandomAccessStream()){
@@ -120,7 +146,7 @@ class AltNetDevices {
                             using(var input=new DataReader(store.GetInputStreamAt(0))){
                                 var bytes=new byte[(int)store.Size];
                                 if(await WindowsRuntimeSystemExtensions.AsTask<uint>(input.LoadAsync((uint)bytes.Length))!=bytes.Length)throw new IOException();
-                                input.ReadBytes(bytes);pipe.Write(bytes,0,bytes.Length);pipe.Flush();
+                                input.ReadBytes(bytes);pipe.Write(bytes,0,bytes.Length);pipe.Flush();delivered=true;
                             }
                         }
                     }

@@ -137,6 +137,7 @@ type event struct {
 	ID    uint64 `json:"id,omitempty"`
 }
 type pair struct {
+	video                                               videoState
 	ctx                                                 context.Context
 	cancel                                              context.CancelFunc
 	l                                                   location
@@ -152,7 +153,7 @@ type pair struct {
 
 func newPair(l location) *pair {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &pair{l: l, ctx: ctx, cancel: cancel, frames: make(chan event, 48)}
+	return &pair{l: l, ctx: ctx, cancel: cancel, frames: make(chan event, 48), video: videoState{queue: make(chan videoFrame, 1)}}
 }
 func (p *pair) emit(e event) {
 	if len(p.events) >= 128 {
@@ -178,6 +179,9 @@ func (p *pair) shutdown() {
 	p.stopPreview()
 }
 func (p *pair) stopAudio() {
+	p.stopVideo()
+	p.video.resetRemote()
+	p.video.supported = false
 	if p.sound != nil {
 		p.sound.close()
 		p.sound = nil
@@ -229,6 +233,7 @@ func (p *pair) input(e event) bool {
 			return false
 		}
 		p.remote = true
+		p.video.supported = e.Value == videoCapability
 		p.emit(event{Op: "call"})
 		p.startAudio()
 	case "end":
@@ -236,6 +241,8 @@ func (p *pair) input(e event) bool {
 		p.calling = false
 		p.stopAudio()
 		p.emit(event{Op: "end"})
+	case "vpart", "vlast", "voff":
+		return p.receiveVideo(e)
 	case "audio":
 		if p.sound != nil && p.calling && p.remote {
 			data, err := b64.DecodeString(e.Value)
@@ -296,14 +303,33 @@ func (p *pair) channel(c *tls.Conn, ticket []byte, host bool) error {
 		tick := time.NewTicker(5 * time.Second)
 		defer tick.Stop()
 		enc := json.NewEncoder(c)
+		var current videoFrame
 		for {
-			var f event
-			select {
-			case <-p.ctx.Done():
+			if p.ctx.Err() != nil {
 				return
+			}
+			var f event
+			// Управление и звук всегда обслуживаются между частями кадра.
+			select {
 			case f = <-p.frames:
-			case <-tick.C:
-				f = event{Op: "keep"}
+			default:
+				if len(current.data) == 0 {
+					select {
+					case <-p.ctx.Done():
+						return
+					case f = <-p.frames:
+					case <-tick.C:
+						f = event{Op: "keep"}
+					case current = <-p.video.queue:
+						continue
+					}
+				} else {
+					if current.ctx.Err() != nil || time.Since(current.created) > 300*time.Millisecond {
+						current = videoFrame{}
+						continue
+					}
+					f = current.chunk()
+				}
 			}
 			c.SetWriteDeadline(time.Now().Add(6 * time.Second))
 			if enc.Encode(f) != nil {
@@ -387,8 +413,9 @@ func (p *pair) command(cmd event) bool {
 		}
 		p.stopPreview()
 		p.calling = true
+		cmd.Value = videoCapability
 		p.muted = false
-		p.push(event{Op: "call"})
+		p.push(cmd)
 		p.startAudio()
 		return true
 	case "end":
@@ -398,6 +425,11 @@ func (p *pair) command(cmd event) bool {
 		p.stopAudio()
 		p.remote = false
 		p.calling = false
+	case "videoOn":
+		return p.startVideo()
+	case "videoOff":
+		p.stopVideo()
+		return true
 	case "mute", "unmute":
 		p.muted = cmd.Op == "mute"
 		return true
