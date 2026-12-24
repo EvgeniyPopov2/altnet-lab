@@ -33,37 +33,45 @@ function Panel({profile,owner,root,tag,channel,targets}:Props&{targets:ReturnTyp
   const [caption,write]=useState(""),[file,pick]=useState<File>(),[notice,tell]=useState("");
   const input=useRef<HTMLInputElement>(null);
   const work=useRef<AbortController|null>(null);
+  // Only retry missing offers for this draft. A new file or caption starts a new batch.
+  const [delivered,remember]=useState<Map<string,string>>(()=>new Map());
   useEffect(()=>()=>{work.current?.abort();},[]);
   const peer=targets.find(t=>t.device===selected)??targets[0];
-  const sendTo=(all?targets:[peer]).filter(p=>p.canSend);
+  const recipients=(all?targets:[peer]).filter(p=>p.canSend);
+  const deliveryKey=(p:typeof peer)=>[p.id,p.device,p.scope].join(":");
+  const sendTo=recipients.filter(p=>!delivered.has(deliveryKey(p)));
   const helpers=helperDevices(profile,[peer.id]);
   const helper=helpers.find(c=>c.device===via);
   const automatic=via==="auto";
   async function send(){
-    if(!file||busy||!sendTo.length||(via&&!automatic&&!helper))return;
+    if(!file||busy||work.current||!sendTo.length||(via&&!automatic&&!helper))return;
     const c=new AbortController();
     work.current=c;
     wait(true);tell("Проверка и очистка на устройстве…");
-    const done:string[]=[];
+    const done=new Map(delivered);
     try{
       const prepared=largeFile(file)?undefined:(await prepareAttachment(file,true)).file;
       for(const to of sendTo){
         c.signal.throwIfAborted();
         const {state}=await accountService.rooms(profile,owner.id);
+        c.signal.throwIfAborted();
+        const marks=accountService.getSnapshot().reputation?.[profile]??[];
+        if(marks.some(m=>m.kind==="person"&&m.mark==="blocked"&&m.id===to.id))throw Error();
         const live=channelTargets(state,owner,root,tag,channel);
         if(!live.some(t=>samePeer(t,to)&&t.scope===to.scope&&t.canSend))throw Error();
-        tell("Шифрование · "+(done.length+1)+" / "+sendTo.length);
+        tell("Шифрование · "+(done.size+1)+" / "+(delivered.size+sendTo.length));
         const keeper=helper?.id===to.id?undefined:helper;
         const id=await fileTransfer(profile,to.id,to.device,c.signal,to.scope,keeper,automatic)
           .send(file,()=>{},caption.trim(),prepared,playable(file));
-        done.push(to.label+" · "+id.slice(-8));
+        done.set(deliveryKey(to),to.label+" · "+id.slice(-8));
       }
-      tell("Подготовлено для "+done.join(", ")+(helper||automatic?". Перед отключением проверьте копии.":"."));
-      pick(undefined);write("");
+      tell("Подготовлено для "+[...done.values()].join(", ")+(helper||automatic?". Перед отключением проверьте копии.":"."));
+      remember(new Map());pick(undefined);write("");
     }catch(error){
+      remember(done);
       tell((error instanceof CdrError?error.message:"Проверьте доступ участников, размер файла и свободное место.")+
-        (done.length?" Уже подготовлено для "+done.join(", "):""));
-    }finally{wait(false);reload(n=>n+1);}
+        (done.size?" Уже подготовлено для "+[...done.values()].join(", "):""));
+    }finally{work.current=null;wait(false);reload(n=>n+1);}
   }
   return <div className="cf-panel">
     <label>Переписка с участником <select data-channel-peer="" disabled={busy} value={peer.device} onChange={e=>{select(e.target.value);route("");}}>
@@ -77,10 +85,10 @@ function Panel({profile,owner,root,tag,channel,targets}:Props&{targets:ReturnTyp
         {targets.length>1&&<label><input type="checkbox" checked={all} onChange={e=>broadcast(e.target.checked)}/> Всем доступным участникам</label>}
         {file&&playable(file)&&<small>Потоковое воспроизведение · версии по исходнику до 4K · вместе до 3 ГиБ</small>}
         <div className="cf-compose">
-          <input type="file" ref={input} hidden accept={attachmentAccept()+streamAccept} onChange={e=>{pick(e.target.files?.[0]);e.target.value="";}}/>
+          <input type="file" ref={input} hidden accept={attachmentAccept()+streamAccept} onChange={e=>{if(e.target.files?.length){remember(new Map());pick(e.target.files[0]);}e.target.value="";}}/>
           <button type="button" onClick={()=>input.current?.click()}><Paperclip size={15}/> {file?Math.ceil(file.size/1024)+" КиБ":"Выбрать файл"}</button>
-          <input data-channel-caption="" placeholder="Подпись к файлу" maxLength={240} value={caption} onChange={e=>write(e.target.value)}/>
-          <button type="button" data-channel-send="" disabled={!file||!!via&&!automatic&&!helper} onClick={()=>void send()}>Отправить · {sendTo.length}</button>
+          <input data-channel-caption="" placeholder="Подпись к файлу" maxLength={240} value={caption} onChange={e=>{remember(new Map());write(e.target.value);}}/>
+          <button type="button" data-channel-send="" disabled={!file||!sendTo.length||!!via&&!automatic&&!helper} onClick={()=>void send()}>{delivered.size?"Дослать":"Отправить"} · {sendTo.length}</button>
         </div>
       </>}
     </fieldset>

@@ -16,6 +16,17 @@ try{
     await p.locator("[data-identity-state=absent]").waitFor();
     await register(p);
     const {room}=await community(p);
+    const edit=room.locator("[data-community-edit]");
+    const name=room.locator("[data-community-name]");
+    const cancel=room.getByRole("button",{name:"Закрыть настройки сообщества"});
+    await edit.click();
+    const saved=await name.inputValue();
+    await name.fill("Несохранённое название");
+    await cancel.click();
+    await name.waitFor({state:"detached"});
+    await edit.click();
+    assert.equal(await name.inputValue(),saved);
+    await cancel.click();
     const panel=room.locator(".sv-panel");
     const tab=id=>panel.locator("[data-sv-tab="+id+"]").click();
     const button=name=>panel.getByRole("button",{name,exact:true});

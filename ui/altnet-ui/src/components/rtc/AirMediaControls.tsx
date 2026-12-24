@@ -13,6 +13,7 @@ export default function AirMediaControls({room, names, connected = true,cinema=f
   const cache = useRef<Record<string,Picture>>({});
   const revision = useRef(0);
   const [camera, setCamera] = useState(false);
+  const [trackActive,setTrackActive]=useState(false);
   const [resume, setResume] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [devices, setDevices] = useState<Record<string,string>>({});
@@ -62,6 +63,7 @@ export default function AirMediaControls({room, names, connected = true,cinema=f
     };
   }, [room, cinema]);
   async function toggleCamera() {
+    if(switching||trackActive&&!camera&&!reconnecting)return;
     const at = ++revision.current;
     setSwitching(true); setError("");
     try {
@@ -79,19 +81,19 @@ export default function AirMediaControls({room, names, connected = true,cinema=f
       </figure>)}
     </div>}
     {reconnecting && <p role="status">Камера выключена. Ждём прежних участников, чтобы вернуть видео.</p>}
-    <div className="air-media-tools"><button type="button" aria-pressed={camera} disabled={switching || (!canShow&&!camera&&!reconnecting) || (!connected && !camera && !reconnecting)} onClick={() => void toggleCamera()}>
+    <div className="air-media-tools"><button type="button" aria-pressed={camera} disabled={switching || ((!canShow||trackActive)&&!camera&&!reconnecting) || (!connected && !camera && !reconnecting)} onClick={() => void toggleCamera()}>
       {camera || reconnecting ? <CameraOff size={16}/> : <Camera size={16}/>} {reconnecting ? "Отменить восстановление видео" : camera ? "Выключить камеру" : "Включить камеру"}
     </button>
-    {Object.keys(devices).length > 1 && <label>Камера <select aria-label="Устройство камеры" disabled={camera || reconnecting || switching} value={device} onChange={e=>setDevice(e.target.value)}>
+    {Object.keys(devices).length > 1 && <label>Камера <select aria-label="Устройство камеры" disabled={camera || reconnecting || switching || trackActive} value={device} onChange={e=>setDevice(e.target.value)}>
       <option value="">По умолчанию</option>{Object.entries(devices).map(([id,name])=><option key={id} value={id}>{name} ({id})</option>)}
     </select></label>}
-    {!cinema&&<label><input type="checkbox" checked={resume} disabled={camera || reconnecting || switching} onChange={e=>setResume(e.target.checked)}/> Возвращать видео после обрыва до 90 секунд</label>}
+    {!cinema&&<label><input type="checkbox" checked={resume} disabled={camera || reconnecting || switching || trackActive} onChange={e=>setResume(e.target.checked)}/> Возвращать видео после обрыва до 90 секунд</label>}
     <label>Шумоподавление <select value={preset} onChange={e => {
       const choice = e.target.value as DenoisePreset;
       writeRtcAudioConfig("fast", {...readRtcAudioConfig("fast"),preset:choice});
       setPreset(readRtcAudioConfig("fast").preset);
     }}>{presets.map(p => <option key={p} value={p}>{presetLongTitle(p)}</option>)}</select></label></div>
-    {!cinema&&<AirTracks room={room} names={names} connected={connected} camera={camera || reconnecting} device={device}/> }
+    {!cinema&&<AirTracks room={room} names={names} connected={connected} camera={camera || reconnecting || switching || !canShow} device={device} onCapture={setTrackActive}/> }
     {error && <p role="alert">{error}</p>}
   </section>;
 }

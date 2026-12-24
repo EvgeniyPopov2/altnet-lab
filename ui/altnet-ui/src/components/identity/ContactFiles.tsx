@@ -230,8 +230,11 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
         await api.renew(item,report);
         inform("Создана новая отправка на 7 дней. У старой останется прежний срок. Проверьте копии перед отключением.");
       }else if(op==="proof"&&item){
+        confirm("");
+        describe(previous=>{const next={...previous};delete next[item.id];return next;});
         let standby=0;
         const count=automatic||item.hashes?await api.proofs(item,n=>{standby=n;}):Number(await api.confirmed(item));
+        if(c.signal.aborted)return;
         const required=item.hashes?.length===6?4:2;
         confirm((item.hashes?count>=required:count>0)?item.id:"");
         const text=item.hashes?riskMessage(count,item.hashes.length,standby):"";

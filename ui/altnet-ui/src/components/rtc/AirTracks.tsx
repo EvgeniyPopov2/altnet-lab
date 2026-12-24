@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { airRequest } from "../../core/rtc/contactAir";
 import { captureTrack, qualityFPS, receiverFormats, TrackDisplay, trackFormats, type TrackFormat, type TrackSource, type TrackSnapshot } from "../../core/rtc/airTrackMedia";
 
@@ -16,7 +16,7 @@ function storedFormat(key:string,fallback:TrackFormat):TrackFormat {
   return fallback;
 }
 
-export default function AirTracks({room,names,connected,camera,device}:{room:string; names:Record<string,string>; connected:boolean; camera:boolean;device:string}) {
+export default function AirTracks({room,names,connected,camera,device,onCapture}:{room:string; names:Record<string,string>; connected:boolean; camera:boolean;device:string;onCapture?:(active:boolean)=>void}) {
   const [format,setFormat]=useState<TrackFormat>(()=>storedFormat("altnet.air.video.fast.v1","720p30"));
   const [receiveLimit,setReceiveLimit]=useState<TrackFormat>(()=>storedFormat("altnet.air.receive.fast.v1","1080p60"));
   const limit=useRef(receiveLimit);
@@ -35,7 +35,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
   const stage=useRef<HTMLDivElement>(null);
   const labels=useRef(names);
   useEffect(()=>{labels.current=names;},[names]);
-  function stop() {local.current?.stop();local.current=null;setSource(null);setActualFormat(null);setLevel(0);}
+  const stop=useCallback(()=>{local.current?.stop();local.current=null;setSource(null);onCapture?.(false);setActualFormat(null);setLevel(0);},[onCapture]);
   useEffect(()=>{
     let ended=false, timer=0;
     const displays=new Map<string,TrackDisplay>();
@@ -84,14 +84,18 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
       if(!ended) timer=window.setTimeout(()=>void poll(),document.hidden?500:displays.size?32:350);
     }
     if(connected) void receiverFormats().then(f=>{supported=f;if(!ended)void poll();});
-    return ()=>{ended=true;window.clearTimeout(timer);local.current?.stop();local.current=null;for(const who of displays.keys())remove(who);};
-  },[room,connected]);
+    return ()=>{ended=true;window.clearTimeout(timer);local.current?.stop();local.current=null;onCapture?.(false);for(const who of displays.keys())remove(who);};
+  },[room,connected,onCapture,stop]);
   function start(kind:TrackSource) {
     if(local.current || camera || !connected) return;
     setError("");
     try {
-      local.current=captureTrack(room,kind,format,message=>{local.current=null;setSource(null);setError(message);},native[kind],device);
-      setSource(kind);
+      const capture=captureTrack(room,kind,format,message=>{
+        if(local.current!==capture)return;
+        local.current=null;setSource(null);onCapture?.(false);setError(message);
+      },native[kind],device);
+      local.current=capture;
+      setSource(kind);onCapture?.(true);
     } catch(e){setError(e instanceof Error?e.message:"Источник недоступен.");}
   }
   return <>
@@ -111,8 +115,8 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
           {!formats.includes(format)&&<option value="">Выберите режим</option>}
           {formats.map(f=><option key={f} value={f}>{trackFormats[f][1]}p · {trackFormats[f][2]} кадров/с</option>)}
         </select></label>
-        <button type="button" disabled={camera || !formats.includes(format) || !available("camera")} onClick={()=>start("camera")}>HD-камера</button>
-        <button type="button" disabled={camera || !formats.includes(format) || !available("screen")} onClick={()=>start("screen")}>Показать экран</button>
+        <button type="button" disabled={!connected || camera || !formats.includes(format) || !available("camera")} onClick={()=>start("camera")}>HD-камера</button>
+        <button type="button" disabled={!connected || camera || !formats.includes(format) || !available("screen")} onClick={()=>start("screen")}>Показать экран</button>
       </>}
     </div>}
     {source && !actualFormat && <small role="status">Согласуем передачу с участниками…</small>}

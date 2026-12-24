@@ -21,7 +21,7 @@ async function tone(){
     await new Promise(resolve=>window.setTimeout(resolve,300));
   }finally{await ctx.close();}
 }
-type Notice={id:string;channel:number;meeting?:string;privateGroup:boolean;title:string;body:string;token:number};
+type Notice={id:string;channel:number;meeting?:string;privateGroup:boolean;sequence?:number;preview:boolean;token:number};
 export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:boolean)=>void}){
   const [notice,set]=useState<Notice>();
   const announced=useRef(new Set<string>());
@@ -69,8 +69,7 @@ export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:bo
           if(s.banner&&message){delay=Math.min(delay,5400);continue;}
           announced.current.add(key);
           if(s.sound)ring=true;
-          if(s.banner)message={id:row.id,channel:channel.id,meeting:key,privateGroup:false,token:now.getTime(),title:s.preview?row.name:"AltNet",
-            body:s.preview?e.title+" · "+new Date(e.start).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}):"Скоро начнётся мероприятие"};
+          if(s.banner)message={id:row.id,channel:channel.id,meeting:key,privateGroup:false,token:now.getTime(),preview:s.preview};
         }
         current.set(id,Math.max(previous??0,events.at(-1)?.seq??0));
         if(previous===undefined)continue;
@@ -79,8 +78,7 @@ export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:bo
         if(s.sound)ring=true;
         const e=fresh.at(-1)!;
         if(s.banner&&!message)message={id:row.id,channel:channel.id,privateGroup:"group" in row,token:now.getTime(),
-          title:s.preview?row.name+" · "+channel.name:"AltNet",
-          body:s.preview?e.by+" · "+e.text.slice(0,100):"group" in row?"Новое в групповом чате":"Обновление на сервере"};
+          preview:s.preview,sequence:e.seq};
       }
     }
     last.current=current;
@@ -103,16 +101,29 @@ export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:bo
   if(!notice||!owner||!state)return null;
   const row=[...rows,...groups(owner,state)].find(r=>r.joined&&r.id===notice.id);
   if(!row)return null;
-  const packet=receivedBoard(state,row)?.packet;
+  const letter=receivedBoard(state,row),packet=letter?.packet;
   const feed=row.mine?hosted(state,row.tag):packet?.kind==="board"?packet:undefined;
-  if(!feed?.channels.some(c=>c.id===notice.channel))return null;
+  const channel=feed?.channels.find(c=>c.id===notice.channel);
+  if(!feed||!channel)return null;
+  const watch=state.watches?.find(w=>roomKey(w)===row.id+":"+channel.id);
+  const prefs=watch?.settings??defaults,now=new Date(),preview=notice.preview&&prefs.preview;
+  if(!prefs.banner)return null;
+  let title="AltNet",body:string;
   if(notice.meeting){
-    const prefs=state.watches?.find(w=>roomKey(w)===row.id+":"+notice.channel)?.settings??defaults;
-    if(!prefs.banner||!reminders(feed,notice.channel,prefs,owner.callsign,new Date())
-      .some(e=>row.id+":"+e.id+":"+e.version===notice.meeting))return null;
+    const event=reminders(feed,channel.id,prefs,owner.callsign,now)
+      .find(e=>row.id+":"+e.id+":"+e.version===notice.meeting);
+    if(!event)return null;
+    if(preview)title=row.name;
+    body=preview?event.title+" · "+new Date(event.start).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}):"Скоро начнётся мероприятие";
+  }else{
+    const event=eventRows(feed,channel.id).find(e=>e.seq===notice.sequence);
+    if(!event||event.seq<=(watch?.seen??0)||!notify(prefs,event,owner.callsign,now))return null;
+    if(letter&&packet?.kind==="board"&&packet.portal?.duty&&dutyPreview(state,packet,letter,now.getTime()).hidden.has(event.seq))return null;
+    if(preview)title=row.name+" · "+channel.name;
+    body=preview?event.by+" · "+event.text.slice(0,100):notice.privateGroup?"Новое в групповом чате":"Обновление на сервере";
   }
   return <aside className="gc-notice" role="status"><Bell size={18}/><button type="button" onClick={()=>{open(notice.id,notice.privateGroup);set(undefined);}}>
-    <strong dir="auto">{notice.title}</strong><span dir="auto">{notice.body}</span></button>
+    <strong dir="auto">{title}</strong><span dir="auto">{body}</span></button>
     <button aria-label="Скрыть уведомление" onClick={()=>set(undefined)}><X size={15}/></button></aside>;
 }
 const format=(t:number)=>[Math.floor(t/60),t%60].map(n=>String(n).padStart(2,"0")).join(":");

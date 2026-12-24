@@ -41,6 +41,14 @@ async def meter(self,reader,codec,level,output,*args,**kwargs):
     output.who=level.identity
     return await receive(self,reader,codec,level,output,*args,**kwargs)
 voice.Session.receive=meter
+# Keep references only to the writers of this test actor. No host routing changes.
+writers=set()
+transmit=voice.Room.transmit
+async def observe(self,writer,*args,**kwargs):
+    writers.add(writer)
+    try:return await transmit(self,writer,*args,**kwargs)
+    finally:writers.discard(writer)
+voice.Room.transmit=observe
 air.video_module['Video'].start.__globals__['camera_args']=lambda selected:[
     '/usr/bin/ffmpeg','-nostdin','-v','error','-re','-f','lavfi','-i','testsrc2=size=640x360:rate=15']
 async def wait(test,limit=20):
@@ -171,6 +179,26 @@ async def main():
         elif op=='all':
             await client.command('airMute',dict(muted=False))
             if idx!=1:await client.command('airCameraOn',dict(room=client.room))
+        elif op=='disconnect':
+            original=client.room
+            assert original and len(writers)==2 and len(client.session.room.members)==2
+            before=set(writers)
+            started=clock()
+            if idx==1:
+                for writer in before:writer.transport.abort()
+            await wait(lambda:not writers.intersection(before) if idx==1 else not before.issubset(writers))
+            await wait(lambda:len(client.session.room.members)==2 and len(writers)==2)
+            assert client.room==original and not client.session.muted
+            # Camera recovery was never requested in this room.
+            assert not client.video.capture
+            sound.clear()
+            await wait(lambda:all(len(sound.get(who,()))>=25 for who in ids if who!=ids[idx]))
+            assert not client.video.capture and not client.video.resume_until
+            # Measure from the abort on node2 to the first non-silent playout
+            # from each peer after both sockets are back. No clock sync needed.
+            both=round(1000*(max(sound[who][0] for who in ids if who!=ids[idx])-started))
+            return dict(replaced=len(before-writers),roomKept=True,cameraOff=True,voices=2,
+                        bothVoicesMs=both if idx==1 else None)
         elif op=='timeout':
             policy=None
             await wait(lambda:not client.seats,10)
@@ -193,10 +221,10 @@ async def main():
 asyncio.run(main())
 """
 
-def main(out, long=False):
+def main(out, long=False, disconnect=False):
     length = 30 if long else 10
     manifest = json.loads((out/"manifest.json").read_text())
-    report = out/("cinema-air-long.json" if long else "cinema-air.json")
+    report = out/("cinema-air-disconnect.json" if disconnect else "cinema-air-long.json" if long else "cinema-air.json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
         node = "node-v24.13.0-linux-x64.tar.xz"
@@ -240,19 +268,31 @@ def main(out, long=False):
         time.sleep(3)
         together = all_nodes("sample", seconds=length)
         print("Together", together, flush=True)
+        recovery = []
+        if disconnect:
+            for attempt in range(2):
+                checks = all_nodes("disconnect")
+                assert [r["replaced"] for r in checks] == [1, 2, 1]
+                all_nodes("all")
+                all_nodes("ready", expect=[0, 2])
+                time.sleep(2)
+                sample = all_nodes("sample", seconds=6)
+                recovery.append(dict(checks=checks, sample=sample))
         all_nodes("timeout")
-        for sample, microphones, cameras in [(limited,{"1","2"},{"3"}),(together,{"1","2","3"},{"1","3"})]:
+        rounds = [(limited,{"1","2"},{"3"}),(together,{"1","2","3"},{"1","3"})]
+        rounds.extend((v["sample"],{"1","2","3"},{"1","3"}) for v in recovery)
+        for sample, microphones, cameras in rounds:
             for i, r in enumerate(sample, 1):
-                assert r["peers"]==2 and r["film"]==(180 if sample is limited else length*30)
+                assert r["peers"]==2 and r["film"]==(length*30 if sample is together else 180)
                 assert set(r["voice"])==microphones-{str(i)} and set(r["video"])==cameras-{str(i)}
                 assert all(x["fps"]>45 and x["gapMs"]<250 for x in r["voice"].values())
                 assert all(sum(x["sizes"].values())==x["frames"]>3 for x in r["video"].values())
     report.write_text(json.dumps(dict(package=manifest["package"], synthetic=True, network="Yggdrasil",
         film="720p30 vp8/opus, ffmpeg decode",openWarmup=ready,fullWarmup=full,
         defaultMuted=True, deniedCapture=True, revoke=True, grantDoesNotCapture=True, timeout=True,
-        limited=limited, together=together),indent=2))
+        limited=limited, together=together, recovery=recovery),indent=2))
     print("Cinema air ok", flush=True)
 
 if __name__=="__main__":
-    assert sys.argv[2:] in ([],["--long"])
-    main(Path(sys.argv[1]).resolve(),bool(sys.argv[2:]))
+    assert sys.argv[2:] in ([],["--long"],["--disconnect"])
+    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--disconnect" in sys.argv)

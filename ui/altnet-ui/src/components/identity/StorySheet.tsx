@@ -8,7 +8,7 @@ export default function Sheet({close,locked,children}:{close:()=>void;locked:boo
     d.showModal();
     return ()=>d.close();
   },[]);
-  return createPortal(<dialog className="story-sheet dm-live" aria-label="Истории" ref={ref} onCancel={e=>{e.preventDefault();if(!locked)close();}}>
+  return createPortal(<dialog className="story-sheet dm-live" aria-label="Истории" ref={ref} onCancel={e=>{if(e.target!==e.currentTarget)return;e.preventDefault();if(!locked)close();}}>
     {children}
   </dialog>,document.body);
 }

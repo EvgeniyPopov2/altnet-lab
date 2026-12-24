@@ -369,6 +369,13 @@ try{
     await p.locator("[data-community-open]").first().click();
   }
   await host.locator("[data-live-setup] summary").click();
+  const setup=host.locator("[data-live-setup]");
+  for(const name of ["Окно или экран","Камера","Окно или экран"]){
+    const button=setup.getByRole("button",{name,exact:true});
+    await button.click();
+    assert.equal(await button.getAttribute("aria-pressed"),"true");
+    assert.equal(await setup.locator("button[aria-pressed=true]").count(),1);
+  }
   await host.getByLabel("Название трансляции").fill("Север · открытая студия");
   await host.getByLabel("Только по приглашению",{exact:true}).check();
   await host.locator("[data-live-setup]").getByLabel("Станция-1").check();
@@ -389,6 +396,16 @@ try{
   await host.locator('[data-live-mic][aria-pressed=true]').waitFor();
   await b.getByLabel("Качество просмотра").selectOption("2");
   await b.waitForFunction(()=>window.livePrefs?.limit===2);
+  const viewer=b.locator("[data-live-panel]");
+  for(const muted of [true,false]){
+    await viewer.getByLabel(muted?"Выключить звук":"Включить звук",{exact:true}).click();
+    await b.waitForFunction(v=>window.livePrefs?.limit===2&&window.livePrefs.muted===v,muted);
+  }
+  const full=viewer.getByLabel("На весь экран",{exact:true});
+  await full.click();
+  await b.waitForFunction(()=>document.fullscreenElement?.hasAttribute("data-live-panel"));
+  await full.click();
+  await b.waitForFunction(()=>document.fullscreenElement===null);
   await host.locator(".live-list summary").click();
   await host.locator("[data-live-panel]").scrollIntoViewIfNeeded();
   await screen(host,"live-desktop");

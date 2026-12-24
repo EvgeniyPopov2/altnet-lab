@@ -28,6 +28,11 @@ signatures = {"{file}:{line}:{column}".format(**x): x for x in audit["controls"]
 if len(signatures) != len(audit["controls"]):
     raise ValueError("Duplicate or incomplete source identifiers")
 titles = {
+    "platform-files":"Сбой передачи, проверка копии, пауза, файлы и стикерпаки",
+    "platform-stories":"Офлайн-истории, переходы, фото и монтаж звука",
+    "platform-groups":"Приглашения, роли, жалобы, голосование и приватность уведомлений",
+    "platform-servers":"Модерация, события, доставка вложений после обрыва и восстановление истории",
+    "platform-air":"Приглашения в Эфир, звонки, конфликты источников видео и потеря связи",
     "platform-mail-network":"Проверка имени и переноса, поиск через посредника и закрепление ключа",
     "platform-travel-network":"Новинки, радио, скрытие автора, афиша и отзыв доступа к обмену",
     "platform-video-library":"Повтор загрузки, перемотка, буфер обмена и сохранённые видео",

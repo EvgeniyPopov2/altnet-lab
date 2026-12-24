@@ -29,6 +29,11 @@ try{
     await first.getByText("Сообщение без сети 🙂").waitFor();
     await first.getByText("В очереди").waitFor();
     await choose("Изменить");assert.equal(await input.inputValue(),"Сообщение без сети 🙂");
+    await input.fill("Не отправлять");
+    await page.locator(".dm-reply button").click();
+    assert.equal(await input.inputValue(),"");
+    await first.getByText("Сообщение без сети 🙂").waitFor();
+    await choose("Изменить");
     await input.fill("Исправление");await send.click();await first.getByText("Исправление").waitFor();
     await choose("Ответить");await input.fill("Ответ");await send.click();
     await rows.nth(1).locator("blockquote").filter({hasText:"Исправление"}).waitFor();
