@@ -22,14 +22,14 @@ export default function RatingView({ block }: { block: RatingBlock }) {
     <div role="slider"
          aria-valuemin={0}
          aria-valuemax={max}
-         aria-valuenow={val}
+         aria-valuenow={val} aria-readonly={!!block.readonly}
          tabIndex={0}
          onKeyDown={onKey}
          className="inline-flex items-center gap-1">
       {new Array(max).fill(0).map((_, i) => (
         <button
           key={i}
-          type="button"
+          type="button" disabled={!!block.readonly}
           className="p-0 m-0 bg-transparent"
           aria-label={`${i + 1} из ${max}`}
           onClick={block.readonly ? undefined : () => setVal(i + 1)}

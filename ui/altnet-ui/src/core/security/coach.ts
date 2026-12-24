@@ -1,5 +1,5 @@
 import { pushSecurityEvent } from "./bus";
-import { dismiss, isDismissed } from "./storage";
+import { isDismissed } from "./storage";
 import { setPanicMode } from "./panic";
 import type { PrivacyProfile } from "../policy/types";
 import type { PolicyDecision } from "../policy/decisions";
@@ -19,13 +19,6 @@ export const SecurityCoach = {
       message: profile==="anon" ? "Для анонимного профиля выбран Tor." : "Для быстрого профиля выбран Yggdrasil.",
       details: ["Выбор профиля сам по себе не подтверждает соединение с собеседником."],
       dedupeKey,
-      actions: [
-        {
-          label: "Не показывать снова",
-          kind: "ghost",
-          onClick: () => dismiss(dedupeKey),
-        },
-      ],
     }));
   },
 
@@ -40,20 +33,7 @@ export const SecurityCoach = {
       message: decision.message,
       details: decision.details,
       dedupeKey,
-      actions: [
-        {
-          label: "Понятно",
-          kind: "secondary",
-          onClick: () => {
-            /* просто закрытие в UI */
-          },
-        },
-        {
-          label: "Не показывать снова",
-          kind: "ghost",
-          onClick: () => dismiss(dedupeKey),
-        },
-      ],
+      actions: [{ label: "Понятно", kind: "secondary", closeOnClick: true }],
     }));
   },
 

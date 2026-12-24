@@ -7,6 +7,7 @@ export type SecurityAction = {
   label: string;
   kind?: SecurityActionKind;
   onClick?: () => void;
+  closeOnClick?: boolean;
 };
 
 export type SecurityEvent = {

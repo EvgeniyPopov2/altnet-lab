@@ -113,6 +113,17 @@ try{
       window.song=plan.root;
       data.set(plan.root,plan.car);
       for(const [k,read] of plan.parts)data.set(k,await read());
+      const other=await makeMovie("Пульс · Восход",[new File([bytes(music)],"two.webm",{type:"audio/webm"})],()=>{},new AbortController().signal);
+      data.set(other.root,other.car);
+      for(const [k,read] of other.parts)data.set(k,await read());
+      window.songs=[plan.root,other.root];
+      if(i===1){
+        const {videoSelection}=await import("/src/core/sites/movieShelf.ts");
+        await a.rename("fast",{name,callsign:"Станция-1",showcase:{glyph:"wave",palette:"frost",bio:"Тестовый канал",items:[
+          videoSelection({cid:plan.root,kind:"music",title:"Полярная ночь"}),
+          videoSelection({cid:other.root,kind:"music",title:"Восход"}),
+          videoSelection({cid:film.cid,kind:"short",title:"На орбите"})]}});
+      }
       window.loads=0;
       window.testRecords={batch:async(bucket,[{cid,volume,profile}])=>{
         if(bucket!=="site-transport"||profile!=="fast")throw Error("Неверный профиль");
@@ -164,6 +175,12 @@ try{
   },{cards,tag});
   await host.locator(".cinema-start:not(.live-start) summary").click();
   await host.getByLabel("Голосование за следующий фильм").check();
+  const add=host.getByRole("button",{name:"+ Вариант",exact:true});
+  const remove=host.getByRole("button",{name:"Убрать последний",exact:true});
+  await add.click();await add.click();assert.equal(await add.count(),0);
+  assert.equal(await host.getByLabel(/^CID варианта /).count(),4);
+  await remove.click();await remove.click();assert.equal(await remove.count(),0);
+  assert.equal(await host.getByLabel(/^CID варианта /).count(),2);
   for(const [i,title] of ["Север","Сияние"].entries()){
     await host.getByLabel("Название варианта "+(i+1)).fill(title);
     await host.getByLabel("CID варианта "+(i+1)).fill((i?
@@ -360,6 +377,76 @@ try{
     assert(!await p.evaluate(()=>window.liveSession));
   }
   await host.locator("[data-server-video]").first().click();
+  const deck=host.locator("[data-video-player]");
+  const control=name=>deck.getByRole("button",{name,exact:true});
+  const close=async()=>{await deck.locator("[data-video-close]").click();await deck.waitFor({state:"detached"});};
+  const songs=await host.evaluate(()=>window.songs);
+  assert.notEqual(songs[0],songs[1]);
+  const start=async()=>{
+    await deck.locator('.deck-main[aria-label="Пауза"]').waitFor();
+    assert.ok(songs.includes(await deck.getAttribute("data-video-player")));
+    assert.ok(await player(host).evaluate(v=>!v.paused&&!v.error));
+  };
+  const travel=async tab=>{
+    await host.locator('.an-rail-link[aria-label="Путешествия"]').click();
+    await host.locator('[data-tr-tab="'+tab+'"]').click();
+  };
+  await travel("music");
+  await host.locator("[data-tr-all]").click();await start();
+  const record=async()=>{
+    await player(host).evaluate(v=>new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error("Нет движения по шкале воспроизведения")),6000);
+      v.addEventListener("timeupdate",function tick(){
+        if(v.currentTime>1.3){clearTimeout(timer);v.removeEventListener("timeupdate",tick);resolve();}
+      });
+    }));
+  };
+  await record();
+  const initial=await deck.getAttribute("data-video-player");
+  const second=songs.find(cid=>cid!==initial);
+  assert.ok(await control("Назад").isDisabled());
+  await control("Выключить звук").click();await control("Включить звук").waitFor();
+  assert.ok(await player(host).evaluate(v=>v.muted));
+  await control("Включить звук").click();await control("Выключить звук").waitFor();
+  assert.ok(!await player(host).evaluate(v=>v.muted));
+  await control("Дальше").click();await host.locator('[data-video-player="'+second+'"]').waitFor();
+  await start();await record();
+  assert.ok(await control("Дальше").isDisabled());
+  await control("Назад").click();await host.locator('[data-video-player="'+initial+'"]').waitFor();
+  await start();
+  const repeat=control("Повтор списка");
+  assert.equal(await repeat.getAttribute("aria-pressed"),"false");
+  await repeat.click();assert.equal(await repeat.getAttribute("aria-pressed"),"true");
+  for(const cid of [second,initial]){
+    await control("Дальше").click();await host.locator('[data-video-player="'+cid+'"]').waitFor();await start();
+  }
+  await repeat.click();await close();
+  await travel("music");
+  await host.getByRole("button",{name:"Перемешать",exact:true}).click();await start();await close();
+  await travel("music");await host.locator("[data-tr-play]").nth(1).click();await start();
+  assert.equal(await deck.getAttribute("data-video-player"),second);await close();
+  const musicTab=host.locator('[data-video-tab="Музыка"]');
+  await musicTab.click();
+  const library=host.locator(".ms-library");
+  for(const item of [library.getByRole("button",{name:"Слушать",exact:true}),
+      library.getByLabel("Перемешать и включить"),library.locator(".ms-item button").first()]){
+    await item.click();await start();await close();
+  }
+  await travel("short");await host.locator("[data-tr-play]").first().click();
+  const reel=control("Клип · пауза или воспроизведение");
+  await control("Пауза").waitFor();
+  await reel.click();await control("Воспроизвести").waitFor();
+  assert.ok(await player(host).evaluate(v=>v.paused));
+  await reel.press("Enter");await control("Пауза").waitFor();await close();
+  await host.locator('[data-video-tab="История"]').click();
+  const entries=host.locator('[aria-label^="Удалить из истории "]');
+  await entries.first().waitFor();
+  const seen=await entries.count();assert.ok(seen>=2);
+  await entries.first().click();await entries.nth(seen-1).waitFor({state:"detached"});
+  await host.getByRole("button",{name:"Очистить историю"}).click();
+  await host.getByText("История пуста").waitFor();
+  assert.equal(await entries.count(),0);
+  console.log("Очередь, переходы, звук, клипы и история проверены");
   await host.locator("[data-video-link]").click();
   await host.locator("[data-video-address]").fill(await host.evaluate(()=>window.song));
   await host.locator("[data-video-address]").press("Enter");

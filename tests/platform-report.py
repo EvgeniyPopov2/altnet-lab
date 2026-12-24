@@ -1,4 +1,4 @@
-"""Combine explicit batches from a single UI revision. Offline, no raw log excerpts."""
+"""Report current UI batches with optional, explicitly marked historical coverage."""
 import csv
 import json
 from pathlib import Path
@@ -7,6 +7,12 @@ from collections import defaultdict, Counter
 
 root = Path(sys.argv[1]).resolve()
 batches = sys.argv[2:] or ["."]
+previous = []
+if "--previous" in batches:
+    split = batches.index("--previous")
+    previous, batches = batches[split+1:], batches[:split]
+    if not previous or not batches:
+        raise ValueError("Both current and historical batches are required")
 
 
 def load(path):
@@ -22,6 +28,15 @@ signatures = {"{file}:{line}:{column}".format(**x): x for x in audit["controls"]
 if len(signatures) != len(audit["controls"]):
     raise ValueError("Duplicate or incomplete source identifiers")
 titles = {
+    "platform-pages":"Страницы, шаблоны, отмена и восстановление версий",
+    "platform-library":"Изображения, дубли и сохранность вставленной копии",
+    "platform-design":"Текст, классы, границы и эффекты виджетов",
+    "platform-interactive":"Карусели, вкладки, поиск по холсту, рейтинг и плейлист",
+    "platform-addresses":"Ящики, адреса, ярлыки и запрос без кворума",
+    "platform-answer":"Поиск контакта, проверка отпечатка и привязка ключа",
+    "platform-recovery":"Запрос восстановления, сброс и три зашифрованные части",
+    "platform-lock":"Смена PIN, блокировка и виртуальный ключ WebAuthn",
+    "platform-bridges":"Настройки мостов и отложенные ответы тестовой службы",
     "alt-publication-safety":"Ограничения содержимого опубликованной страницы",
     "onion-car-ui":"Сбой получения пакета, проверка CID и разделение профилей",
     "keeper-availability":"Доступность хранителей и ограничение запросов",
@@ -99,30 +114,49 @@ titles = {
     "studio-ui":"Панели редактора",
 }
 outcomes = {}
-for batch in batches:
-    path = Path(batch)
-    for name, result in load(path/"runs.json").items():
-        outcomes[name] = (result, path/name)
+inventories = {}
+# A fresh run always supersedes the earlier one, even when it failed.
+for historical, group in [(True, previous), (False, batches)]:
+    for batch in group:
+        path = (root/batch).resolve()
+        inventory = None
+        if historical:
+            source = path.parent / "audit-final.json"
+            if source not in inventories:
+                inventories[source] = {"{file}:{line}:{column}".format(**x): x for x in load(source)["controls"]}
+            inventory = inventories[source]
+        for name, result in load(path/"runs.json").items():
+            outcomes[name] = (result, path/name, inventory)
 seen, acted = defaultdict(set), defaultdict(set)
 events = defaultdict(set)
 rows = []
 widgets = []
-for name, (result, path) in sorted(outcomes.items()):
+fresh = set()
+for name, (result, path, inventory) in sorted(outcomes.items()):
+    historical = inventory is not None
     passed = result["state"] == "pass"
     keys = load(path/"events.json") if passed else {}
     # Standalone component and design fixtures can also be tagged by Vite.
     # Never include those sources in the production denominator or numerator.
     keys = {k:v for k,v in keys.items() if k.split(":")[0] in audit["files"]}
     for key, hits in keys.items():
+        if historical and (key not in inventory or inventory[key] != signatures.get(key)):
+            if set(hits) - {"shown"}:
+                raise ValueError("Changed control, rerun "+name+" "+key)
+            continue
         if key not in signatures:
             raise ValueError("Stale UI events, regenerate the inventory or retest "+name+" "+key)
         if "shown" in hits:
             seen[key].add(name)
         if set(hits)-{"shown"}:
             acted[key].add(name)
+            if not historical and signatures[key]["tag"] == "button":
+                fresh.add(key)
         events[key].update(hits)
-    rows.append(["Интерфейс", "Пройден" if passed else "Сбой", titles.get(name,name)+" · "+name, str(round(result["ms"]/1000,1))+" с",
+    rows.append(["Предыдущий прогон" if historical else "Интерфейс", "Пройден" if passed else "Сбой", titles.get(name,name)+" · "+name, str(round(result["ms"]/1000,1))+" с",
                  str(sum(bool(set(h)-{"shown"}) for h in keys.values()))+" элементов с действием" if keys else "Без привязки к разметке"])
+    if historical:
+        continue
     if passed and name == "platform-sections":
         for case in load(path/"sections.json"):
             rows.append(["Экраны","Пройден",case["id"],f'{case["width"]} px · {case["profile"]}',
@@ -212,7 +246,7 @@ notes = load("acceptance.json") if (root/"acceptance.json").exists() else {}
 rows.extend(notes.get("rows",[]))
 counts = {section:dict(Counter(r[1] for r in rows if r[0]==section)) for section in dict.fromkeys(x[0] for x in rows)}
 buttons = [c for c in controls if c[1]=="button"]
-totals = {"sections":counts,"buttons":dict(Counter(c[2] for c in buttons)),
+totals = {"sections":counts,"freshButtons":len(fresh),"buttons":dict(Counter(c[2] for c in buttons)),
           "fieldsRestored":len({k for w in widgets for k in w.get("fields",[])}),
           "collections":sum(len(w.get("collections",[])) for w in widgets),
           "reordered":sum(w.get("reordered",0) for w in widgets),

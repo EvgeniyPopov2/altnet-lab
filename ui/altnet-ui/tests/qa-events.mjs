@@ -21,7 +21,7 @@ for(const engine of [chromium,firefox,webkit]){
     browser.newContext=async opts=>{
       const context=await create(opts);
       const port=process.env.ALT_QA_LOCAL_PORT;
-      const allowed=fixtureOrigin||(["air-tracks.mjs","air-camera.mjs"].includes(entry)&&/^\d+$/.test(port)
+      const allowed=entry==="platform-lock.mjs"&&engine===chromium?"https://identity.test":fixtureOrigin||(["air-tracks.mjs","air-camera.mjs"].includes(entry)&&/^\d+$/.test(port)
         ?"http://127.0.0.1:"+port:origin);
       await context.route("**/*",route=>{
         const url=new URL(route.request().url());

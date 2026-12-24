@@ -256,11 +256,8 @@ export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
                             btnClass(a.kind),
                           ].join(" ")}
                           onClick={() => {
-                            try {
-                              a.onClick?.();
-                            } finally {
-                              // не авто-закрываем: пусть решает пользователь
-                            }
+                            a.onClick?.();
+                            if (a.closeOnClick) setEvents(prev => prev.filter(item => item.id !== ev.id));
                           }}
                         >
                           {a.label}
@@ -274,7 +271,10 @@ export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
                       <button
                         type="button"
                         className="underline underline-offset-2 hover:text-slate-200"
-                        onClick={() => dismiss(ev.dedupeKey!)}
+                        onClick={() => {
+                          dismiss(ev.dedupeKey!);
+                          setEvents(prev => prev.filter(item => item.id !== ev.id));
+                        }}
                       >
                         Не показывать такие подсказки снова
                       </button>

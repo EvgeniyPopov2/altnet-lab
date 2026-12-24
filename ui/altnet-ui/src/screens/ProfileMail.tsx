@@ -251,7 +251,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
   const detail=!!(draft||row);
   if(!visible&&!draft)return null;
   const requests=book.searches.filter(r=>["found","incoming","conflict"].includes(r.state)&&r.question.until>time).length;
-  if(prefs===21)return <MailDiscovery {...{profile,session,refresh,polling}} close={()=>settings(-1)}
+  if(prefs===21)return <MailDiscovery {...{profile,session,refresh,polling,live,status}} close={()=>settings(-1)}
     done={(peer,name)=>{settings(-1);write();compose(d=>d&&({...d,address:shortAddress(name),boundId:peer.id,device:peer.device}));}}/>;
   if(prefs===20)return <section className="pm-mail im"><button onClick={()=>settings(2)}>← К настройкам</button>
     <p>Локальный архив · только чтение</p><div className="im-scroll">

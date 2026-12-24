@@ -1976,6 +1976,10 @@ export default function SiteBuilder({
                           <div
                             onClick={(e) => {
                               e.stopPropagation();
+                              // A tap on a preview control belongs to the widget. Opening the
+                              // mobile inspector here remounts it and resets its local state.
+                              if (isActive && e.target instanceof Element &&
+                                  e.target.closest("button, input, select, textarea, video, audio, [role=slider]")) return;
                               setSelId(b.id);
                               if (window.matchMedia?.("(max-width: 767px)").matches) setSidebarCollapsed(false);
                             }}

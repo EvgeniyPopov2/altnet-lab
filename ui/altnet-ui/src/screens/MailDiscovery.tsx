@@ -87,17 +87,18 @@ export function SearchAddress({profile,session,address,done}:Props&{address:stri
   </div>;
 }
 
-export default function MailDiscovery({profile,session,done,close,refresh,polling}:Props&
-  {done:Done;close:()=>void;refresh:()=>void;polling:boolean}){
+export default function MailDiscovery({profile,session,done,close,refresh,polling,live,status}:Props&
+  {done:Done;close:()=>void;refresh:()=>void;polling:boolean;live:boolean;status:string}){
   const {searches,settings}=session.snapshot();
   const list=searches.filter(r=>!["closed","forwarded"].includes(r.state)&&r.question.until>Date.now());
   return <section className="pm-mail im"><section className="im-prefs" data-theme={settings.theme}>
     <div className="im-bar"><button onClick={close} aria-label="Вернуться в почту"><ArrowLeft/></button>
       <h2>Поиск адресов</h2>
-      <button aria-label="Проверить ответы" disabled={polling} onClick={refresh}><RefreshCw className={polling?"im-spin":""}/></button>
+      <button aria-label="Проверить ответы" disabled={!live||polling} onClick={refresh}><RefreshCw className={polling?"im-spin":""}/></button>
     </div>
     <div className="im-scroll"><div className="im-options im-requests">
-      <small>{profile==="anon"?"Tor":"Yggdrasil"} · Для поиска нажмите «Написать» и введите адрес в поле «Кому». Запросы передаются при проверке почты, пока клиенты на связи. Ответы от незнакомых людей требуют сверки ключа.</small>
+      <small role="status">{!live?"Открыт локальный архив. Для поиска и проверки ответов откройте почту в приложении AltNet.":polling?"Проверяем ответы…":status}</small>
+      {live&&<small>{profile==="anon"?"Tor":"Yggdrasil"} · Для поиска нажмите «Написать» и введите адрес в поле «Кому». Запросы передаются при проверке почты, пока клиенты на связи. Ответы от незнакомых людей требуют сверки ключа.</small>}
       {list.length===0&&<b>Нет активных запросов</b>}
       {list.map(row=><Entry key={row.question.nonce} {...{row,session,done}}/>)}
     </div></div>

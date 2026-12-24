@@ -50,7 +50,7 @@ export default function BridgeConnection({ panic }: { panic: boolean }) {
   }
   return <ManagedConnection panic={panic} />;
 }
-function ManagedConnection({ panic, native=false }: { panic: boolean; native?:boolean }) {
+export function ManagedConnection({ panic, native=false }: { panic: boolean; native?:boolean }) {
   const [profile]=usePrivacyProfile();
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   const [lines, setLines] = useState("");
@@ -58,7 +58,7 @@ function ManagedConnection({ panic, native=false }: { panic: boolean; native?:bo
   const [receipt, setReceipt] = useState("");
   const [sending, setSending] = useState(false);
   const [open, setOpen] = useState(false);
-  const modal = useRef<HTMLDialogElement>(null);
+  const modal = useRef<HTMLDialogElement>(null), revision = useRef(0);
   const previousPanic = useRef(panic);
   const token = typeof document === "undefined" ? undefined : document.querySelector<HTMLMetaElement>('meta[name="altnet-session"]')?.content;
   const request = useCallback(async (action: BridgeAction, body?: {lines?:string;mode?:string}) => {
@@ -110,17 +110,20 @@ function ManagedConnection({ panic, native=false }: { panic: boolean; native?:bo
   }, [open]);
 
   async function act(action: BridgeAction, mode?:string) {
+    const submitted = revision.current;
     setSending(true); setError(""); setReceipt("");
     try {
       const next=await request(action, action === "manual" ? {lines} : {mode});
       setStatus(next);
+      if (revision.current !== submitted) return;
       if (action === "import" && next.importedFile) setReceipt("Подпись Tor Project проверена. Каталог сохранён для следующих запусков.");
       if (action === "manual") setLines("");
-    } catch (e) { setError(action === "import" ? "Импорт не завершён. Проверьте, что рядом с архивом лежит его подпись .tar.gz.asc и выпуск не старее сохранённого." : e instanceof Error ? e.message : "Нет связи с локальным клиентом"); }
+    } catch (e) { if (revision.current === submitted) setError(action === "import" ? "Импорт не завершён. Проверьте, что рядом с архивом лежит его подпись .tar.gz.asc и выпуск не старее сохранённого." : e instanceof Error ? e.message : "Нет связи с локальным клиентом"); }
     finally { setSending(false); }
   }
 
   function closeDialog() {
+    revision.current++;
     setLines("");
     setError("");
     setReceipt("");
@@ -179,7 +182,7 @@ function ManagedConnection({ panic, native=false }: { panic: boolean; native?:bo
         <a className="text-sm text-indigo-300 underline" href="https://support.torproject.org/tor-browser/circumvention/getting-bridges/" target="_blank" rel="noreferrer">Другие способы получить мост</a>
         <textarea id="manual-bridges" aria-describedby="manual-help" rows={3} maxLength={16384} spellCheck={false} autoComplete="off"
           className="my-3 w-full rounded-lg border border-white/20 bg-black/20 p-2 font-mono text-sm"
-          placeholder="obfs4 IP:порт отпечаток cert=сертификат iat-mode=0" value={lines} onChange={e => setLines(e.target.value)} />
+          placeholder="obfs4 IP:порт отпечаток cert=сертификат iat-mode=0" value={lines} onChange={e => { revision.current++; setLines(e.target.value); setError(""); }} />
         <button type="button" className={button} disabled={disabled || status?.userAction || !lines.trim()} onClick={() => void act("manual")}>Добавить и проверить</button>
         {error && <p role="alert" className="mt-2 text-sm text-amber-300">{error}</p>}
       </dialog>

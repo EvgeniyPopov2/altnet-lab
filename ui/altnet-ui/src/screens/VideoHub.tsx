@@ -356,7 +356,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
       nextShow={r=>void open(r.cid,undefined,r)}
       stop={stop} mini={mini} fold={fold} radio={radio} repeat={repeat} toggle={()=>loop(!repeat)}
       count={queue&&((queue.index+1)+" / "+queue.items.length)} upNext={queue?.items[queue.index+1]?.title}
-      next={queue&&(radio||queue.index+1<queue.items.length)?advance:undefined}
+      next={queue&&(radio||repeat||queue.index+1<queue.items.length)?advance:undefined}
       prev={queue&&queue.index>0?()=>playList(queue.items,queue.index-1,true):undefined}
       ended={()=>{
         if(playing.room){if(!currentCinema(hub,playing.room)?.audience?.choices.length)stop("Показ завершён.");return;}

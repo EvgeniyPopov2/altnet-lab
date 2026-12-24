@@ -90,6 +90,12 @@ try {
   await p.locator(".ms-add form button").last().click();
   await p.getByText("Избранное с YouTube",{exact:false}).first().waitFor();
   assert(!await p.evaluate(()=>Object.values(localStorage).some(x=>typeof x==="string"&&/Север ночью|AbC1234_uYX|Избранное с YouTube/.test(x))));
+  const savedLink=p.getByRole("button",{name:/^Избранное с YouTube/});
+  assert.ok(!(await savedLink.getAttribute("title")).includes("si=private"));
+  await savedLink.click();
+  await p.getByText(/Вкладка недоступна/).waitFor();
+  await p.getByRole("button",{name:"Удалить ссылку Избранное с YouTube"}).click();
+  await savedLink.waitFor({state:"detached"});
   await p.locator('.an-rail-link[aria-label="Путешествия"]').click();
   const explore=p.locator("[data-communities=anon]");
   const section=key=>p.locator("[data-tr-tab="+key+"]").click();

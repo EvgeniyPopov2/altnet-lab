@@ -51,6 +51,9 @@ window.mock={async batch(bucket,[{op,key,value,cid,volume,proof}]){
   }
   if(bucket!=="media-storage")throw Error("unexpected access");
   if(op==="pending")return [partial?[{root:partial.key,total:partial.parts.length,present:1,remote:true}]:[]];
+  if(op==="forget"&&partial?.key===key&&partial.stored){
+    window.savedPart=store.has(partial.parts[0]);partial=null;return [true];
+  }
   if(op==="resume"){
     if(!partial?.stored||key!==partial.key)throw Error();
     const result={index:partial.index,missing:partial.parts.slice(1)};
@@ -159,6 +162,14 @@ for(const engine of [firefox,chromium]){
   await page.locator("[data-film-result=saved]").waitFor({timeout:8000});
   // Подтверждение закрепления и запись проверенного индекса в кэш асинхронны.
   await page.waitForFunction(()=>window.cachedIndex?.byteLength>0,undefined,{timeout:8000});
+  await page.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>{window.qaClipboard=text;}}}));
+  await page.getByRole("button",{name:"Скопировать ссылку"}).click();
+  await page.getByText("Ссылка скопирована.").waitFor();
+  assert.equal(await page.evaluate(()=>window.qaClipboard),address);
+  await page.getByText("Хранить по ссылке").click();
+  await page.locator("[data-film-address]").waitFor();
+  await page.getByRole("button",{name:"Мой ролик"}).click();
+  await page.locator("[data-film-title]").waitFor();
   await page.getByText("Хранить по ссылке").click();
   await page.locator("[data-film-address]").fill(address);
   await page.locator("[data-film-prepare]").click();
@@ -177,6 +188,12 @@ for(const engine of [firefox,chromium]){
   assert.equal(reads.length,files.reduce((n,f)=>n+Math.ceil(f.buffer.length/8388608),0));
   assert.equal(new Set(reads).size,reads.length);
   assert.equal(await page.locator("[data-film-resume]").count(),0);
+  await page.getByText("Хранить по ссылке").click();
+  await page.locator("[data-film-prepare]").click();
+  await page.locator("[data-film-store]").click({timeout:7000});
+  await page.locator("[data-film-forget]").click({timeout:5000});
+  await page.locator("[data-film-pending]").waitFor({state:"detached"});
+  assert.equal(await page.evaluate(()=>window.savedPart),true);
   await page.evaluate(input=>window.playMovie(input),[address.slice(7),builder]);
   const frame=page.frameLocator("iframe");
   const v=frame.locator("video");

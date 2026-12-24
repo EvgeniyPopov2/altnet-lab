@@ -24,7 +24,7 @@ export default function VideoPlaylistView({ block }: { block: VideoPlaylistBlock
       </div>
       <div className="grid gap-2">
         {block.items.map((v, idx) => (
-          <button key={v.id} onClick={() => setI(idx)}
+          <button key={v.id} type="button" aria-pressed={idx === i} onClick={() => setI(idx)}
             className={`w-full text-left px-3 py-2 rounded-lg border ${idx === i ? "border-[#5865F2] bg-[#121b3f]" : "border-[#1f2751] bg-[#101735] hover:bg-[#121b3f]"} text-[#e6e9f4]`}>
             {v.title || `Видео ${idx + 1}`}
           </button>
