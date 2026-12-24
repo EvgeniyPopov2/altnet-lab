@@ -70,16 +70,25 @@ class Barrier:
 
 def local(bundle):
     gate = Barrier()
+    loss = LostReply()
 
     def participant(slot):
         def step(n, value):
             if n == 1 and slot == 2:
                 time.sleep(1)
-            return gate.exchange(slot, n, value, 30)
+            reply = gate.exchange(slot, n, value, 30)
+            if loss.drop(slot, n):
+                time.sleep(.2)
+                retry = gate.exchange(slot, n, value, 30)
+                assert not loss.drop(slot, n) and retry == reply
+                return retry
+            return reply
         return actor(bundle, slot, step)
 
     with ThreadPoolExecutor(3) as pool:
-        return list(pool.map(participant, range(3)))
+        results = list(pool.map(participant, range(3)))
+        assert loss.dropped and loss.retried
+        return results
 
 
 @contextmanager
@@ -95,6 +104,24 @@ def process(command):
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
+
+
+class LostReply:
+    """Однократная потеря ответа после приёма данных. Повтор идёт тем же пакетом."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.dropped = False
+        self.retried = False
+
+    def drop(self, slot, stage):
+        if (slot, stage) != (2, 3):
+            return False
+        with self.lock:
+            if not self.dropped:
+                self.dropped = True
+                return True
+            self.retried = True
+            return False
 
 
 class Room(socketserver.ThreadingTCPServer):
@@ -116,6 +143,9 @@ class Request(socketserver.StreamRequestHandler):
         if not hmac.compare_digest(self.server.tokens[slot], message["ticket"]):
             return
         reply = self.server.gate.exchange(slot, message["stage"], message["value"], 12)
+        if self.server.loss.drop(slot, message["stage"]):
+            # Закрываем только это тестовое соединение до записи ответа.
+            return
         self.wfile.write(encode(reply))
 
 
@@ -131,6 +161,7 @@ def host(bundle, tor, dispatch):
     from nacl.public import PrivateKey
     with tempfile.TemporaryDirectory(prefix="altnet-qa-") as tmp, Room(("127.0.0.1", 0), Request) as server:
         server.gate = Barrier()
+        server.loss = LostReply()
         root = Path(tmp)
         service = root / "service"
         auth = service / "authorized_clients"
@@ -171,7 +202,9 @@ def host(bundle, tor, dispatch):
                             except TimeoutError:
                                 check()
                         raise TimeoutError("Incomplete network run")
-                    return actor(bundle, 0, exchange)
+                    result = actor(bundle, 0, exchange)
+                    assert server.loss.dropped and server.loss.retried
+                    return dict(result, replayAfterDisconnect=True)
             finally:
                 server.shutdown()
 
