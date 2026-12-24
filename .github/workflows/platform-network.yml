@@ -1,0 +1,39 @@
+name: AltNet three synthetic participants
+on:
+  push:
+    branches: ['qa/platform-network-*']
+permissions:
+  contents: read
+jobs:
+  guest:
+    timeout-minutes: 10
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: true
+      matrix:
+        slot: [1, 2]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Fetch Tor from the signed Ubuntu repository without a system service
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eu
+          opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+          if grep -Eq '^deb .*ubuntu.*jammy' /etc/apt/sources.list; then opts+=(-o Dir::Etc::sourceparts=-); fi
+          sudo apt-get "${opts[@]}" update -qq
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends libevent-2.1-7
+          apt-get "${opts[@]}" download tor
+          dpkg-deb -x tor_*.deb qa
+          qa/usr/sbin/tor --version
+      - name: Bundle the AltNet account, dialog and encrypted attachment code
+        working-directory: ui/altnet-ui
+        run: |
+          set -eu
+          npm ci --ignore-scripts --no-audit --no-fund
+          node_modules/.bin/esbuild tests/platform-peer.mjs --platform=node --format=esm --bundle --outfile="$RUNNER_TEMP/participant.mjs"
+      - name: Exchange sealed messages and receipts with both other accounts
+        env:
+          ALT_QA_TICKET: ${{ secrets[format('ALTNET_QA_ROOM_{0}', matrix.slot)] }}
+        run: python3 -IBu tests/platform-network.py guest "$RUNNER_TEMP/participant.mjs" "$RUNNER_TEMP/qa/usr/sbin/tor"
