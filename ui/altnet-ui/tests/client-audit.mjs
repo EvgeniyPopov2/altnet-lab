@@ -31,11 +31,22 @@ function follow(file){
       const tag=node.tagName.getText(source);
       const attrs=node.attributes.properties;
       const keys=attrs.map(a=>a.name?.getText(source));
-      const info={file:name,line:source.getLineAndCharacterOfPosition(node.getStart(source)).line+1,tag};
+      const pos=source.getLineAndCharacterOfPosition(node.getStart(source));
+      const info={file:name,line:pos.line+1,column:pos.character+1,tag};
       const flag=reason=>findings.push({...info,reason});
       if(["button","input","textarea","select","a","summary","form"].includes(tag)){
-        controls.push(info);
         const attr=k=>attrs[keys.indexOf(k)]?.initializer;
+        // Only literals from source. Never collect field values or page contents.
+        const literal=key=>{const a=attr(key);return a&&ts.isStringLiteral(a)?a.text:"";};
+        const directText=parent=>ts.isJsxElement(parent)
+          ?parent.children.filter(ts.isJsxText).map(x=>x.text.trim()).filter(Boolean).join(" "):"";
+        const parent=node.parent;
+        const caption=ts.isJsxOpeningElement(node)?directText(parent):"";
+        const label=ts.isJsxOpeningElement(node)?parent.parent:parent;
+        const labelText=ts.isJsxElement(label)&&label.openingElement.tagName.getText(source)==="label"?directText(label):"";
+        info.label=(literal("aria-label")||literal("title")||caption||labelText||literal("placeholder")||literal("name")||"")
+          .replace(/\s+/g," ").trim().slice(0,90);
+        controls.push(info);
         if(tag==="button"&&!keys.some(k=>!k||/^on(Click|Pointer|Mouse|Key|Touch)/.test(k))&&!keys.includes("form")){
           let form=node.parent;
           while(form&&!(ts.isJsxElement(form)&&form.openingElement.tagName.getText(source)==="form"))form=form.parent;

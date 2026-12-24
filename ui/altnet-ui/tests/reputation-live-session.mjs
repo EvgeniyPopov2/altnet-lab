@@ -17,7 +17,7 @@ await page.addInitScript(()=>{
     fixture.calls.push(op);
     const arg=JSON.parse(raw);
     if(op==="airEndpoint")return Promise.resolve({device:arg.device,address:"200::1",certificate:btoa("x".repeat(160))});
-    if(op==="airEnable") {fixture.enable++;return Promise.resolve({available:[]});}
+    if(op==="airEnable") {fixture.trust=arg.sync.peers.map(p=>p.entryTrust);fixture.enable++;return Promise.resolve({available:[]});}
     if(op==="airClose") {fixture.close++;return Promise.resolve(null);}
     if(op==="airPoll")return Promise.resolve({room:fixture.room,host:null,roster:[],delivery:{},invite:null,
       state:{phase:"connected",self:"me",peer:"other",muted:false,localLevel:0,remoteLevel:0}});
@@ -116,8 +116,10 @@ try {
   await page.getByRole("button",{name:"Профиль",exact:true}).first().click();
   await page.locator(".id-contact-list button").filter({hasText:"Друг"}).click();
   await page.locator('[data-reputation-control="person"] select').selectOption("caution");
-  await page.waitForTimeout(500);
-  assert.deepEqual(await page.evaluate(()=>({enable:window.reputationSessionFixture.enable,close:window.reputationSessionFixture.close})),before);
+  // A local trust change must refresh the route policy. Receipt ACK above must not.
+  await page.waitForFunction(()=>window.reputationSessionFixture.trust?.includes("caution"));
+  const changed=await page.evaluate(()=>({enable:window.reputationSessionFixture.enable,close:window.reputationSessionFixture.close}));
+  assert.deepEqual(changed,{enable:before.enable+1,close:before.close+1});
   await page.getByRole("button",{name:"Репутация",exact:true}).first().click();
   await page.getByRole("button",{name:"Поделиться отметкой «Друг»"}).click();
   await page.locator("[data-reputation-recipient]").selectOption(await page.evaluate(()=>window.reputationSessionFixture.contact));
@@ -131,8 +133,8 @@ try {
   await page.locator(".id-contact-list button").filter({hasText:"Друг"}).click();
   await page.getByRole("button",{name:"Удалить контакт",exact:true}).click();
   await page.locator('[data-identity-action="remove-contact"]:visible').click();
-  await page.waitForFunction(old=>window.reputationSessionFixture.close>old,before.close);
-  await page.waitForFunction(old=>window.reputationSessionFixture.enable>old,before.enable);
+  await page.waitForFunction(old=>window.reputationSessionFixture.close>old,changed.close);
+  await page.waitForFunction(old=>window.reputationSessionFixture.enable>old,changed.enable);
   const closing=await page.evaluate(()=>window.reputationSessionFixture.close);
   await page.locator('[data-identity-action="lock"]:visible').click();
   await page.waitForFunction(old=>window.reputationSessionFixture.close>old,closing);

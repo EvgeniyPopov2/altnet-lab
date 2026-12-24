@@ -29,6 +29,24 @@ export function onPanicModeChange(cb: (enabled: boolean) => void): () => void {
     const enabled = Boolean(ce.detail?.enabled);
     if (!nativePanel() || getPanicMode() === enabled) cb(enabled);
   };
-  window.addEventListener("altnet:panic", handler as EventListener);
-  return () => window.removeEventListener("altnet:panic", handler as EventListener);
+  // The initiating tab receives the local event. Other tabs sharing this
+  // installation receive a storage event instead. Native policy is separate.
+  const stored = (event: StorageEvent) => {
+    if (nativePanel() || event.key !== LS_KEY) return;
+    try {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+    } catch {
+      cb(true);
+      return;
+    }
+    // A rapid on/off must still invalidate the old account session. Never
+    // release a newer panic on the strength of a delayed "off" notification.
+    cb(event.newValue === "1" || getPanicMode());
+  };
+  window.addEventListener("altnet:panic", handler);
+  window.addEventListener("storage", stored);
+  return () => {
+    window.removeEventListener("altnet:panic", handler);
+    window.removeEventListener("storage", stored);
+  };
 }

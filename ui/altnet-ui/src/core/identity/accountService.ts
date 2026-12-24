@@ -226,7 +226,6 @@ export class AccountService {
     const panic = (enabled:boolean) => { this.panicNotified=enabled; if (enabled) this.lock(); };
     onPanicModeChange(panic);
     window.addEventListener("pagehide", this.lock);
-    window.addEventListener("storage", e => { if (!nativePanel() && e.key === "altnet.panic.v1") panic(e.newValue === "1"); });
     window.addEventListener("altnet:security-error", this.lock);
     window.addEventListener("altnet:ratings-changed", () => {
       if(nativePanel() && this.live && torSessionOpen())void this.refreshRatings();

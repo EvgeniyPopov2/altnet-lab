@@ -95,8 +95,8 @@ export default function DirectChat({profile,to,name}:{profile:Profile;to:Pair;na
       <button type="button" aria-pressed={pins} title="Закреплённые" onClick={()=>onlyPins(!pins)}><Pin size={16}/>{prefs.pins.length}</button>
       <button type="button" title="Настройки диалога" aria-expanded={panel==="settings"} onClick={()=>flip("settings")}><Settings2 size={17}/></button>
     </div>
-    {moment&&<StoryCard key={moment.issued} profile={profile} to={to} name={name} value={moment}/>}
-    {panel==="moment"&&<StoryEditor key={mine?.issued} profile={profile} to={to} name={name} mine={mine} done={text=>{show("");hint(text);}}/>}
+    {moment&&<StoryCard key={"incoming:"+moment.issued} profile={profile} to={to} name={name} value={moment}/>}
+    {panel==="moment"&&<StoryEditor key={"editor:"+mine?.issued} profile={profile} to={to} name={name} mine={mine} done={text=>{show("");hint(text);}}/>}
     {panel==="settings"&&<div className="dm-settings">
       <label>Папка <input maxLength={32} placeholder="Например, семья" key={prefs.folder} defaultValue={prefs.folder} onBlur={e=>update({folder:e.target.value.trim()})} onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.blur();}}/></label>
       {([["archive","В архиве"],["read","Отправлять прочтение при просмотре"],["motion","Анимация стикеров"],["large","Крупные эмодзи"],["replace","Заменять :) и <3 на эмодзи"]] as const).map(([k,title])=>

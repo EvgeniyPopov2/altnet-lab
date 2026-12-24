@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>AltNet · Проверка платформы</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#13171b;color:#eff3ea;font:15px/1.5 system-ui,sans-serif}
+main{width:min(1220px,94%);margin:26px auto 70px}
+header,.row,.filters,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{margin-bottom:28px;letter-spacing:.06em;font-weight:650}header small{margin-left:auto;color:#aab8bc}
+svg{width:34px;height:34px}h1{font-size:clamp(28px,4vw,47px);letter-spacing:-.04em;margin:0 0 16px;line-height:1.15}
+#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0}
+article,details{background:#1e2429;border:1px solid #364047;border-radius:14px;padding:16px}
+strong{font-variant-numeric:tabular-nums;display:block;font-size:clamp(22px,3vw,34px);color:#c3ef79}
+small,article,p,#found{color:#bcc8cd}p{margin:8px 0}summary{cursor:pointer;font-weight:600}
+nav{margin:26px 0 12px;gap:6px}button,input,select{font:inherit;background:#242c32;color:#f1f5ee;padding:9px 14px;border:1px solid #3c474e;border-radius:10px;max-width:100%}
+button,select{cursor:pointer}button:disabled{opacity:.5;cursor:default}
+button[aria-pressed=true],button:hover:enabled{color:#c6f283;background:#303e2b;border-color:#759a4b}
+input{flex:1;min-width:170px}input::placeholder{color:#aab6bd}
+a{color:#b4e2eb}#found{margin:12px 0}#list{border-block:1px solid #38424a}
+.row{display:grid;grid-template-columns:106px 1.65fr 105px 1fr;gap:14px;border-bottom:1px solid #2e363b;padding:12px 5px}
+.row>*{overflow-wrap:anywhere;min-width:0}.row span{font-size:13px;width:fit-content;color:#ffc97f}.row .ok{color:#c3ef79}.row .bad{color:#ffada5}
+.row .action{color:#a3dcf1}.row small{font-size:13px}.row b{font-size:14px;font-weight:550}
+footer{display:flex;align-items:center;justify-content:space-between;margin:16px 0}
+@media(max-width:740px){#stats{grid-template-columns:repeat(2,1fr)}article{padding:10px;font-size:13px}header{font-size:13px}
+.row{grid-template-columns:1fr 1fr;gap:4px}.row b,.row small:last-child{grid-column:span 2}.row small:nth-child(3){grid-column:2;grid-row:1;text-align:right}
+input{flex-basis:100%}button,select{padding:8px 10px;font-size:14px}}
+</style></head>
+<body><main>
+<header><svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#243b36" stroke="#bce884" stroke-width="2.5" d="M12 2H28L38 12V28L28 38H12L2 28V12Z"/><path fill="#d2ebbb" d="M6 20L33 8L22 33L17 23L28 13L15 21Z"/></svg>ALTNET <small>Локальный отчёт · QA</small></header>
+<h1>Проверка платформы</h1>
+<div id="stats"></div>
+<details open><summary>Что проверено и где остались пробелы</summary><div id="notes"></div></details>
+<nav aria-label="Раздел отчёта" id="nav"></nav>
+<div class="filters"><input type="search" aria-label="Поиск" id="query" placeholder="Поиск по текущему разделу"><select aria-label="Результат" id="filter"></select><select id="kind" aria-label="Тип элемента" hidden><option value="">Все элементы</option><option value="button">Кнопки</option><option value="input">Поля ввода</option><option value="textarea">Текстовые поля</option><option value="select">Списки</option><option value="a">Ссылки</option><option value="summary">Раскрытие</option><option value="form">Формы</option></select><a href="controls.csv" download>Реестр CSV</a></div>
+<p id="found" aria-live="polite"></p><div id="list"></div>
+<footer><button id="prev">← Назад</button><small id="number"></small><button id="next">Далее →</button></footer>
+</main><script>
+const data=/*DATA*/;
+const s=data.summary,$=id=>document.getElementById(id);
+function add(parent,tag,text,cls=""){const el=document.createElement(tag);el.className=cls;el.textContent=text;parent.append(el);return el}
+const stats=s.sections;
+function box(label,n){const item=add($("stats"),"article","");add(item,"strong",n);add(item,"span",label)}
+const passed=k=>stats[k]?.["Пройден"]||0;
+box("проверок логики пройдено",passed("Логика"));
+box("сценариев интерфейса пройдено",passed("Интерфейс")+" / "+Object.values(stats["Интерфейс"]).reduce((a,b)=>a+b,0));
+box("кнопок с действием",(s.buttons["Действие"]||0)+" / "+s.buttonTotal);
+box("элементов с действием",(stats["Элементы"]["Действие"]||0)+" / "+s.elements);
+for(const note of data.notes)add($("notes"),"p",note);
+add($("notes"),"p","Считаем места объявления в исходниках. У одной строки могут быть десятки экземпляров. «Действие» означает нажатие, ввод, изменение или отправку формы в успешном сценарии. «Виден» означает пересечение области просмотра без зарегистрированного действия. «Без события» включает экраны без разметки тестового сервера. Это не оценка исправности каждой кнопки.");
+let group="",page=0;const limit=35;
+const buttons=new Map();
+for(const name of ["Сеть","Защита","Исправления","Интерфейс","Переходы","Элементы","Виджеты","Логика","Windows","Осталось"]){
+ if(!stats[name])continue;
+ const button=add($("nav"),"button",name);
+ buttons.set(name,button);button.onclick=()=>openGroup(name);
+}
+function openGroup(name){
+ group=name;page=0;$("kind").value="";$("kind").hidden=name!=="Элементы";
+ for(const [key,b] of buttons)b.setAttribute("aria-pressed",String(key===group));
+ $("query").value="";$("filter").replaceChildren(new Option("Все результаты",""));
+ for(const [status,n] of Object.entries(stats[group]))$("filter").add(new Option(status+" · "+n,status));
+ draw();
+}
+function draw(){
+ const search=$("query").value.toLowerCase().trim(),filter=$("filter").value;
+ const found=data.rows.filter(r=>r[0]===group&&(!$("kind").value||r[3]===$("kind").value)&&(!filter||r[1]===filter)&&r.join(" ").toLowerCase().includes(search));
+ $("list").replaceChildren();$("found").textContent=group+" · "+found.length;
+ for(const [,status,name,type,info] of found.slice(page*limit,(page+1)*limit)){
+  const row=add($("list"),"div","","row");
+  add(row,"span",status,["Пройден","Исправлено"].includes(status)?"ok":status==="Действие"?"action":status==="Сбой"?"bad":"");
+  add(row,"b",name);add(row,"small",type);add(row,"small",info);
+ }
+ $("number").textContent=(found.length?page+1:0)+" / "+Math.ceil(found.length/limit);
+ $("prev").disabled=!page;$("next").disabled=(page+1)*limit>=found.length;
+}
+$("prev").onclick=()=>{page--;draw();$("nav").scrollIntoView()};
+$("next").onclick=()=>{page++;draw();$("nav").scrollIntoView()};
+$("query").oninput=$("filter").onchange=$("kind").onchange=()=>{page=0;draw()};
+openGroup(buttons.keys().next().value);
+</script></body></html>

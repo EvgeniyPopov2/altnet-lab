@@ -9,6 +9,7 @@ const shots=process.env.ALTNET_SHOTS;
 const client=await chromium.launch(process.env.DESIGN_BROWSER?{executablePath:process.env.DESIGN_BROWSER}:{});
 const errors=[];
 const profiles=[];
+let communityTag;
 const clips=await Promise.all(["Звук северного ветра","Свет на орбите","Дневник экспедиции","Архитектура звука","Письма с Луны","Карта далёких миров"].map(async(title,i)=>({
   title,kind:i%3===0?"music":i%3===1?"short":"film",cid:CID.createV1(0x71,await sha256.digest(new TextEncoder().encode("alt-test-"+i))).toString()
 })));
@@ -33,16 +34,19 @@ try {
     });
     await page.goto(base+"/admin#section/profile");
     await page.locator('[data-identity-state=absent]').waitFor();
-    const card=await page.evaluate(async({i,name,clips})=>{
+    const card=await page.evaluate(async({i,name,clips,communityTag})=>{
       const {accountService:a}=await import("/src/core/identity/accountService.ts");
       const {videoSelection}=await import("/src/core/sites/movieShelf.ts");
       await a.register({name,callsign:"Сигнал-"+i,fastName:name,fastCallsign:"Станция-"+i,deviceName:"Стенд",password:"Fixture only test 2026"});
       if(i){
-        const items=clips.slice(3*i-3,3*i).map((clip,k)=>videoSelection(clip,k===1?"altdev":""));
+        const items=clips.slice(3*i-3,3*i).map((clip,k)=>videoSelection(clip,k===1?communityTag:""));
         await a.rename("anon",{name,callsign:"Сигнал-"+i,showcase:{glyph:i===1?"comet":"wave",palette:i===1?"frost":"amber",bio:"Тестовый канал",items}});
       }
       return {id:a.getSnapshot().profiles.anon.id,token:await a.exportCard("anon")};
-    },{i,name,clips});
+    },{i,name,clips,communityTag});
+    if(!i){
+      communityTag=await page.evaluate(async()=>(await import("/src/core/communities/directory.ts")).newTag());
+    }
     testingVideo=true;
     profiles.push({page,card});
   }
@@ -281,14 +285,27 @@ try {
   await p.locator(".ms-launch button").first().waitFor();
   if(shots)await p.screenshot({path:join(shots,"browser-media.png")});
   await p.locator(".ms-launch button").first().click();
-  await p.getByText("Открыть во вкладке Tor").waitFor();
+  await p.locator(".tw-visit").getByText(/Сетевой запрос не выполнялся/).waitFor();
+  assert.equal(await p.locator("[data-tor-open]").count(),0);
+  await p.locator(".tw-visit").getByRole("button",{name:"Отмена"}).click();
+  await p.locator(".tw-visit").waitFor({state:"detached"});
+  await p.locator(".ms-launch").waitFor();
+  assert.equal(await p.getByRole("textbox",{name:"Адрес сайта"}).inputValue(),"alt://home");
+  assert.equal(await p.locator(".browser-tab--active").getByText(/https?:/i).count(),0);
   await p.evaluate(()=>{location.hash="#section/video";});
   await p.locator("[data-video-open]").first().waitFor();
   await tab("Для вас");
   assert.equal(await p.locator("[data-video-open]").first().getAttribute("data-video-open"),clips[3].cid);
   await p.getByRole("searchbox").fill("Луны");await count(1);
   await p.getByRole("searchbox").fill("");
-  await p.evaluate(()=>{location.hash="#section/servers/altdev/gen";});
+  await p.evaluate(async({tag,cid})=>{
+    const {accountService:a}=await import("/src/core/identity/accountService.ts");
+    const {announcement}=await import("/src/core/communities/directory.ts");
+    const item=announcement({tag,cid,name:"Студия полярников",topic:"a",movie:false});
+    await a.rename("anon",{name:"Маяк",callsign:"Сигнал-0",showcase:{glyph:"wave",palette:"amber",bio:"Студия",items:[item]}});
+    location.hash="#section/servers";
+  },{tag:communityTag,cid:clips[0].cid});
+  await p.locator(".altnet-sidebar").getByRole("button",{name:/Студия полярников/}).click();
   await p.locator("[data-server-video]").click();
   await p.locator("[data-video-open]").first().waitFor();
   await count(2);

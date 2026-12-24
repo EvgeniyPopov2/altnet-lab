@@ -76,7 +76,7 @@ export default function TextPathEditor({ block, onPatch }: { block: TextPathBloc
       <Field label="Размер контура">
         <input
           type="number"
-          min={0.1}
+          min={0.1} step={0.1}
           max={2000}
           value={s.size}
           onChange={(e) => {

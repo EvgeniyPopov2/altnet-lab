@@ -71,10 +71,10 @@ export function StoryDiscussion({profile,to,value,mine}:Omit<Target,"name">&{val
 export function StoryBody({profile,to,value,mine=false}:Omit<Target,"name">&{value:Moment;mine?:boolean}){
   return <>
     {value.asset&&<Media key={value.asset.id} asset={value.asset} profile={profile} to={to} mine={mine}/>}
-    {value.series&&<Player key={value.issued} series={value.series} load={(asset,signal)=>readStory(profile,to,asset,mine,signal)}/>}
+    {value.series&&<Player key={"player:"+value.issued} series={value.series} load={(asset,signal)=>readStory(profile,to,asset,mine,signal)}/>}
     {!value.series&&value.story&&<p dir="auto">{value.story}</p>}
     <small>До {new Date(storyEnd(value)).toLocaleString("ru-RU")}</small>
-    <StoryDiscussion key={value.issued} profile={profile} to={to} value={value} mine={mine}/>
+    <StoryDiscussion key={"discussion:"+value.issued} profile={profile} to={to} value={value} mine={mine}/>
   </>;
 }
 export function StoryCard({profile,to,name,value,mine=false}:Target&{value:Moment;mine?:boolean}){

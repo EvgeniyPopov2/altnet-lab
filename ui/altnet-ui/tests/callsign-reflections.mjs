@@ -6,18 +6,36 @@ import { createServer } from "vite";
 
 const out = process.argv[2];
 if (out) await mkdir(out, { recursive: true });
-const server = await createServer({ server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
-await server.listen();
+const origin=process.env.ALT_QA_OUT && process.env.ALTNET_TEST_ORIGIN;
+if(origin)assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/);
+const server = origin ? null : await createServer({ server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
+await server?.listen();
 let browser;
 try {
   browser = await chromium.launch(process.env.DESIGN_BROWSER ? { executablePath: process.env.DESIGN_BROWSER } : {});
-  const url = `http://127.0.0.1:${server.httpServer.address().port}/admin#section/explore`;
+  const url = (origin || "http://127.0.0.1:"+server.httpServer.address().port)+"/admin#section/profile";
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     for (const theme of ["pulse", "folio"]) {
       const page = await browser.newPage({ viewport: { width, height }, hasTouch: width === 390 });
       await page.addInitScript(theme => localStorage.setItem("altnet.appearance.v1", theme), theme);
+      await page.addInitScript(()=>localStorage.setItem("altnet.security.dismissed.v1",'["intro/anon","intro/fast"]'));
       await page.goto(url);
-      const marks = page.locator(".an-directory .bm-mark");
+      await page.locator("[data-identity-state=absent]").waitFor();
+      await page.evaluate(async()=>{
+        const {accountService:a}=await import("/src/core/identity/accountService.ts");
+        const {createAccount,invitation}=await import("/src/core/identity/account.ts");
+        const options=name=>({name,callsign:name,fastName:name,fastCallsign:name,
+          deviceName:"Лаборатория",password:crypto.randomUUID()});
+        await a.register(options("Маяк"));
+        const {renameAccount}=await import("/src/core/identity/account.ts");
+        for(const glyph of ["wave","beacon","ridge"]){
+          const {session}=await createAccount(options(glyph));
+          const current=await renameAccount(session,{profile:"anon",name:glyph,callsign:glyph,showcase:{glyph,palette:"frost",bio:"Проверка",items:[]}});
+          await a.trustContact("anon",invitation(current.session,"anon"),current.session.personas.anon.id);
+        }
+        location.hash="#section/feed";
+      });
+      const marks = page.locator(".an-home-row .bm-mark");
       await marks.first().waitFor();
       await page.evaluate(() => document.fonts.ready);
       assert.equal(await page.locator("html").getAttribute("data-appearance"), theme);
@@ -32,7 +50,7 @@ try {
       if (out) await page.screenshot({ path: path.join(out, `catalog-${theme}-${width}.png`), animations: "disabled" });
 
       if (width === 1440 && theme === "pulse") {
-        const cards = page.locator(".an-directory article");
+        const cards = page.locator(".an-home-row");
         for (let i = 0; i < 3; i++) {
           const card = cards.nth(i);
           await card.hover();
@@ -45,31 +63,20 @@ try {
           });
           assert.equal(signature?.name, "bm-" + finishes[i]);
           assert.ok(signature.light > 0.5);
-        }
-        if (out) {
-          const frames = path.join(out, "frames");
-          await mkdir(frames, { recursive: true });
-          // Re-enter the category so all marks replay their real entry transitions together.
-          await page.getByRole("button", { name: "Музыка", exact: true }).click();
-          await page.getByRole("button", { name: "Все", exact: true }).click();
-          const firstThree = page.locator(".an-directory article:nth-child(-n+3) header");
-          const bounds = await firstThree.evaluateAll(nodes => {
-            const rects = nodes.map(n => n.getBoundingClientRect());
-            const x = Math.floor(Math.min(...rects.map(r => r.left))) - 8;
-            const y = Math.floor(Math.min(...rects.map(r => r.top))) - 8;
-            return { x, y, width: Math.ceil(Math.max(...rects.map(r => r.right))) - x + 8,
-              height: Math.ceil(Math.max(...rects.map(r => r.bottom))) - y + 8 };
-          });
-          const timeline = await page.evaluateHandle(() => Array.from(document.querySelectorAll(".an-directory article:nth-child(-n+3) header"), header => {
-            const motion = header.querySelector(".bm-reflection").getAnimations()[0];
-            motion.pause();
-            return motion;
-          }));
-          for (let frame = 0; frame <= 20; frame++) {
-            await timeline.evaluate((motions, time) => motions.forEach(motion => { motion.currentTime = time; }), frame * 70);
-            await page.screenshot({ clip: bounds, path: path.join(frames, frame.toString().padStart(2, "0") + ".png") });
+          if(out){
+            // Leaving the row cancels its CSS animation. Sample it while hovered.
+            const frames=path.join(out,"frames",finishes[i]);
+            await mkdir(frames,{recursive:true});
+            const light=card.locator(".bm-reflection");
+            for(let frame=0;frame<=20;frame++){
+              await light.evaluate((node,time)=>{
+                const animation=node.getAnimations().find(a=>a.effect.getTiming().duration===850);
+                animation.pause();
+                animation.currentTime=time;
+              },frame*42);
+              await card.screenshot({path:path.join(frames,String(frame).padStart(2,"0")+".png")});
+            }
           }
-          await timeline.dispose();
         }
       }
       await page.emulateMedia({ reducedMotion: "reduce" });
@@ -80,8 +87,8 @@ try {
       await page.close();
     }
   }
-  console.log("Catalog, airplane, all three reflection finishes and reduced motion passed in both themes at 390 and 1440 px.");
+  console.log("Contacts, airplane, all three reflection finishes and reduced motion passed in both themes at 390 and 1440 px.");
 } finally {
   await browser?.close();
-  await server.close();
+  await server?.close();
 }

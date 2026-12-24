@@ -1,3 +1,4 @@
+import {register} from "./qa-accounts.mjs";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -151,32 +152,33 @@ async function designFlow(page, variant, width) {
   assert.deepEqual(await signature(headerMark), initial, "Сброс не восстановил исходную эмблему");
 }
 
-async function adminFlow(page, width) {
-  for (const [section, name] of [[width < 768 ? "Чаты" : "Сообщения", "Henk"], ["Серверы", "War Thunder"]]) {
-    await page.goto(base + "/admin");
-    await button(page, section).click();
-    const contact = page.locator(".altnet-sidebar").getByRole("button", { name: new RegExp("^" + name) });
-    const identity = await signature(mark(contact));
-    assert.ok(identity.drawing);
-    await contact.click();
-    const currentRow = page.locator('.altnet-room-row[aria-current="true"]');
-    assert.ok((await currentRow.innerText()).includes(name), "После выбора выделена другая беседа");
-    const heading = page.locator(".altnet-conversation-heading").filter({ visible: true });
-    await heading.waitFor();
-    assert.deepEqual(await signature(mark(heading)), identity);
-    await button(page, "Открыть браузер").click();
-    const back = page.locator(".browser-return");
-    await back.waitFor();
-    assert.deepEqual(await signature(mark(back)), identity);
-    await button(page, "Новая вкладка").click();
-    await page.locator(".browser-home-intro svg.bm-art").waitFor();
-    await capture(page, `admin-${width}-tab`, width);
-    await button(page, "Ввести адрес").click();
-    assert.ok(await page.getByRole("textbox", { name: "Адрес сайта" }).evaluate(el => el === document.activeElement));
-    await back.click();
-    await heading.waitFor();
-    assert.deepEqual(await signature(mark(heading)), identity);
-  }
+async function adminFlow(page,width) {
+  await page.addInitScript(()=>localStorage.setItem("altnet.security.dismissed.v1",'["intro/anon","intro/fast"]'));
+  await page.goto(base+"/admin#section/profile");
+  await page.locator("[data-identity-state=absent]").waitFor();
+  const [id]=await register(page);
+  await page.evaluate(()=>{location.hash="#section/feed";});
+  const contact=button(page,"Открыть беседу Полярник");
+  const identity=await signature(mark(contact));
+  assert.ok(identity.drawing);
+  await contact.click();
+  const card=page.locator('section[data-identity-contact="'+id+'"]');
+  await card.waitFor();
+  assert.deepEqual(await signature(mark(card).first()),identity);
+  await page.keyboard.press("Control+k");
+  const search=page.getByLabel("Поиск по разделам и беседам");
+  await search.fill("Браузер");await search.press("Enter");
+  await page.locator(".browser-return").waitFor();
+  await button(page,"Новая вкладка").click();
+  await page.getByRole("textbox",{name:"Адрес сайта"}).click();
+  assert.ok(await page.getByRole("textbox",{name:"Адрес сайта"}).evaluate(el=>el===document.activeElement));
+  await page.locator(".browser-return").click();
+  await card.waitFor();
+  assert.deepEqual(await signature(mark(card).first()),identity);
+  if(width<768)await page.locator(".altnet-mobile-list-button").click();
+  const row=page.locator('[data-dm-contact="'+id+'"]');
+  assert.equal(await row.getAttribute("aria-current"),"true");
+  assert.deepEqual(await signature(mark(row)),identity);
 }
 
 try {

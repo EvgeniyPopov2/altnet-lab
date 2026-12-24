@@ -131,7 +131,7 @@ for(const engine of [chromium,firefox]){
       await page.getByText("Показать код восстановления",{exact:true}).click();
       await page.getByRole("checkbox",{name:"Я сохранил копию и код отдельно"}).check();
       await page.locator('[data-identity-action="backup-done"]:visible').click();
-      const sections=await page.locator(".altnet-reader-launch").click().then(async()=>{
+      const sections=await page.locator("[data-platform-browser]").click().then(async()=>{
         await page.locator(".bd-grid").waitFor();
         return page.locator("[data-bd-route]").evaluateAll(els=>els.map(e=>e.dataset.bdRoute));
       });
@@ -143,7 +143,8 @@ for(const engine of [chromium,firefox]){
         await page.locator(".browser-workspace").waitFor({state:"detached"});
         await page.locator('[data-section="'+(media?"video":section)+'"]').first().waitFor();
         if(media)await page.locator('[data-video-tab="'+media+'"][aria-current="page"]').waitFor();
-        await page.locator(".altnet-reader-launch").click();
+        if(section==="messages"||section==="servers")await page.getByTitle("Назад к разделам").click();
+        await page.locator("[data-platform-browser]").click();
       }
       await page.locator(".browser-new-tab").click();
       await go("example.org");
@@ -157,7 +158,7 @@ for(const engine of [chromium,firefox]){
       await page.locator('[data-identity-action="lock"]:visible').click();
       await page.locator('[data-identity-state="locked"]').waitFor();
       await page.locator(".browser-workspace").waitFor({state:"detached"});
-      await page.locator(".altnet-reader-launch").click();
+      await page.locator("[data-platform-browser]").click();
       await page.getByText("Для доступа к браузеру откройте профиль.").waitFor();
       assert.equal(await page.locator(".browser-tab").count(),0);
       console.log(engine.name(),"13 разделов, блокировка и отсутствие прямого запроса OK");

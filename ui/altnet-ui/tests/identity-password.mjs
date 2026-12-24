@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { chromium } from "playwright";
 
 const browser = await chromium.launch(process.env.DESIGN_BROWSER ? {executablePath:process.env.DESIGN_BROWSER} : {});
-const output = "H:/CodexData/Projects/Altnet 2.0/profile-password-qa";
+const output = process.env.ALT_QA_OUT || "H:/CodexData/Temp/profile-password-qa";
 await mkdir(output, {recursive:true});
 const original = "test-original-passphrase";
 const replacement = "test-replacement-passphrase";
@@ -25,15 +25,16 @@ try {
     await page.goto(`${origin}/admin#section/profile`);
     await status("absent");
     await page.locator('[data-identity-open="restore"]:visible').click();
-    await page.getByText("Контакты, личные отметки репутации и переписка автоматически не переносятся из этой копии.",{exact:false}).waitFor();
+    await page.getByText("Свежие копии восстанавливают контакты и личные отметки на момент сохранения. В старых копиях их может не быть. Переписка хранится отдельно.",{exact:false}).waitFor();
     await page.getByRole("button",{name:"К вариантам входа",exact:true}).click();
     await page.locator('[data-identity-open="enroll"]:visible').click();
-    await page.getByText("Контакты и личные отметки репутации автоматически на новое устройство не переносятся.",{exact:true}).waitFor();
+    await page.getByText("Передайте запрос, затем получите ответ с контактами и отметками.",{exact:false}).waitFor();
     await page.getByRole("button",{name:"К вариантам входа",exact:true}).click();
     await page.locator('[data-identity-open="register"]:visible').click();
     await fill({name:"Луна",callsign:"След",fastName:"Маяк",fastCallsign:"Эфир",deviceName:"Проверка",password:original,confirmPassword:original});
     await action("register");
     await status("unlocked");
+    await page.getByText("Показать код восстановления",{exact:true}).click();
     await page.getByRole("checkbox",{name:"Я сохранил копию и код отдельно"}).check();
     await action("backup-done");
     await mode("anon"); const anon = await fingerprint();

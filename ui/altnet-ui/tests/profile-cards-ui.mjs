@@ -216,7 +216,17 @@ try {
   // В изолированной странице разрешены только встроенные сценарии AltNet с точными хешами.
   assert.equal(sandbox,"allow-scripts");
   const policy=await b.frameLocator("iframe[title=Обсерватория]").locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
-  assert.match(policy,/^default-src 'none'; script-src( 'sha256-[a-zA-Z0-9+/]{43}='){3}; script-src-attr 'none';/);
+  const hashes=await b.evaluate(async()=>[
+    (await import("/src/builder/siteRuntime.ts")).SITE_RUNTIME_HASH,
+    (await import("/src/core/sites/localPreview.ts")).LOCAL_NAV_HASH,
+    (await import("/src/builder/lottieRenderer.ts")).LOTTIE_HASH,
+    (await import("/src/core/sites/mediaRuntime.ts")).MEDIA_HASH,
+  ]);
+  assert.equal(new Set(hashes).size,4);
+  assert.ok(hashes.every(h=>/^[a-zA-Z0-9+/]{43}=$/.test(h)));
+  assert.equal(policy.split(";")[1].trim(),"script-src "+hashes.map(h=>"'sha256-"+h+"'").join(" "));
+  assert.equal(policy.split(";")[0],"default-src 'none'");
+  assert.equal(policy.split(";")[2].trim(),"script-src-attr 'none'");
   assert.match(policy,/connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'$/);
   const frame=b.frames().find(f=>f.url()==="about:srcdoc");
   assert.equal(await frame.evaluate(()=>window.origin),"null");

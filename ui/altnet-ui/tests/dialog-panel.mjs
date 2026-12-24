@@ -13,7 +13,10 @@ for(const engine of [chromium,firefox]){
   try{
     const page=await browser.newPage({locale:"ru-RU",viewport:{width:1120,height:840}});
     const errors=[];
-    page.on("console",m=>{if(m.type()==="error")console.log(m.text().slice(0,100));});
+    page.on("console",m=>{if(m.type()==="error"){
+      if(/two children with the same key/i.test(m.text()))errors.push("Duplicate React key");
+      console.log(m.text().slice(0,100));
+    }});
     page.on("requestfailed",r=>console.log("failed",r.resourceType(),r.failure()?.errorText,r.url().split(":")[0]));
     page.on("pageerror",e=>{errors.push(e.name);console.log(e.message.slice(0,120),e.stack?.slice(0,220));});
     await page.route("**/*",route=>{

@@ -31,6 +31,7 @@ try {
   })));
   await editor.getByRole('button',{name:'Браузер .alt',exact:true}).click();
   await editor.getByRole('button',{name:'Создать сайт',exact:true}).click();
+  await editor.locator(".studio-more summary").click();
   const [download] = await Promise.all([editor.waitForEvent('download'),editor.getByRole('button',{name:'IPFS-пакет CAR',exact:true}).click()]);
   await download.saveAs(filename);
   const status = editor.getByRole('status').filter({hasText:'Пакет CAR сохранён'});

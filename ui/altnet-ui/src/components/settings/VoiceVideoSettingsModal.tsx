@@ -237,10 +237,11 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
     return () => window.clearTimeout(t);
   }, [open, videoTesting, refreshDevices]);
 
-  // Возврат в быстрый профиль не должен снова включать камеру.
+  // Returning to a tab or profile must never restart capture without another click.
   useEffect(() => {
-    if (!open || profile !== "fast" || tab !== "video") setVideoTesting(false);
-  }, [open, profile, tab]);
+    if (!open || profile !== "fast" || tab !== "voice" || probe.native) setTesting(false);
+    if (!open || profile !== "fast" || tab !== "video" || probe.native) setVideoTesting(false);
+  }, [open, profile, tab, probe.native]);
 
 
   const [capturingHotkey, setCapturingHotkey] = useState(false);
@@ -270,13 +271,9 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
     };
   }, [open]);
 
-  // При закрытии — сбрасываем transient состояния
   useEffect(() => {
-    if (open) return;
-    setTesting(false);
-    setCapturingHotkey(false);
-    setVideoTesting(false);
-  }, [open]);
+    if (!open || tab !== "voice" || profile !== "fast") setCapturingHotkey(false);
+  }, [open, tab, profile]);
 
 
   const inputDevices = media.audioInputs;

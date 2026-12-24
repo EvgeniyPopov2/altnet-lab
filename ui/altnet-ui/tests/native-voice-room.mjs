@@ -41,7 +41,8 @@ try {
   });
   // Even a web page supplying a lookalike API cannot enable native voice.
   await page.goto(new URL("/admin#section/servers/altdev/voice", values.url).href, {waitUntil:"domcontentloaded"});
-  await page.getByRole("region", {name:"Эфир голосовой комнаты"}).waitFor();
+  await page.locator('[data-section="servers"]').getByRole("heading",{name:"Мои серверы"}).waitFor();
+  assert.equal(await page.locator("[data-community-room]").count(),0);
   assert.equal(await page.locator("[data-air-join]").count(), 0);
   assert.equal(await page.evaluate(() => window.voiceFixture.joins), 0);
   await page.goto(fixtureUrl);

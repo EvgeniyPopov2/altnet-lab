@@ -275,7 +275,7 @@ export default function BrowserAlt({
     selectedTabRef.current?.closest(".browser-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTab?.id]);
   useEffect(() => {
-    setPending(null);
+    setPending(current=>current?.tab===activeTab?.id?current:null);
     if (activeUrl !== undefined) setAddressValue(activeUrl);
   }, [activeTab?.id, activeUrl]);
 
@@ -408,7 +408,11 @@ export default function BrowserAlt({
 
   const newTab = (url = "alt://home") => {
     const u = parseBrowserAddress(url).url;
-    const t = createBrowserTab(u);
+    // A public destination is only a request for native Tor. Keep it out of
+    // history and of the closed-tab stack until the user decides.
+    const external = u.startsWith("https://");
+    const t = createBrowserTab(external ? "alt://home" : u);
+    setPending(external ? {tab:t.id,url:u} : null);
     setTabs((prev) => [...prev, t]);
     setActiveId(t.id);
     setNavigationError("");
@@ -501,7 +505,7 @@ export default function BrowserAlt({
   // Отправка адреса
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    submit(addressValue.trim());
+    submit((pending?.tab===activeId ? pending.url : addressValue).trim());
   };
   function submit(candidate:string){
     if(/^(?:[a-z0-9-]+\.)+[a-z]{2,63}(?:[/?#]|$)/i.test(candidate)&&!/^([^/?#]+)\.(?:alt|onion)(?:[/?#]|$)/i.test(candidate))candidate="https://"+candidate;
@@ -963,7 +967,7 @@ export default function BrowserAlt({
           <Globe2 size={16} className="browser-address-icon" aria-hidden="true" />
           <input
             ref={addressRef}
-            value={addressValue}
+            value={pending?.tab===activeId ? pending.url : addressValue}
             onChange={(e) => {setPending(null);setAddressValue(e.currentTarget.value);}}
             onFocus={(e) => e.currentTarget.select()}
             placeholder="Адрес сайта, Alt или IPFS"

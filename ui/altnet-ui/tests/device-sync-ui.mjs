@@ -60,7 +60,15 @@ try {
   await b.getByText("Показать секретный код",{exact:true}).click();
   await a.getByText("Подтвердить новое устройство",{exact:true}).click();
   await transferQr(b,a,"request");await field(a,"secretCode").fill(code);await action(a,"enroll-preview");
-  await field(a,"pairingCode").fill(code);await action(a,"enroll-approve");
+  const confirm=a.getByRole("checkbox",{name:/Подключаю своё устройство/});
+  await confirm.waitFor();
+  assert.equal(await confirm.isChecked(),false);
+  assert.equal(await confirm.evaluate(el=>el.form.checkValidity()),false);
+  const codeText=code.replace(/[\s:-]/g,"").toLowerCase();
+  const shown=await confirm.locator("..").innerText();
+  assert.ok(shown.includes(codeText.slice(0,8))&&shown.includes(codeText.slice(-8)));
+  await confirm.check();
+  await action(a,"enroll-approve");
   await b.getByRole("button",{name:"У меня есть ответ",exact:true}).click();
   await transferQr(a,b,"response");
   await fill(b,{expectedFastFingerprint:fingerprint,password});await action(b,"enroll-finish");await state(b,"unlocked");
@@ -73,8 +81,13 @@ try {
   await b.locator(".id-device-sync summary").click();await b.locator("[data-device-sync-sender]").selectOption(aOwn);
   await field(b,"device-sync-input").fill(packet);await action(b,"device-sync-receive");
   await b.locator(".id-device-sync [role=status]").getByText("Изменения сохранены на этом устройстве.").waitFor();
+  const alert=b.locator("[data-login-alert]");
+  await alert.getByText("Вход на другом устройстве").waitFor();
+  await alert.getByRole("button",{name:"Понятно"}).click();
+  await alert.waitFor({state:"detached"});
   await b.evaluate(()=>{location.hash="#section/reputation";});await b.locator(".rep-item").getByText("Проверка",{exact:true}).waitFor();
-  await b.reload();await b.evaluate(()=>{location.hash="#section/profile";});await state(b,"locked");await field(b,"password").fill(password);await action(b,"unlock");await state(b,"unlocked");
+  await b.reload();
+  await b.locator("[data-login-alert]").waitFor({state:"detached"});await b.evaluate(()=>{location.hash="#section/profile";});await state(b,"locked");await field(b,"password").fill(password);await action(b,"unlock");await state(b,"unlocked");
   await b.evaluate(()=>{location.hash="#section/reputation";});await b.locator(".rep-item").getByText("Проверка",{exact:true}).waitFor();
   // Manual roster import while a real native room is reported as active
   // must leave the exact input intact, then succeed once the room ends.

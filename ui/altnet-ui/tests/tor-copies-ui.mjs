@@ -23,7 +23,7 @@ const bundle=await build({stdin:{contents:`
   };
 `,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",bundle:true,platform:"browser",write:false,
   plugins:[{name:"mock-native",setup(ctx){
-    ctx.onLoad({filter:/settings[\\/]profile\.ts$/},()=>({contents:"export const usePrivacyProfile=()=>['fast'];"}));
+    ctx.onLoad({filter:/settings[\\/]profile\.ts$/},()=>({contents:"export const getPrivacyProfile=()=>'fast',usePrivacyProfile=()=>[getPrivacyProfile()];"}));
     ctx.onLoad({filter:/nativeWorkspaceRecords\.ts$/},()=>({contents:"export const workspaceRecords=()=>window.altNetRecords;"}));
   }}],outdir:"test",define:{"process.env.NODE_ENV":'"production"'}});
 const browser=await (useFirefox?firefox:chromium).launch(useFirefox?{}:{executablePath:process.env.DESIGN_BROWSER});

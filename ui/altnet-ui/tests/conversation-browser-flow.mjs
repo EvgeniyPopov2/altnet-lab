@@ -1,3 +1,4 @@
+import {register,community} from "./qa-accounts.mjs";
 import assert from "node:assert/strict";
 import { buffer } from "node:stream/consumers";
 import { CarWriter } from "@ipld/car";
@@ -53,15 +54,12 @@ export async function checkConversationBrowser({ page, url, width, screenshots }
     sites.push({ slug: "journal", title, createdAt: 1, updatedAt: 2 });
     localStorage.setItem(key, JSON.stringify(sites));
     localStorage.setItem("altnet.sites.published.site.v1:journal", article);
-    localStorage.setItem("altnet.dm.henk.journal.v1", JSON.stringify({
-      version: 1, dmId: "henk", entries: [
-        { id: "field:1", createdAt: 1000, author: "them", text: `Архив выпуска: ${ipfsAddress}\nЧерновой адрес alt://site/INVALID ещё не готов.` },
-        { id: "field:2", createdAt: 2000, author: "them", text: `Первый выпуск уже готов. Вот ссылка: ${altAddress}.` },
-      ],
-    }));
+    localStorage.setItem("altnet.profile.v1","anon");
     localStorage.setItem("altnet.security.dismissed.v1", JSON.stringify(["intro/anon", "intro/fast"]));
   }, { article, title, altAddress, ipfsAddress });
-  await page.goto(url);
+  await page.goto(new URL("/admin#section/profile",url).href);
+  await page.locator("[data-identity-state=absent]").waitFor();
+  await register(page,[]);
   if (width < 768) await btn("Ещё").click();
   await btn("Браузер .alt").click();
   await page.getByText("Открыть IPFS-пакет CAR с устройства", { exact: true }).click();
@@ -73,9 +71,14 @@ export async function checkConversationBrowser({ page, url, width, screenshots }
   await articleHeading.waitFor();
   assert.equal(await page.getByLabel("Адрес сайта").inputValue(), ipfsAddress);
   await page.locator(".browser-return").click();
-  await btn(width < 768 ? "Чаты" : "Сообщения").click();
-  await page.locator(".altnet-sidebar").getByRole("button", { name: /^Henk/ }).click();
-  const draft = page.getByPlaceholder("Написать сообщение…", { exact: true });
+  const {room}=await community(page);
+  const draft=room.locator("[data-room-text]");
+  await draft.fill("Архив выпуска: "+ipfsAddress+" Черновой адрес alt://site/INVALID ещё не готов.");
+  await room.locator("[data-room-post-add]").click();
+  await room.locator("[data-room-post]").first().waitFor();
+  await draft.fill("Первый выпуск уже готов. Вот ссылка: "+altAddress+".");
+  await room.locator("[data-room-post-add]").click();
+  await room.locator("[data-room-post]").nth(1).waitFor();
   const dmDraft = "Вернусь к заметке после чтения.";
   await draft.fill(dmDraft);
   await page.getByText(/Черновой адрес alt:\/\/site\/INVALID/).waitFor();
@@ -90,30 +93,13 @@ export async function checkConversationBrowser({ page, url, width, screenshots }
     assert.equal(await frame.getAttribute("sandbox"), "allow-scripts");
     await verifyReadingSpace(page, frame);
     if (screenshots && address === altAddress) await page.screenshot({ path: `${screenshots}/site-${width}.png`, animations: "disabled" });
-    await btn("Henk").click();
+    await page.locator(".browser-return").click();
     await draft.waitFor();
     assert.equal(await draft.inputValue(), dmDraft);
     await page.waitForFunction(target => document.activeElement?.textContent === target, address);
   }
-  await page.goto(url);
-  await btn("Серверы").click();
-  await page.locator(".altnet-sidebar").getByRole("button", { name: /^War Thunder/ }).click();
-  const channelPicker = btn("Каналы сервера");
-  const general = page.getByRole("button", { name: /general.*Общий чат/ });
-  await channelPicker.or(general).first().waitFor();
-  if (await channelPicker.isVisible()) await channelPicker.click();
-  await general.click();
-  const channelHistory = page.getByRole("region", { name: "Переписка канала #general" });
-  await channelHistory.waitFor();
-  const channelDraft = "Дополню заметку в общем канале";
-  await draft.fill(channelDraft);
-  if (width < 768) {
-    const channel = await draft.evaluate(element => element.closest("section").getBoundingClientRect().width);
-    assert.ok(channel > width * 0.8, `Переписка канала зажата списком: ${channel}px`);
-  }
-  await btn("Открыть браузер").click();
-  await btn("War Thunder").click();
-  await channelHistory.waitFor();
-  assert.equal(await draft.inputValue(), channelDraft);
-  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Открыть браузер");
+  // The channel editor must disappear in the private messages view.
+  await page.evaluate(()=>{location.hash="#section/messages";});
+  await page.locator("[data-dialog-empty]").waitFor();
+  assert.equal(await page.locator("[data-room-text]").count(),0);
 }
