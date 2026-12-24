@@ -5,7 +5,7 @@ import {defaults,uid} from "../../src/core/mail/organizer";
 import ProfileMail from "../../src/screens/ProfileMail";
 import "../../src/index.css";
 
-export async function mount(attachments=false){
+export async function mount(attachments=false,registry=false){
   const profile="anon";
   const me=accountService.getSnapshot().profiles![profile];
   const peer=me.contacts[0];
@@ -48,10 +48,12 @@ export async function mount(attachments=false){
   }
   const settings={...defaults(),...(attachments?{interval:0}:{}),pages:10,quick:true,quote:true,markup:true,pane:"right",sendArchive:true,
     tags:[{name:"Тест",color:"#aec048",key:uid()}]};
-  await archive.save(JSON.stringify({v:1,owner:me.id,device:me.deviceId,rows,deleted:{},settings}));
+  const searches=registry?[{state:"conflict",question:{profile,name:"oldqa",nonce:"0".repeat(48),
+    via:{id:peer.id,device:peer.devices[0].id},until:now+3600000}}]:[];
+  await archive.save(JSON.stringify({v:1,owner:me.id,device:me.deviceId,rows,deleted:{},settings,searches}));
   edits.abort();
   const host=document.createElement("main");
   host.style.height="100vh";document.body.appendChild(host);
   const view=createRoot(host);
-  view.render(<ProfileMail profile={profile} me={me}/>);
+  view.render(<ProfileMail profile={profile} me={registry?{...me,canRestoreMail:true}:me}/>);
 }

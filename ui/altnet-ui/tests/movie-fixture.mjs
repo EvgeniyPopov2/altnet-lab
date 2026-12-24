@@ -5,12 +5,13 @@ import {join} from "node:path";
 const dir=mkdtempSync(join(tmpdir(),"altnet-film-"));
 const song=process.argv.includes("--song");
 const short=process.argv.includes("--short-clip")||song;
-const duration=short?6:process.argv.includes('--buffer')?44:20;
+const feature=process.argv.includes("--feature");
+const duration=feature?96:short?6:process.argv.includes('--buffer')?44:20;
 function movie(width,height,rate){
   const path=join(dir,height+".webm");
   try{
     execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
-      "-nostdin","-loglevel","error",...(song?[]:["-f","lavfi","-i","testsrc2=size="+width+"x"+height+":rate=24:duration="+duration]),
+      "-nostdin","-loglevel","error",...(song?[]:["-f","lavfi","-i","testsrc2=size="+width+"x"+height+":rate="+(feature?2:24)+":duration="+duration]),
       "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration="+duration,
       ...(song?[]:["-c:v",process.argv.includes("--vp9")?"libvpx-vp9":"libvpx","-g","48","-threads","2","-b:v",rate+"k","-deadline","realtime"]),
       "-c:a","libopus","-b:a","40k","-metadata","title=source-only-metadata",
@@ -21,7 +22,7 @@ function movie(width,height,rate){
 }
 try{
   const encode=process.argv.includes("--encode");
-  const variants=short?[movie(320,180,210)]:encode?[]:process.argv.includes("--auto-hd")?
+  const variants=short?[movie(320,180,210)]:encode?[]:feature?[movie(320,180,90)]:process.argv.includes("--auto-hd")?
     [movie(640,360,650),movie(1280,720,2000),movie(1920,1080,4200)]:
     [movie(320,180,210),movie(640,360,600)];
   if(encode){

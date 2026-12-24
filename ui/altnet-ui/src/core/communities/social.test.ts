@@ -97,6 +97,10 @@ describe("Обсуждения и подписки",()=>{
     const sub=editShelf(emptyShelf(),{op:"follow",id:host.id,value:true});
     const items=news(me,[],[],sub).map(h=>({cid:h.cid,author:h.source}));
     expect(items).toHaveLength(2);
+    const early=editShelf(sub,{op:"readNews",items:items.slice(0,1)});
+    const synced=editShelf(early,{op:"arrival",items});
+    expect(news(me,[],[],synced).filter(h=>h.read).map(h=>h.cid)).toEqual([items[0].cid]);
+    expect(editShelf(emptyShelf(),{op:"readNews",items}).news).toBeUndefined();
     const fresh=editShelf(sub,{op:"arrival",items});
     const checked=editShelf(fresh,{op:"readNews",items:items.slice(0,1)});
     const next=editShelf(checked,{op:"arrival",items});

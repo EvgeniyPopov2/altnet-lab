@@ -15,8 +15,8 @@ export default function MailRegistry(props:Props){
 }
 
 function GlobalNames({me,profile,session,name}:Props){
-  const [busy,wait]=useState(false),[error,say]=useState("");
-  const [confirming,confirm]=useState("");
+  const [busy,wait]=useState(false);
+  const {error,say,confirming,confirm}=useClaimFeedback(name);
   const net=session.snapshot().network!;
   const owner=registeredOwner(net,name),own=net.records.find(r=>r.owner===me.id);
   const device=me.devices.find(d=>d.id===me.deviceId&&!d.revoked);
@@ -176,4 +176,14 @@ function LocalNames({me,profile,session,name}:Props){
     </>}
     {error&&<small role="alert">{error}</small>}
   </div>;
+}
+
+// Запрос может завершиться уже после изменения поля имени.
+// Занятость реестра остаётся общей, ошибка и согласие относятся к одному имени.
+function useClaimFeedback(name:string){
+  const [failure,setFailure]=useState({name,text:""});
+  const [confirming,confirm]=useState("");
+  if(confirming&&confirming!==name)confirm("");
+  if(failure.name!==name)setFailure({name,text:""});
+  return {error:failure.text,say:(text:string)=>setFailure({name,text}),confirming,confirm};
 }

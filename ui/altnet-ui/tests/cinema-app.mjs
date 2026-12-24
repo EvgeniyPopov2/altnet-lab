@@ -4,6 +4,8 @@ import {join} from "node:path";
 import {readFileSync,writeFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {execFileSync} from "node:child_process";
+const [sequel]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--short-clip"],{windowsHide:true}));
 
 const base=process.env.ALTNET_TEST_URL,dir=process.env.ALTNET_SHOTS;
 if(new URL(base).hostname!=="127.0.0.1")throw Error("Только локальный стенд");
@@ -47,7 +49,7 @@ try{
     });
     await p.goto(base+"/admin#section/profile");
     await p.locator('[data-identity-state=absent]').waitFor();
-    cards.push(await p.evaluate(async({i,name,film,tag,music})=>{
+    cards.push(await p.evaluate(async({i,name,film,tag,music,sequel})=>{
       const {accountService:a}=await import("/src/core/identity/accountService.ts");
       window.client=a;
       const call=window.call={room:null,host:null,invite:null,roster:[],delivery:{},state:{phase:"idle",muted:true}};
@@ -89,6 +91,10 @@ try{
         if(op==="airEnable")return {available:arg.contacts.map(c=>c.id)};
         if(["airChannelSync","airReputationSend"].includes(op))return (i?window.reply:window.deliver)(op,raw);
         if(op==="airPoll"){window.hall=arg.cinema;return structuredClone(call);}
+        if(op==="airDecline"){
+          if(!call.invite||arg.room!==call.invite.room)throw Error("Неизвестное приглашение");
+          window.declined=arg.room;call.invite=null;return structuredClone(call);
+        }
         if(op==="airCreate"||op==="airAccept"){
           if(!navigator.userActivation.isActive)throw Error("Нет согласия");
           if(op==="airCreate")window.sentOffer=arg;
@@ -110,6 +116,10 @@ try{
       const bytes=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0));
       const data=new Map(Object.entries(film.files).map(([k,v])=>[k,bytes(v)]));
       const plan=await makeMovie("Пульс · Северное сияние",[new File([bytes(music)],"test.webm",{type:"audio/webm"})],()=>{},new AbortController().signal);
+      const second=await makeMovie("Север",[new File([bytes(sequel)],"sequel.webm",{type:"video/webm"})],()=>{},new AbortController().signal);
+      window.sequel=second.root;
+      data.set(second.root,second.car);
+      for(const [k,read] of second.parts)data.set(k,await read());
       window.song=plan.root;
       data.set(plan.root,plan.car);
       for(const [k,read] of plan.parts)data.set(k,await read());
@@ -132,7 +142,7 @@ try{
       }};
       const me=a.getSnapshot().profiles.fast;
       return {id:me.id,device:me.deviceId,token:await a.exportCard("fast")};
-    },{i,name,film,tag,music}));
+    },{i,name,film,tag,music,sequel}));
   }
   const [host,b,c]=pages;
   for(const [i,p] of pages.entries()){
@@ -181,10 +191,11 @@ try{
   assert.equal(await host.getByLabel(/^CID варианта /).count(),4);
   await remove.click();await remove.click();assert.equal(await remove.count(),0);
   assert.equal(await host.getByLabel(/^CID варианта /).count(),2);
+  const chosen=await host.evaluate(()=>window.sequel);
   for(const [i,title] of ["Север","Сияние"].entries()){
     await host.getByLabel("Название варианта "+(i+1)).fill(title);
     await host.getByLabel("CID варианта "+(i+1)).fill((i?
-      "bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq":"bafyreidgayitfnn2mz3nyq3euzukpnwffojsol5imbpkjguiprx5ah3eqe"));
+      "bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq":chosen));
   }
   await host.getByText("Начать показ",{exact:true}).click();
   await host.locator('.deck-main[aria-label="Пауза"]').click();
@@ -222,6 +233,21 @@ try{
   const grant=await host.evaluate(()=>window.sentOffer);
   assert.deepEqual(cards.map(x=>grant.cinema.seats[x.id]),[3,1,2]);
   assert.equal(grant.cards.length,3);
+  const offer=async code=>{
+    await b.evaluate(({s,room})=>{window.call.invite={sender:s.cinema.host,cinema:s.cinema.key,room,
+      group:"a".repeat(64),cards:s.cards};},{s:grant,room:code.repeat(64)});
+    await b.getByText("Войти без микрофона",{exact:true}).waitFor();
+  };
+  await offer("b");
+  await b.getByText("Отклонить",{exact:true}).click();
+  await b.waitForFunction(()=>window.declined==="b".repeat(64)&&!window.call.invite&&!window.call.room);
+  await offer("d");
+  await b.getByText("Отозвать согласие",{exact:true}).click();
+  await b.getByText("Отклонить устаревшее приглашение",{exact:true}).click();
+  await b.waitForFunction(()=>window.declined==="d".repeat(64)&&!window.call.invite&&!window.call.room);
+  await b.getByText("Участвовать в Эфире",{exact:true}).click();
+  for(const p of pages)await p.waitForFunction(()=>window.hall&&Object.keys(window.hall.seats).length===3);
+  console.log("Отказ и отзыв согласия до подключения проверены");
   for(const p of [b,c]){
     await p.evaluate(s=>{window.call.invite={sender:s.cinema.host,cinema:s.cinema.key,room:"e".repeat(64),
       group:"a".repeat(64),cards:s.cards};},grant);
@@ -296,10 +322,29 @@ try{
   await b.keyboard.press("Escape");
   await b.locator(".an-wide").waitFor({state:"detached"});
   await b.locator('[data-media-mode="expanded"]').waitFor();
-  await host.locator("[data-video-close]").click();
+  await host.locator("[data-hall-open]").click();
+  await host.getByText("Завершить показ и начать следующий",{exact:true}).click();
+  await host.locator('[data-video-player="'+chosen+'"]').waitFor();
+  await host.locator('.deck-main[aria-label="Пауза"]').click();
+  await player(host).waitFor();
   for(const p of [b,c])await p.locator("[data-video-player]").waitFor({state:"detached"});
+  await host.getByLabel("Свернуть плеер").click();
   await host.locator('.an-rail-link[aria-label="Путешествия"]').click();
   await host.locator("[data-community-open]").first().click();
+  await host.evaluate(()=>{
+    const rooms=window.client.rooms.bind(window.client);
+    window.finishes=0;
+    window.client.rooms=(...args)=>{
+      if(args[2]?.edit?.op==="finish")window.finishes++;
+      return rooms(...args);
+    };
+  });
+  await host.locator("[data-cinema-live]").getByRole("button",{name:"Завершить",exact:true}).click();
+  await host.locator("[data-cinema-live]").waitFor({state:"detached"});
+  await host.locator("[data-video-player]").waitFor({state:"detached"});
+  assert.equal(await host.evaluate(()=>window.finishes),1,"Одно завершение показа из канала");
+  assert.equal(await host.getByText(/Не удалось отправить завершение/).count(),0);
+  console.log("Переход к фильму по итогам голосования и завершение из канала проверены");
   await host.locator(".cinema-start:not(.live-start) summary").click();
   await host.getByText("Закрытый",{exact:true}).click();
   await host.locator(".cinema-start:not(.live-start)").getByLabel("Станция-1").check();

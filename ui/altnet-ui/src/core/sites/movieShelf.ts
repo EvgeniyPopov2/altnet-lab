@@ -125,6 +125,7 @@ export function editShelf(previous:Shelf, change:Change):Shelf {
       next.playlists=previous.playlists!.map(l=>l===list?{...l,items}:l);
       break;
     }
+    case "readNews":
     case "arrival":{
       const old=previous.news??[],seen=new Set(old.map(n=>n.author+":"+n.cid)),active=new Set(previous.following);
       const now=Date.now();
@@ -135,12 +136,11 @@ export function editShelf(previous:Shelf, change:Change):Shelf {
         fresh.push({author,cid,at:now,read:false});
       }
       const current=new Set(change.items.map(n=>n.author+":"+n.cid));
-      next.news=[...fresh,...old.filter(n=>current.has(n.author+":"+n.cid)),...old.filter(n=>!current.has(n.author+":"+n.cid))].slice(0,768);
-      break;
-    }
-    case "readNews":{
-      const ids=new Set(change.items.map(n=>n.author+":"+n.cid));
-      next.news=(previous.news??[]).map(n=>ids.has(n.author+":"+n.cid)?{...n,read:true}:n);
+      // Чтение может опередить фоновое сохранение новинок.
+      const records=change.op==="readNews"
+        ? [...fresh,...old].map(n=>current.has(n.author+":"+n.cid)?{...n,read:true}:n)
+        : [...fresh,...old.filter(n=>current.has(n.author+":"+n.cid)),...old.filter(n=>!current.has(n.author+":"+n.cid))];
+      next.news=records.slice(0,768);
       break;
     }
     case "follow":

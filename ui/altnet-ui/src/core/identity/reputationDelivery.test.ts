@@ -55,6 +55,23 @@ async function paired() {
 beforeEach(()=>{state.profile="fast";state.item=null;state.requests=[];});
 
 describe("Защищённая доставка оценок",()=>{
+  it("не передаёт подготовленный каталог после блокировки контакта",async()=>{
+    const {author,reader,sender}=await paired();
+    const localStorage={getItem:()=>null,setItem:()=>{}};
+    vi.stubGlobal("window",Object.assign(new EventTarget(),{localStorage,location:{protocol:"http:"}}));
+    try{
+      const peer=sender.id+":"+sender.deviceId;
+      const owner=reader.getSnapshot().profiles!.fast.id;
+      const prepared=await reader.discovery("fast",owner,{op:"prepare",peer,end:false});
+      await reader.setReputation("fast","person",sender.id,"blocked");
+      state.requests=[];
+      await expect(prepared.send!()).rejects.toThrow();
+      expect(state.requests).toEqual([]);
+    }finally{
+      vi.unstubAllGlobals();
+      reader.lock();author.lock();
+    }
+  });
   it("доставляет открытый каталог через защищённую очередь и отзывает запись без подмешивания оценок",async()=>{
     const values=new Map<string,string>();
     const localStorage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,s:string)=>values.set(key,s)};

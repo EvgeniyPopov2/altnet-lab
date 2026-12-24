@@ -128,7 +128,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
   const [playing,play]=useState<Playing&{tag:string}>();
   const [mini,fold]=useState(false);
   const [loading,load]=useState(false);
-  const [copied,copy]=useState(false);
+  const [copied,copy]=useState<CopyStatus>();
   const [limit,more]=useState(24);
   const pending=useRef<AbortController|null>(null);
   const top=useRef<HTMLDivElement>(null);
@@ -178,13 +178,13 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
   const deny=useMediaEvent(()=>stop("Запись скрыта или больше недоступна."));
   useEffect(()=>{if(blocked)deny();},[blocked,deny]);
   function release(r:Watching){
-    if(!r.guest)void accountService.rooms(profile,owner.id,{op:"edit",tag:r.tag,edit:{op:"finish",session:r.session}})
+    if(!r.guest&&!alreadyFinished(hub,r))void accountService.rooms(profile,owner.id,{op:"edit",tag:r.tag,edit:{op:"finish",session:r.session}})
       .catch(()=>fail("Не удалось отправить завершение. У зрителей показ остановится по истечении времени."));
   }
   function stop(message=""){
-    if(playing?.room)release(playing.room);
+    if(playing?.room){if(alreadyFinished(hub,playing.room))message="";else release(playing.room);}
     pending.current?.abort();pending.current=null;
-    setQueue(undefined);load(false);play(undefined);copy(false);fail(message);
+    setQueue(undefined);load(false);play(undefined);copy(undefined);fail(message);
   }
   function show(next:Tab,id="",serverTag=""){
     setTab(next);select(id);filter(serverTag);search("");more(24);setPanel(undefined);
@@ -364,11 +364,32 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
       }}
       progress={at=>change({op:"watch",clip:{cid:playing.cid,title:playing.title,kind:playing.kind,at,duration:playing.duration}})}>
         <div className="vh-row">{save(playing)}<AddTrack data={data} change={change} clip={playing}/>
-          <button className="vh-action" onClick={()=>void navigator.clipboard.writeText("ipfs://"+playing.cid).then(()=>copy(true),()=>fail("Скопируйте CID из строки ниже."))}><Copy size={16}/>{copied?"Скопировано":"Скопировать ссылку"}</button>
+          <button className="vh-action" disabled={copied==="pending"} onClick={()=>void copyMovie(playing.cid,pending.current,copy)}><Copy size={16}/>{copied==="done"?"Скопировано":"Скопировать ссылку"}</button>
           <ReputationControl profile={profile} kind="content" id={playing.cid} label={playing.title}/></div>
+        {copied==="failed"&&<p role="alert">Скопируйте CID из строки ниже.</p>}
         <code>{playing.cid}</code>
         <Share key={playing.cid} profile={profile} clip={playing} owner={owner} servers={servers} initialTag={playing.tag}/>
         {alert}
     </CinemaPlayer>}
   </>;
+}
+
+type CopyStatus="pending"|"done"|"failed";
+async function copyMovie(cid:string,request:AbortController|null,report:(result:CopyStatus)=>void){
+  if(!request||request.signal.aborted)return;
+  report("pending");
+  try{
+    await navigator.clipboard.writeText("ipfs://"+cid);
+    if(!request.signal.aborted)report("done");
+  }catch{
+    if(!request.signal.aborted)report("failed");
+  }
+}
+
+// Показ мог быть завершён из канала, пока плеер был свёрнут.
+// Снимок, который ещё не видел начало сеанса, не подтверждает его завершение.
+function alreadyFinished(hub:Communities|undefined,room:Watching){
+  if(room.guest||!hub?.channels.state||hub.channels.error||hub.scope!==room.scope)return false;
+  const state=hosted(hub.channels.state,room.tag);
+  return state.seq>=room.session&&state.cinema?.session!==room.session;
 }

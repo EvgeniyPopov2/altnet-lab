@@ -18,8 +18,8 @@ export function NetworkSettings({mode,owner,marks,view,warning}:Common&{view:Net
   const [peer,pick]=useState(""),[busy,wait]=useState(false),[note,tell]=useState("");
   const [renew,extend]=useState(!!view.renewUntil);
   const [confirm,review]=useState<{peer:string;end:boolean;send:()=>Promise<void>}>();
-  const peers=owner.contacts.filter(c=>!marks.some(m=>m.id===c.id&&m.mark!=="trusted")).flatMap(c=>
-    c.devices.filter(d=>!d.revoked).map(d=>({key:c.id+":"+d.id,label:c.callsign+" · "+d.label+" · "+d.id.slice(0,8)})));
+  const peers=availablePeers(owner,marks);
+  if(peer&&!peers.some(p=>p.key===peer)){pick("");review(undefined);tell("");}
   const active=view.links.includes(peer);
   const items=owner.showcase?.items??[];
   async function act(op:"publish"|"remove"|"prepare"|"send"|"sync"|"unlink"){
@@ -55,7 +55,7 @@ export function NetworkSettings({mode,owner,marks,view,warning}:Common&{view:Net
       <p>Получайте открытые объявления через проверенных участников. Поиск идёт на устройстве. Для обмена обе стороны выбирают друг друга.</p>
       <p>Маршрут · {mode==="anon"?"Tor":"Yggdrasil"} · Устройств {view.links.length} · Издателей {view.sources.length}</p>
       {!peers.length?<small>Сначала добавьте проверенный контакт в этом профиле.</small>:<>
-        <select aria-label="Устройство для каталога" value={peer} onChange={e=>{pick(e.target.value);review(undefined);tell("");}}>
+        <select aria-label="Устройство для каталога" disabled={busy} value={peer} onChange={e=>{pick(e.target.value);review(undefined);tell("");}}>
           <option value="">Выберите контакт и устройство</option>
           {peers.map(p=><option key={p.key} value={p.key}>{view.links.includes(p.key)?"✓ ":""}{p.label}</option>)}
         </select>
@@ -165,4 +165,8 @@ export function MixCards({lists,play,data,change}:{lists:Mix[];play:(list:Picked
         <button disabled={saved} onClick={()=>change({op:"mix",name,items:l.tracks.map(m=>m.clip)})}>{saved?<><Check size={15}/>Сохранено</>:"В плейлист"}</button></div>
     </article>;
   })}</div>;
+}
+function availablePeers(owner:ProfileView,marks:ReputationEntry[]){
+  return owner.contacts.filter(c=>!marks.some(m=>m.id===c.id&&m.mark!=="trusted")).flatMap(c=>
+    c.devices.filter(d=>!d.revoked).map(d=>({key:c.id+":"+d.id,label:c.callsign+" · "+d.label+" · "+d.id.slice(0,8)})));
 }
