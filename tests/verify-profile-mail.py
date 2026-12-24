@@ -42,7 +42,7 @@ def stage(c,home,code,tar):
  assert run(c,f'cd {home} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',120)=='v24.13.0'
  with c.open_sftp() as sf:sf.remove(home+'/node.tar.xz')
 
-def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,registry=False,dialogs=False,media=False,feed=False,series=False):
+def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,registry=False,dialogs=False,media=False,feed=False,series=False,attachments=False):
  if series:feed=True
  if media or feed:dialogs=True
  if dialogs:discover=True
@@ -253,7 +253,7 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    go(0,'accept',expected=people[2]['id'])
    for step in ('relayAsk','answer','relayAnswer','accept'):
     assert 'pull' in result[step]['calls']
-  go(0,'send')
+  go(0,'send',attachments=attachments)
   go(1,'keep')
   go(0,'proof')
   go(0,'stop')
@@ -262,21 +262,24 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    assert recv(2)==dict(hosts={})
    send(2,hosts=hosts)
    assert recv(2)==dict(ready=True)
-  go(2,'receive')
+  go(2,'receive',attachments=attachments)
   go(1,'stop');go(2,'stop')
   if discover:assert result['send']['result']['discovered']
   else:assert all(result['send']['result'][k] for k in ('signedAddress','collisionRejected','pinRestored','staleCardRejected','otherProfileUnchanged'))
-  assert 'scan' in result['send']['calls'] and 'scan' in result['receive']['calls']
+  if attachments:
+   assert result['receive']['result']['fourAttachments'] is True
+  assert result['send']['calls'].count('scan')==(4 if attachments else 1)
+  assert result['receive']['calls'].count('scan')==(5 if attachments else 1)
   assert 'pick' in result['keep']['calls'] and 'pull' in result['receive']['calls']
-  report=dict(profile=profile,package=sha,authorStoppedBeforeReader=True,discovery=discover,trial=result)
- with (out/('mail-'+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
+  report=dict(profile=profile,package=sha,vmByParticipant=nodes,authorStoppedBeforeReader=True,discovery=discover,trial=result)
+ with (out/(('attachments-' if attachments else 'mail-')+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
 
 if __name__=="__main__":
- if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ("--discover","--chain","--delivery","--registry","--dialogs","--media","--feed","--series")) or sys.argv[2] not in ("anon","fast"):
-  raise SystemExit("Укажите каталог с manifest.json, маршрут anon или fast и при необходимости --discover, --chain, --delivery, --registry --dialogs, --media, --feed или --series.")
+ if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ("--discover","--chain","--delivery","--registry","--dialogs","--media","--feed","--series","--attachments")) or sys.argv[2] not in ("anon","fast"):
+  raise SystemExit("Укажите каталог с manifest.json, маршрут anon или fast и при необходимости --discover, --chain, --delivery, --registry --dialogs, --media, --feed, --series или --attachments.")
  out=Path(sys.argv[1]).resolve(strict=True)
  profile=sys.argv[2]
- report_prefix='series-' if '--series' in sys.argv else 'feed-' if '--feed' in sys.argv else 'media-' if '--media' in sys.argv else 'dialogs-' if '--dialogs' in sys.argv else 'registry-' if '--registry' in sys.argv else 'delivery-' if '--delivery' in sys.argv else 'chain-' if '--chain' in sys.argv else 'mail-'
+ report_prefix='attachments-' if '--attachments' in sys.argv else 'series-' if '--series' in sys.argv else 'feed-' if '--feed' in sys.argv else 'media-' if '--media' in sys.argv else 'dialogs-' if '--dialogs' in sys.argv else 'registry-' if '--registry' in sys.argv else 'delivery-' if '--delivery' in sys.argv else 'chain-' if '--chain' in sys.argv else 'mail-'
  assert not (out/(report_prefix+profile+'.json')).exists()
  sha=json.loads((out/'manifest.json').read_text())['package']
  assert re.fullmatch('[a-f0-9]{64}',sha)
@@ -284,4 +287,4 @@ if __name__=="__main__":
  with tempfile.TemporaryDirectory(dir=out) as folder:
   (Path(folder)/tar.name).hardlink_to(tar)
   lab['prepare'](Path(folder))
-  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv,"--chain" in sys.argv,"--delivery" in sys.argv,"--registry" in sys.argv,"--dialogs" in sys.argv,"--media" in sys.argv,"--feed" in sys.argv,"--series" in sys.argv)
+  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv,"--chain" in sys.argv,"--delivery" in sys.argv,"--registry" in sys.argv,"--dialogs" in sys.argv,"--media" in sys.argv,"--feed" in sys.argv,"--series" in sys.argv,"--attachments" in sys.argv)

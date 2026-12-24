@@ -1558,10 +1558,10 @@ export default function SiteBuilder({
             <button type="button" className="ml-2 underline" onClick={async () => {
               try {
                 const raw = loadDraft(localStorage).status === "indexeddb" ? await readIndexedDraft() : localStorage.getItem(STORAGE_KEY);
-                if (typeof raw === "string") downloadBlob(new Blob([raw], { type: "application/json" }), "altnet-draft-recovery.json");
-                else setSaveStatus("failed");
+                if (typeof raw !== "string") throw new Error("Черновик недоступен.");
+                downloadBlob(new Blob([raw], { type: "application/json" }), "altnet-draft-recovery.json"); setExportError("");
               } catch {
-                setSaveStatus("failed");
+                setExportError("Не удалось прочитать исходный черновик. Проверьте доступ к хранилищу и повторите попытку.");
               }
             }}>Скачать сохранённые данные</button>
           )}
@@ -1978,7 +1978,7 @@ export default function SiteBuilder({
                               e.stopPropagation();
                               // A tap on a preview control belongs to the widget. Opening the
                               // mobile inspector here remounts it and resets its local state.
-                              if (isActive && e.target instanceof Element &&
+                              if (e.target instanceof Element &&
                                   e.target.closest("button, input, select, textarea, video, audio, [role=slider]")) return;
                               setSelId(b.id);
                               if (window.matchMedia?.("(max-width: 767px)").matches) setSidebarCollapsed(false);

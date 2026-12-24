@@ -79,7 +79,7 @@ export default function MovieLibrary({profile,available,refresh,onPublished}:{pr
       }
     }catch(e){
       setNote("");
-      if(c.signal.aborted)setError(store?"Остановлено. Уже записанные части сохранены.":"Подготовка остановлена. Исходное видео сохранено.");
+      if(c.signal.aborted)setError(store?"Остановлено. Уже записанные части сохранены.":publishing?"Подготовка остановлена. Исходный файл сохранён.":"Проверка ссылки остановлена.");
       else if(store)setError(e instanceof MovieWriteError?e.message:resume?
         "Не удалось проверить сохранённые части. Проверьте доступ к хранилищу и целостность копий.":
         "Не удалось начать запись. Проверьте место и список загрузок. Одновременно можно сохранять до восьми заданий.");
@@ -140,7 +140,7 @@ export default function MovieLibrary({profile,available,refresh,onPublished}:{pr
             onClick={()=>void remote.enqueue(plan)}><Radio size={15}/>В очередь и раздавать</button></>:
           <button type="button" data-film-store disabled={busy||!!state?.active} onClick={()=>void run(true)}><Radio size={15}/>Закрепить и раздавать</button>}</>}
       {receipt&&<p role="status" data-film-result="saved">Видео закреплено. Адрес можно передать контактам.</p>}
-      {done && onPublished && <button type="button" onClick={()=>onPublished(plan)}>Открыть в «Видео»</button>}
+      {(done||receipt) && onPublished && <button type="button" onClick={()=>onPublished(plan)}>Открыть в «Видео»</button>}
       {(done||receipt) && <button type="button" onClick={()=>void navigator.clipboard.writeText("ipfs://"+plan.root).then(()=>setNote("Ссылка скопирована."),()=>setError("Скопируйте адрес из строки выше."))}><Copy size={15}/>Скопировать ссылку</button>}
     </>}
     {busy && <div className="tc-actions"><span>{percent}%</span><progress max={100} value={percent} aria-label="Обработка видео"/><button type="button" onClick={()=>pending.current?.abort()}>Остановить</button></div>}

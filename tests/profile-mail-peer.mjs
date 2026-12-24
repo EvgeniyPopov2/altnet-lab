@@ -108,6 +108,7 @@ async function main(){
   const secret="Спрятанное письмо";
   const body="Письмо с проверкой\nзащищённого вложения.";
   const content="Проверка номер 042\n".repeat(delivery?9600:1);
+  const enclosures=[content,"Второй файл\n","Часть 3\n".repeat(513),"Fourth attachment\n"];
   let retryFailed=false,restored;
   const resumed=new Promise(resolve=>{restored=resolve;});
   globalThis.labRecords={linuxSites:true,batch:async(bucket,[{key,value}])=>{
@@ -200,7 +201,7 @@ async function main(){
   }
   let prepared,archived,firstAsset;
   for(;;){
-    const {action,expected,index,samples,series}=await receive();
+    const {action,expected,index,samples,series,attachments}=await receive();
     if(action.startsWith("feed")){
       const peer=people[index],to={contact:peer.id,device:peer.device};
       const sync=()=>exchange(profile,me.deviceId,to,ctrl.signal,()=>1,new Set());
@@ -686,7 +687,7 @@ async function main(){
       assert.equal(api.lookup(recipient).pinned,true);
       assert.equal(api.lookup(recipient).id,b.id);
       const result=await api.send({address:recipient,boundId:b.id,from:"studio",device:b.device,subject:secret,text:body},
-        [new File([content],"private-path.txt",{type:"text/plain"})]);
+        (attachments?enclosures:[content]).map(text=>new File([text],"private-path.txt",{type:"text/plain"})));
       assert.ok(result.archived&&result.helpers===1);
       privateArchive();
       output({sent:true,signedAddress:true,pinRestored:true,otherProfileUnchanged:true,
@@ -727,16 +728,21 @@ async function main(){
       assert.equal(resumed.snapshot().rows[0].labels[0],"one");
       assert.equal((await resumed.poll(a.id,a.device)).added,0);
       assert.equal(resumed.snapshot().rows.length,1);
-      const file=await resumed.file(r,0);
-      assert.equal((await file.text()).trim(),content.trim());
-      assert.equal(file.name,"altnet-1.txt");
+      assert.equal(r.files.length,attachments?enclosures.length:1);
+      await assert.rejects(resumed.file(r,r.files.length));
+      // Одинаковые исходные имена, другой порядок, затем повторное открытие.
+      for(const index of attachments?[3,0,2,1,3]:[0]){
+        const file=await resumed.file(r,index);
+        assert.equal((await file.text()).trim(),enclosures[index].trim());
+        assert.equal(file.name,"altnet-"+(index+1)+".txt");
+      }
       assert.deepEqual(await fileTransfer(profile,a.id,a.device,ctrl.signal).list("inbox"),[]);
       const suspended=await openMail(profile,me.id,me.deviceId,ctrl.signal,()=>{},()=>0);
       await assert.rejects(suspended.poll(a.id,a.device));
       await account.setReputation(profile,"person",a.id,"blocked");
       await assert.rejects(resumed.file(r,0));
       await assert.rejects(resumed.poll(a.id,a.device));
-      output({received:true,subaddress:true,filter:true,draft:true,attachment:true,archive:true,noDuplicates:true,lock:true,isolated:true,blocked:true,paused:true});
+      output({received:true,subaddress:true,filter:true,draft:true,attachment:true,...(attachments?{fourAttachments:true}:{}),archive:true,noDuplicates:true,lock:true,isolated:true,blocked:true,paused:true});
     }
   }
 }

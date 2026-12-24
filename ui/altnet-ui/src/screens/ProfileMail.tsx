@@ -1,4 +1,4 @@
-import {useContext,useEffect,useMemo,useRef,useState} from "react";
+import {useContext,useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {Archive,ArchiveRestore,ArrowLeft,Ban,CalendarClock,CheckCheck,ChevronLeft,ChevronRight,Clock3,Copy,Download,FilePenLine,Flag,Forward,Inbox,LockKeyhole,Mail,MailOpen,Menu,Paperclip,PenLine,Plus,RefreshCw,Reply,Search,Send,Settings2,ShieldCheck,SlidersHorizontal,Star,Tag,Trash2,X} from "lucide-react";
 import {MailCopy} from "../components/identity/DeviceCopies";
 import {QueueContext} from "../components/downloadContext";
@@ -123,7 +123,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
   const [notice,say]=useState(""),[busy,setBusy]=useState(false),[snooze,setSnooze]=useState("");
   const [ready,setReady]=useState<{id:string;index:number;file:File;url:string}>();
   const searchField=useRef<HTMLInputElement>(null),pane=useRef<HTMLElement>(null);
-  const mounted=useRef(true);
+  const checkAttachment=useAttachmentCheck(visible && prefs<0 && !draft ? active : "",session,setReady);
   const name=(key:string)=>me.contacts.find(p=>p.id===key)?.callsign??short(key);
   const currentBox=box==="*"?c.primary:box;
   const alias=(id:string)=>{
@@ -162,17 +162,17 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
     setBusy(true);say("");
     try{await run();}catch(e){say(messageError(e));}finally{setBusy(false);}
   }
+
   useEffect(()=>{
-    mounted.current=true;
     const timer=setInterval(()=>tick(Date.now()),15000);
-    return ()=>{mounted.current=false;clearInterval(timer);};
+    return ()=>clearInterval(timer);
   },[]);
   useEffect(()=>{
     if(ready){
-      const timer=window.setTimeout(()=>setReady(undefined),60000);
+      const timer=window.setTimeout(()=>setReady(undefined),Math.min(60000,(row?.expires??0)-Date.now()));
       return ()=>{window.clearTimeout(timer);URL.revokeObjectURL(ready.url);};
     }
-  },[ready]);
+  },[ready,row?.expires]);
   const reading=visible&&prefs<0&&!draft?active:"";
   useEffect(()=>{
     if(!reading||c.readAfter<0)return;
@@ -237,13 +237,13 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
     return ()=>document.removeEventListener("keydown",key);
   });
   function file(r:Row,index:number){
-    void act(async()=>{
-      const checked=await session.file(r,index);
-      if(!mounted.current)return;
-      setReady({id:r.id,index,file:checked,url:URL.createObjectURL(checked)});
-      say("Проверка пройдена. Ссылка доступна одну минуту.");
-    });
+    void act(()=>checkAttachment(r,index,checked=>{
+      const url=URL.createObjectURL(checked);
+      setReady({id:r.id,index,file:checked,url});
+      say("Проверка пройдена. Ссылка доступна до минуты или до закрытия письма.");
+    }));
   }
+
   function showPrefs(i:number){toggle(false);settings(i);say("");}
   function updateQuery(s:string){search(s);paginate(0);open();}
   const ids=marked.length?marked:row?[row.id]:[];
@@ -416,4 +416,27 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
       </article>
     </div>
   </section>;
+}
+
+// Пока идёт локальная проверка, пользователь может уйти и снова открыть то же письмо.
+function useAttachmentCheck(id:string,session:MailSession,clear:(value:undefined)=>void){
+  const generation=useRef(0);
+  useLayoutEffect(()=>{
+    const view=generation.current;
+    clear(undefined);
+    return ()=>{generation.current=view+1;};
+  },[id,session,clear]);
+
+  return async (row:Row,index:number,accept:(file:File)=>void)=>{
+    if(!id||row.id!==id)return;
+    const view=generation.current;
+    try{
+      const file=await session.file(row,index);
+      if(generation.current!==view)return;
+      if(row.expires<=Date.now())throw Error("Срок вложения истёк.");
+      accept(file);
+    }catch(error){
+      if(generation.current===view)throw error;
+    }
+  };
 }
