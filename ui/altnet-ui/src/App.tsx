@@ -479,10 +479,10 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const ctrlOrMeta = e.ctrlKey || e.metaKey;
-      if (ctrlOrMeta && e.key.toLowerCase() === "k") {
+      if (ctrlOrMeta && !e.defaultPrevented && !e.isComposing && (e.code === "KeyK" || e.key.toLowerCase() === "k")) {
         if (document.querySelector("dialog[open]")) return;
         e.preventDefault();
-        setQsOpen((v) => !v);
+        if (!e.repeat) setQsOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);

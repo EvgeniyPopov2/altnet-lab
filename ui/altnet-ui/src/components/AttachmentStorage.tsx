@@ -241,13 +241,17 @@ export function AttachmentStorage({profile}:{profile:Profile}){
   const autonomous=!!(draft?.autonomous??keeper?.autonomous);
   const tiered=!!settings?.mode&&settings.quota>=1024;
   const extra=tiered?settings!.quota-1024:0;
+  const background=settings?.background??0;
+  const valid=!!settings&&Number.isInteger(background)&&background>=0&&background<=8388608&&
+    Number.isInteger(settings.quota)&&settings.quota>=0&&settings.quota<=32768;
   async function save(purge=false){
-    if(!settings||busy)return;
+    if(!settings||!valid||busy)return;
     wait(true);say("");
     try{
       const {mode,quota,paused}=settings;
-      setValue(await storagePolicy(profile,purge?"purge":"settings",{mode,quota,paused,background:settings.background??0,permanent:tiered&&!!settings.permanent,
-        ...(keeper?.paired?{autonomous:tiered&&!!settings.permanent&&autonomous,delegates:autonomous?await trustedDevices():[]}:{})}));
+      const allowKeeper=tiered&&!!settings.permanent&&autonomous;
+      setValue(await storagePolicy(profile,purge?"purge":"settings",{mode,quota,paused,background,permanent:tiered&&!!settings.permanent,
+        ...(keeper?.paired?{autonomous:allowKeeper,delegates:allowKeeper?await trustedDevices():[]}:{})}));
       setDraft(undefined);ask(false);
       say(purge?"Зашифрованные копии удалены.":"Настройки сохранены");
       window.dispatchEvent(new Event(changed));
@@ -272,8 +276,8 @@ export function AttachmentStorage({profile}:{profile:Profile}){
       {tiered&&<div className="nc-effective"><span>База · 1 ГиБ</span><b>Дополнительно · {fmt(extra*1048576)}</b></div>}
       {tiered&&<label className="nc-cap">Сверх базы, МиБ<input type="number" min={0} max={31744} value={extra}
         onChange={e=>setDraft({...settings,quota:1024+Math.max(0,Number(e.target.value))})}/></label>}
-      <label className="nc-cap">Всего, МиБ<input type="number" min={0} max={32768} data-custody-quota value={settings.quota}
-        onChange={e=>setDraft({...settings,quota:Number(e.target.value)})}/></label>
+      <label className="nc-cap">Всего, МиБ<input type="number" min={0} max={32768} data-custody-quota required value={Number.isFinite(settings.quota)?settings.quota:""}
+        onChange={e=>setDraft({...settings,quota:e.target.valueAsNumber})}/></label>
       <div className="nc-presets">{[0,128,512,1024,4096,8192].map(n=><button type="button" key={n}
         aria-pressed={settings.quota===n} onClick={()=>setDraft({...settings,quota:n})}>{n?fmt(n*1048576):"0"}</button>)}</div>
       <label>Когда принимать и выдавать автокопии
@@ -321,16 +325,16 @@ export function AttachmentStorage({profile}:{profile:Profile}){
         <div className="nc-effective"><b>Помощь за месяц</b><span>{fmt((value.incoming??0)+(value.outgoing??0))} / {value.background?fmt(value.background*1048576):"без лимита"}</span></div>
         <small>Приём · {fmt(value.incoming??0)}&#x3000;Отдача · {fmt(value.outgoing??0)}</small>
         <label className="nc-cap">Фоновый лимит, МиБ<input type="number" min={0} max={8388608} data-custody-background
-          value={settings.background??0} onChange={e=>setDraft({...settings,background:Number(e.target.value)})}/></label>
+          required value={Number.isFinite(background)?background:""} onChange={e=>setDraft({...settings,background:e.target.valueAsNumber})}/></label>
         <small>0 отключает лимит. Приём резервируется до запроса. Для восстановления одной части может потребоваться скачать четыре.</small>
       </div>
       <small>Приём и раздача входят в месячный бюджет приложения. Оператор может отдельно учитывать зарубежный трафик. При сомнениях включите паузу.</small>
       <label><input type="checkbox" checked={settings.paused} onChange={e=>setDraft({...settings,paused:e.target.checked})}/> Приостановить хранение и выдачу копий</label>
-      <button type="button" data-custody-apply className="nc-apply" disabled={busy||!Number.isInteger(settings.background??0)||(settings.background??0)<0||(settings.background??0)>8388608||!Number.isInteger(settings.quota)||settings.quota<0||settings.quota>32768}
+      <button type="button" data-custody-apply className="nc-apply" disabled={busy||!valid}
         onClick={()=>void save()}>Сохранить</button>
-      {(value.count>0||value.reserve>0||value.fragments>0)&&<button type="button" disabled={busy} onClick={()=>confirm?void save(true):ask(true)}>
+      {(value.count>0||value.reserve>0||value.fragments>0)&&<button type="button" disabled={busy||!valid} onClick={()=>confirm?void save(true):ask(true)}>
         {confirm?"Отключить автоприём и удалить копии друзей":"Удалить копии друзей"}</button>}
       {confirm&&<button type="button" onClick={()=>ask(false)}>Отмена</button>}
-      {notice&&<small role="status">{notice}</small>}</>:<small>Откройте подключённый профиль.</small>}
+      {!valid?<small role="alert">Укажите целые числа. Для снятия фонового лимита введите 0.</small>:notice&&<small role="status">{notice}</small>}</>:<small>Откройте подключённый профиль.</small>}
   </details>;
 }

@@ -39,6 +39,9 @@ function Conversation({children}: {children:React.ReactNode}){
 }
 
 const options=(all:boolean)=>Object.entries(roles).map(([v,label])=>v!=="removed"||all?<option key={v} value={v}>{label}</option>:null);
+type Draft={value:string};
+type Prepared=RoomDispatch&{replyDraft?:Draft};
+
 export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channel:number;agenda:boolean};watch?:(r:WatchRequest)=>void;hub:Communities;row:Community|GroupRow;owner:ProfileView}){
   const {profile}=hub,{tag}=row;
   const {state,error,status,refresh}=hub.channels;
@@ -50,8 +53,11 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
   const [choice,chooseMesh]=useState<boolean>();
   const [liveChoice,changeLive]=useState<boolean>();
   const [chosen,setRole]=useState<Role>(),[min,limit]=useState<Channel["min"]>("reader");
-  const [name,rename]=useState(""),[draft,setDraft]=useState({key:"",value:""});
-  const [pending,stage]=useState<RoomDispatch>(),[busy,wait]=useState(false);
+  const [name,rename]=useState("");
+  // Черновики живут только в открытой комнате. Каждая правка создаёт
+  // новую версию, даже когда пользователь набрал тот же текст повторно.
+  const [drafts,setDrafts]=useState(()=>new Map<string,Draft>());
+  const [pending,stage]=useState<Prepared>(),[busy,wait]=useState(false);
   const [studioNotice,showNotice]=useState(false);
   const [message,tell]=useState(""),[failure,fail]=useState(""),[sent,confirm]=useState(false);
   const destination=useRef<HTMLDivElement>(null);
@@ -80,9 +86,25 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
   const channel=feed.channels.find(c=>c.id===selected)??feed.channels[0];
   const topic=feed.forum?.topics.find(t=>t.id===thread&&t.channel===channel?.id);
   const tid=topic?.id??0;
-  const draftKey=row.id+":"+channel?.id+":"+tid;
-  const text=draft.key===draftKey?draft.value:"";
-  const write=(value:string)=>setDraft({key:draftKey,value});
+  const draftKey=JSON.stringify([hub.scope,row.id,board?.epoch,channel?.id,tid]);
+  const draft=drafts.get(draftKey);
+  const text=draft?.value??"";
+  function write(value:string){
+    setDrafts(previous=>{
+      const next=new Map(previous);
+      if(value)next.set(draftKey,{value});else next.delete(draftKey);
+      return next;
+    });
+  }
+  function sentDraft(version:Draft|undefined){
+    if(!version)return;
+    setDrafts(previous=>{
+      if(previous.get(draftKey)!==version)return previous;
+      const next=new Map(previous);
+      next.delete(draftKey);
+      return next;
+    });
+  }
   const matches=(p:{topic?:number;text:string;author:string})=>(p.topic??0)===tid&&
     (p.author+" "+p.text).toLowerCase().includes(filter.trim().toLowerCase());
   const patrol=board?.portal?.duty&&letter?dutyPreview(state,board,letter,now):undefined;
@@ -134,7 +156,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
       if(edit.op==="server")done?.();
       if(edit.op==="channel"){rename("");switchChannel(hosted(result.state,tag).seq);}
       if(edit.op==="rename")updateName("");
-      if(edit.op==="post")write("");
+      if(edit.op==="post")sentDraft(draft);
       if(edit.op==="decide"&&edit.decision.kind==="admit"){
         tell(edit.decision.accept?"Заявка одобрена. Выберите участника и отправьте ему первую версию каналов.":"Заявка отклонена. Ссылка больше не действует.");
       }else if(edit.op==="grant"){
@@ -146,7 +168,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
     });
   }
   function switchChannel(id:number){
-    reset();select(id);focus(0);search("");write("");updateName("");
+    reset();select(id);focus(0);search("");updateName("");
   }
   async function move(move:Move){
     if(!channel||busy)return false;
@@ -154,7 +176,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
     try{
       if(admin){
         const {state:updated}=await accountService.rooms(profile,owner.id,{op:"edit",tag,edit:{op:"forum",channel:channel.id,move}});
-        if(move.kind==="topic"&&!move.id){focus(hosted(updated,tag).seq);write("");}
+        if(move.kind==="topic"&&!move.id){focus(hosted(updated,tag).seq);}
         if(!automatic)tell("Сохранено. Передайте обновлённую версию участникам без автодоставки.");
       }else if(peer&&stream){
         await accountService.rooms(profile,owner.id,{op:"say",tag,peer,channel:channel.id,text:"",move});
@@ -191,7 +213,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
     reset();
     void perform(async()=>{
       await accountService.rooms(profile,owner.id,{op:"say",tag,peer,channel:channel.id,text,topic:tid});
-      write("");
+      sentDraft(draft);
     });
   }
   function prepare(remove=0,connect=false){
@@ -200,7 +222,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
     void perform(async()=>{
       const reply=admin||connect?undefined:{channel:channel.id,text:remove?"":text,remove};
       const {prepared}=await accountService.rooms(profile,owner.id,{op:"prepare",tag,peer,reply,connect});
-      stage(prepared);
+      stage(prepared&&reply&&!remove?{...prepared,replyDraft:draft}:prepared);
       tell(connect?"Вы разрешаете автоматически передавать свои сообщения владельцу "+(privateGroup?"группы.":"сервера."):admin?(grant?.role==="removed"?"Будет передано уведомление об исключении.":"Подготовлены каналы для роли «"+roles[grant!.role]+"»."):
         remove?"Владелец получит запрос на удаление.":"Владелец проверит предложение перед публикацией.");
     });
@@ -226,7 +248,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
     if(!pending||!peer||(!pending.keeper&&!samePeer(peer,pending.peer)))return;
     void perform(async()=>{
       await pending.send();
-      if(!admin&&!pending.keeper)write("");
+      sentDraft(pending.replyDraft);
       stage(undefined);confirm(true);refresh();
       if(pending.keeper){tell(pending.end?"Хранение отключено.":"Обмен разрешён. Ждём подтверждения собеседника.");return;}
       tell((admin?grant?.chat!==undefined:chat)?"Автодоставка включена.":"В очереди на отправку через "+(profile==="fast"?"Yggdrasil.":"Tor."));
@@ -278,7 +300,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
         {channel&&<div className="gc-channel"><strong>#{channel.name}</strong> <small>· {layout?"Доступ по ролям":roles[channel.min]+" и выше"}</small></div>}
         {channel&&<>
           <WatchButton key={"watch"+channel.id} hub={hub} target={{id:row.person.id,tag,channel:channel.id}} feed={feed}/>
-          <ForumBar key={draftKey} channel={channel.id} feed={feed} topic={tid} choose={id=>{focus(id);search("");write("");reset();}}
+          <ForumBar key={draftKey} channel={channel.id} feed={feed} topic={tid} choose={id=>{focus(id);search("");reset();}}
             write={admin||!!stream&&!!connectable&&!paused} allow={allowedTo} disabled={busy} send={move}/>
           {!!preview?.count&&<small>До сверки с владельцем изменения участников показаны предварительно.</small>}
           {preview?.drafts.map(({actor,entry})=>{

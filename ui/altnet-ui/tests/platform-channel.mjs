@@ -34,7 +34,45 @@ try{
     await entries.filter({hasText:"Общий канал"}).waitFor();
     assert.equal(await field.inputValue(),"");
     assert.equal(await entries.filter({hasText:"Внутреннее обсуждение"}).count(),0);
+    await field.fill("Только для общего канала");
     await council.click();await entries.filter({hasText:"Внутреннее обсуждение"}).waitFor();
+    assert.equal(await field.inputValue(),"Неотправленная запись","Черновик закрытого канала");
+    await room.locator('[data-room-channel="1"]').click();
+    assert.equal(await field.inputValue(),"Только для общего канала");
+    // Удерживаем ответ после записи и набираем новый текст, в том числе такой же.
+    for(const next of ["Следующая запись","Повтор"]){
+      await field.fill("Повтор");
+      await p.evaluate(async()=>{
+        const {accountService:a}=await import("/src/core/identity/accountService.ts");
+        const original=a.rooms;
+        a.rooms=async function(...args){
+          if(args[2]?.op!=="edit"||args[2]?.edit?.op!=="post")return original.apply(this,args);
+          a.rooms=original;
+          const saved=await original.apply(this,args);
+          await new Promise(resolve=>{window.qaContinue=resolve;});
+          return saved;
+        };
+      });
+      await add.click();
+      await p.waitForFunction(()=>!!window.qaContinue);
+      await field.fill("новый");await field.fill(next);
+      await p.evaluate(()=>{window.qaContinue();delete window.qaContinue;});
+      await room.locator("[data-room-post-add]:enabled").waitFor();
+      assert.equal(await field.inputValue(),next,"Подтверждение затёрло следующий черновик");
+    }
+    await council.click();
+    assert.equal(await field.inputValue(),"Неотправленная запись");
+    await room.locator("summary").filter({hasText:"Переименовать канал"}).click();
+    const rename=room.getByLabel("Новое название канала",{exact:true});
+    await rename.fill("Закрытая встреча");
+    await rename.locator("..").getByRole("button",{name:"Сохранить"}).click();
+    await room.locator("[data-room-channel]",{hasText:"Закрытая встреча"}).waitFor();
+    assert.equal(await field.inputValue(),"Неотправленная запись");
+    await entries.filter({hasText:"Внутреннее обсуждение"}).getByRole("button",{name:"Удалить",exact:true}).click();
+    await room.getByRole("button",{name:"Удалить пустой канал"}).click();
+    await room.locator("[data-room-channel]",{hasText:"Закрытая встреча"}).waitFor({state:"detached"});
+    assert.equal(await field.inputValue(),"Повтор");
+    assert.equal(await entries.filter({hasText:"Повтор"}).count(),2);
     assert(await room.evaluate(e=>e.scrollWidth<=e.clientWidth+1),"Channel overflow "+width);
     await p.evaluate(()=>{location.hash="#section/security";});
     await p.locator("[data-security-lock]").click();

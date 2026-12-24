@@ -1,0 +1,72 @@
+import {strict as assert} from "node:assert";
+import {register} from "./qa-accounts.mjs";
+import {chromium,firefox} from "playwright";
+import {parseArgs} from "node:util";
+const {values:{url}}=parseArgs({options:{url:{type:"string"}}});
+assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
+for(const engine of [chromium,firefox]){
+  const browser=await engine.launch();
+  try{
+    const p=await browser.newPage({viewport:{width:1360,height:840},reducedMotion:"reduce"});
+    const errors=[];
+    p.setDefaultTimeout(5600);
+    p.on("pageerror",err=>errors.push(err.name));
+    await p.addInitScript(()=>{
+      localStorage.setItem("altnet.security.dismissed.v1",'["intro/anon","intro/fast"]');
+      localStorage.setItem("altnet.profile.v1","fast");
+      window.altNetSecurity={desktopAir:async op=>{if(op!=="close")throw Error("Неявный звонок");return [];}};
+      window.altNetDesktopRole="host";
+    });
+    const button=(name,root=p)=>root.getByRole("button",{name,exact:true});
+    const section=id=>p.locator('.altnet-shell[data-section="'+id+'"]').waitFor();
+    const modal=p.locator(".an-quick-sheet[open]");
+    const search=modal.getByRole("combobox");
+    const jump=async (name,viaClick=false)=>{
+      await p.keyboard.press("Control+k");
+      await search.fill(name.toUpperCase());
+      if(viaClick)await modal.getByRole("option").filter({hasText:name}).first().click();
+      else await search.press("Enter");
+      await modal.waitFor({state:"detached"});
+    };
+    await p.goto(url+"admin#section/mail");
+    await button("Открыть профиль",p.locator(".an-explore.cm-empty")).click();
+    await section("profile");await p.locator("[data-identity-state=absent]").waitFor();
+    await register(p,["Полярник"],"fast");
+    await p.locator("[data-identity-state=unlocked]").waitFor();
+    await button("Быстрый переход").click();
+    await search.fill("нет-результатов");await search.press("Enter");
+    await modal.getByText("Ничего не найдено").waitFor();
+    await button("Закрыть поиск",modal).click();
+    await modal.waitFor({state:"detached"});
+    await p.keyboard.press("Control+k");
+    await search.press("ArrowDown");await search.press("ArrowUp");
+    assert.equal(await search.getAttribute("aria-activedescendant"),"an-result-s:feed");
+    await search.press("Control+k");await modal.waitFor({state:"detached"});
+    await jump("Серверы",true);await section("servers");
+    await button("Найти сообщество").click();await section("explore");
+    await jump("Сообщения");await section("messages");
+    await button("Новая группа").click();await p.locator(".gc-new").waitFor();
+    await button("Отмена",p.locator(".gc-new")).click();
+    await button("Эфир по приглашению").click();
+    await p.locator(".pair-shell").waitFor();
+    await button("Завершить сеанс").click();
+    await p.locator(".pair-shell").waitFor({state:"detached"});
+    await jump("Полярник",true);
+    await p.locator("section[data-identity-contact]").waitFor();
+    await p.setViewportSize({width:390,height:820});
+    const menu=p.locator(".altnet-mobile-list-button");
+    if(await menu.getAttribute("aria-expanded")==="false")await menu.click();
+    await button("Закрыть меню").click({position:{x:380,y:380}});
+    assert.equal(await menu.getAttribute("aria-expanded"),"false");
+    await jump("Профиль");await section("profile");
+    await p.setViewportSize({width:1360,height:840});
+    await p.locator('.altnet-header button[title*="Tor"]').first().click();
+    await p.waitForFunction(()=>localStorage.getItem("altnet.profile.v1").includes("anon"));
+    await p.keyboard.press("Control+k");
+    await search.fill("Полярник");
+    await modal.getByText("Ничего не найдено").waitFor();
+    await search.press("Escape");await modal.waitFor({state:"detached"});
+    assert.deepEqual(errors,[]);
+    console.log(engine.name(),"Поиск, клавиатура и границы профилей");
+  }finally{await browser.close();}
+}

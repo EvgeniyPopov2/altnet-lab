@@ -111,7 +111,7 @@ export function GroupChat({hub,row,open,creating}:Common&{row?:GroupRow;creating
       <code>{row.person.fingerprint}</code><div className="cm-actions">
         <button className="cm-btn cm-primary" disabled={busy} onClick={()=>join(true)}>Принять приглашение</button>
         <button className="cm-btn" disabled={busy} onClick={()=>join(false)}>Отклонить</button>
-      </div></div>:!frozen&&!board?.offer&&<RoomChannels hub={hub} owner={owner} row={row}/>}
+      </div></div>:!frozen&&!board?.offer&&<RoomChannels key={hub.scope+row.id} hub={hub} owner={owner} row={row}/>}
     </>:<p>Группа недоступна или доступ отозван. <button className="cm-btn" onClick={()=>open("")}>К беседам</button></p>}
     {error&&<p role="alert">{error}</p>}
   </section>;

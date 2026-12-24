@@ -31,6 +31,11 @@ for(const engine of [chromium,firefox]){
     });
     const check=async fn=>page.waitForFunction(fn,undefined,{timeout:10000});
     const click=label=>page.getByRole("button",{name:label,exact:true}).first().click({timeout:5000});
+    const upload=async(button,file)=>{
+      const picker=page.waitForEvent("filechooser",{timeout:5000});
+      await button.click();
+      await (await picker).setFiles(file);
+    };
     await page.goto("https://dialog.test/");
     await check(()=>document.querySelectorAll("article").length===2).catch(async e=>{console.log((await page.locator("body").innerText()).slice(0,150));throw e;});
     assert.equal(await page.locator("blockquote").count(),1);
@@ -63,6 +68,10 @@ for(const engine of [chromium,firefox]){
     await click("Создать");
     assert.ok(await page.getByRole("button",{name:"Поделиться"}).isDisabled());
     await page.locator(".story-members input").check();
+    await click("Снять выбор");
+    assert.equal(await page.locator(".story-members input:checked").count(),0);
+    await page.getByRole("button",{name:/^Все проверенные/}).click();
+    assert.equal(await page.locator(".story-members input:checked").count(),1);
     await page.locator(".story-sheet textarea").fill("Вечер фильмов");
     await page.locator(".story-rights input").last().uncheck();
     await snap(".story-sheet","audience");
@@ -77,6 +86,11 @@ for(const engine of [chromium,firefox]){
     await page.getByLabel("Текст истории").fill("Вечер на волне");
     await page.locator(".reel-tools summary").click();
     await page.locator(".reel-picker button").nth(1).click();
+    await click("Убрать стикер");
+    assert.equal(await page.locator('.reel-picker button[aria-pressed=true]').count(),0);
+    await page.locator(".reel-picker button").nth(1).click();
+    await page.locator(".reel-swatch").nth(2).click();
+    assert.equal(await page.locator(".reel-swatch").nth(2).getAttribute("aria-pressed"),"true");
     await page.locator(".reel-tools summary").click();
     await click("Музыкальная библиотека");
     await click("Добавить в серию Полярный свет");
@@ -86,7 +100,13 @@ for(const engine of [chromium,firefox]){
     await click("Знак · Музыка");await click("Обложка · Рассвет");
     await snap(".pin-design","design");
     await click("Добавить кадр");
+    await page.getByLabel("Текст истории").fill("Удаляемая сцена");
+    await click("Удалить кадр");
+    assert.equal(await page.getByLabel("Текст истории").inputValue(),"Вечер на волне");
+    await click("Добавить кадр");
     await page.getByLabel("Текст истории").fill("Слушаем вместе");
+    await click("Предпросмотр серии");await click("Вернуться к монтажу");
+    assert.equal(await page.getByLabel("Текст истории").inputValue(),"Слушаем вместе");
     await click("Кадр левее");
     await click("Кадр правее");
     await click("Редактировать кадр 1");
@@ -146,16 +166,34 @@ for(const engine of [chromium,firefox]){
     await check(()=>document.querySelectorAll('[data-profile-card="self"] .profile-pins button').length===1);
     await click("Архив");await click("Закреплённые");
     await page.locator(".reel-history .story-row").click();
+    await click("Оформить закрепление");
+    await page.getByLabel("Название обложки").fill("Не сохранять");
+    await page.locator(".reel-history").getByRole("button",{name:"Отмена"}).click();
+    await click("Оформить закрепление");
+    assert.notEqual(await page.getByLabel("Название обложки").inputValue(),"Не сохранять");
+    await page.getByLabel("Название обложки").fill("Новая обложка");
+    await click("Сохранить обложку");
+    await click("К списку");
+    await click("Все серии");
+    await page.locator(".reel-history .story-row").click();
+    await click("Оформить закрепление");
+    assert.equal(await page.getByLabel("Название обложки").inputValue(),"Новая обложка");
+    await page.locator(".reel-history").getByRole("button",{name:"Отмена"}).click();
     await click("Открепить");
     await check(()=>document.querySelector(".reel-history")?.innerText.includes("Закрепить в архиве"));
     await click("Удалить из архива");
     await click("Подтвердить удаление");
     await check(()=>document.querySelector(".reel-history")?.innerText.includes("0 из 40"));
     await click("Музыка");
+    await click("Только избранные");
+    assert.equal(await page.getByRole("button",{name:"Послушать После дождя"}).count(),0);
+    await click("Только избранные");
     await click("Послушать После дождя");
     await check(()=>document.querySelector(".music-listen audio")?.currentTime>0);
     await snap(".story-sheet","music");
     await click("Вырезать фрагмент После дождя");
+    await click("Целиком");
+    assert.equal(await page.getByRole("slider",{name:/Начало/}).inputValue(),"0");
     await click("5 с");
     const scope=page.locator(".cut-scope");
     const rect=await scope.boundingBox();
@@ -185,6 +223,10 @@ for(const engine of [chromium,firefox]){
     await page.locator(".emoji-grid button").click();
     assert.equal(await page.locator("[data-dm-text]").inputValue(),"🚀");
     await page.locator('.emoji-tabs button[title="Эмоции"]').click();
+    const more=page.getByRole("button",{name:/^Показать ещё/});
+    const shown=await page.locator(".emoji-grid button").count();
+    await more.click();
+    assert.ok(await page.locator(".emoji-grid button").count()>shown);
     await snap(".dm-emoji","emoji");
     await page.getByLabel("Тон кожи").selectOption("3");
     await page.getByLabel("Поиск эмодзи").fill("👋");
@@ -246,7 +288,8 @@ for(const engine of [chromium,firefox]){
     await click("Очистить");
     await check(()=>document.body.innerText.includes("Очистка в очереди"));
     await page.locator(".dm-studio summary").click();
-    await page.locator('.dm-studio input[type="file"]').setInputFiles("src/screens/SiteBuilder/template-assets/animals.jpg");
+    const addSticker=page.locator(".dm-studio").getByRole("button",{name:"Добавить",exact:true});
+    await upload(addSticker,"src/screens/SiteBuilder/template-assets/animals.jpg");
     await click("Выделить объект");
     await check(()=>document.querySelector('[data-stamp-object="photo"]'));
     const photo=await page.locator(".stamp-editor canvas").evaluate(el=>{
@@ -299,6 +342,10 @@ for(const engine of [chromium,firefox]){
     await click("Любимый стикер");
     await check(()=>document.querySelector('.dm-mini button[aria-pressed=true]'));
     await click("Переименовать");
+    await page.getByLabel("Новое название набора").fill("Отмена");
+    await page.locator(".dm-pack").getByRole("button",{name:"Отмена",exact:true}).click();
+    await click("Переименовать");
+    assert.notEqual(await page.getByLabel("Новое название набора").inputValue(),"Отмена");
     await page.getByLabel("Новое название набора").fill("Космическая смена");
     await click("Сохранить");
     await check(()=>document.querySelector(".dm-pack strong")?.textContent==="Космическая смена");
@@ -307,11 +354,38 @@ for(const engine of [chromium,firefox]){
       await check(()=>document.documentElement.scrollWidth<=innerWidth);
       if(process.env.AN_SHOTS)await page.locator(".dm-custom").screenshot({path:process.env.AN_SHOTS+"/"+engine.name()+"-packs-"+width+".png"});
     }
+    await page.getByLabel("Название набора",{exact:true}).fill("Космическая смена");
+    await upload(addSticker,"src/components/identity/stickers/bitty-1.webp");
+    await click("Сохранить стикер");
+    await check(()=>document.querySelectorAll(".dm-pack img").length===2);
+    const order=()=>page.locator(".dm-pack img").evaluateAll(a=>a.map(x=>x.src.length));
+    const previous=await order();
+    assert.notEqual(previous[0],previous[1]);
+    await page.getByLabel("Сдвинуть вправо").first().click();
+    await check(()=>document.querySelector(".dm-mini button[aria-pressed=true]")?.closest(".dm-stickers>div").previousElementSibling);
+    assert.deepEqual(await order(),previous.slice().reverse());
+    await page.getByLabel("Сдвинуть влево").last().click();
+    await check(()=>!document.querySelector(".dm-mini button[aria-pressed=true]")?.closest(".dm-stickers>div").previousElementSibling);
+    assert.deepEqual(await order(),previous);
+    await click("Избранные стикеры");
+    assert.equal(await page.locator(".dm-pack img").count(),1);
+    await click("Избранные стикеры");
+    await page.locator(".dm-pack").getByRole("button",{name:"Убрать",exact:true}).last().click();
+    await page.locator(".dm-pack").getByRole("button",{name:"Удалить?",exact:true}).click();
+    await check(()=>document.querySelectorAll(".dm-pack img").length===1);
     await page.locator('.dm-custom button[title="Прикрепить стикер"]').first().click();
     await check(()=>document.querySelector("output").textContent==="sticker.png");
+    await click("Удалить набор");await click("Да, удалить весь набор");
+    await check(()=>document.querySelectorAll(".dm-pack").length===0);
     await click("GIF и анимации");
     await check(()=>[...document.querySelectorAll(".dm-shelf img")].filter(x=>x.naturalWidth>0).length===3);
     const shelf=page.locator(".dm-library");
+    await shelf.getByRole("button",{name:"GIF",exact:true}).click();
+    await page.getByLabel("Название новой анимации").fill("Орбита");
+    // У веб-стенда нет нативной проверки. Импорт должен завершиться отказом.
+    await upload(shelf.getByRole("button",{name:"Из GIF"}),"src/components/identity/motion/orbit.gif");
+    await shelf.getByRole("status").filter({hasText:"Ubuntu"}).waitFor();
+    assert.equal(await shelf.locator('[aria-label="Удалить из библиотеки"]').count(),0);
     async function movement(){
       const clips=shelf.locator(".dm-shelf");
       const first=await clips.screenshot();
@@ -356,12 +430,55 @@ for(const engine of [chromium,firefox]){
       await click("Прикрепить запись");
       await check(()=>/^(voice\.(ogg|webm)|circle\.webm)$/.test(document.querySelector("output").textContent));
     }
+    await page.evaluate(()=>{
+      const panel=document.querySelector(".dm-record");
+      const observer=new MutationObserver(()=>{
+        const video=panel.querySelector(".dm-self");
+        if(!video)return;
+        const b=panel.lastElementChild.getBoundingClientRect();
+        window.qaInitialCancel=[b.x+scrollX,b.y+scrollY];
+        observer.disconnect();
+      });
+      observer.observe(panel,{childList:true});
+    });
     await click("Кружок");
     await check(()=>document.querySelector(".dm-self")?.srcObject?.getTracks().length===2);
     const tracks=await page.evaluateHandle(()=>document.querySelector(".dm-self").srcObject.getTracks());
-    await click("Отменить");
-    assert.ok(await tracks.evaluate(list=>list.every(t=>t.readyState==="ended")));
+    const cancelRecording=page.locator(".dm-record").getByRole("button",{name:"Отменить",exact:true});
+    const shift=await page.locator(".dm-self").evaluate(async video=>{
+      const button=video.parentElement.lastElementChild;
+      const [x,y]=window.qaInitialCancel;
+      if(!video.videoWidth)await new Promise((ok,fail)=>{
+        const timeout=setTimeout(()=>fail(Error("Камера не дала первый кадр")),4000);
+        video.addEventListener("loadedmetadata",()=>{clearTimeout(timeout);ok();},{once:true});
+      });
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const end=button.getBoundingClientRect();
+      // Прокрутка окна не влияет на положение кнопки внутри панели.
+      return [Math.abs(x-end.x-scrollX),Math.abs(y-end.y-scrollY)];
+    });
+    assert.ok(shift.every(n=>n<2),"Смещение кнопки отмены "+shift);
+    await cancelRecording.click();
+    await page.locator(".dm-self").waitFor({state:"detached"});
+    await page.waitForFunction(list=>list.every(t=>t.readyState==="ended"),tracks,{timeout:1000});
     await tracks.dispose();
+    // Разрешение приходит после отмены. Приложение обязано остановить оба трека.
+    await page.evaluate(()=>{
+      const devices=navigator.mediaDevices;
+      const previous=devices.getUserMedia.bind(devices);
+      devices.getUserMedia=async constraints=>{
+        const late=await previous(constraints);
+        window.qaLateTracks=late.getTracks();
+        await new Promise(resolve=>{window.qaRelease=resolve;});
+        return late;
+      };
+    });
+    await click("Кружок");
+    await check(()=>window.qaLateTracks?.length===2);
+    await cancelRecording.click();
+    await page.evaluate(()=>window.qaRelease());
+    await check(()=>window.qaLateTracks.every(t=>t.readyState==="ended"));
+    assert.equal(await page.locator(".dm-self").count(),0);
     assert.equal(await page.locator(".dm-player").count(),0);
     assert.deepEqual(errors,[]);
     console.log(engine.name(),"queue / quote / read / sticker / search / pin / edit / local pack / mic / camera / 3 widths OK");

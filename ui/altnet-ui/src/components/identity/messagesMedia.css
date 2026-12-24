@@ -26,7 +26,10 @@
 .cf .dm-library small{display:block;line-height:1.55;margin-top:7px}
 .cf .dm-timer,.cf .dm-transport{font-variant-numeric:tabular-nums;font-size:13px}
 .cf .dm-timer:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#fd6386;margin-right:6px}
-.cf .dm-record .dm-self{transform:scaleX(-1)}
+/* Размер видеопотока становится известен после запроса камеры. Панель
+   не должна сдвигать кнопку отмены, когда приходит первый кадр. */
+.cf .dm-record:has(> .dm-self){flex:1 1 100%;width:100%;justify-content:center}
+.cf .dm-record .dm-self{transform:scaleX(-1);min-width:0}
 .cf .dm-player{display:grid;gap:6px;width:min(290px,100%);margin-block:6px}
 .cf .dm-player video,.cf .dm-record .dm-self{display:block;width:min(202px,100%);aspect-ratio:1;border:2px solid var(--an-accent);margin:auto;border-radius:50%;object-fit:cover;cursor:pointer;background:#121621}
 .cf .dm-transport{flex-wrap:nowrap}

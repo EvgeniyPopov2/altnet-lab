@@ -122,6 +122,46 @@ try{
     assert.deepEqual(errors,[]);
     await p.close();console.log(width,"отказ, сигнал, смена вкладок и остановка");
   }
+  // Отдельное окно настольного клиента. Захват и звук полностью синтетические.
+  const native=await browser.newPage({viewport:{width:390,height:840}});
+  native.setDefaultTimeout(5000);
+  await native.addInitScript(()=>{
+    localStorage.setItem("altnet.profile.v1","fast");
+    localStorage.setItem("altnet.security.dismissed.v1",'["intro/anon","intro/fast"]');
+    for(const key of ["fast","anon"])localStorage.setItem("altnet.rtc.audio.v1."+key,'{"preset":"music","aec":false}');
+    const qa=window.qaProbe={ops:[],reply:"played"};
+    window.altNetSecurity={desktopAir:async(op,target)=>{
+      qa.ops.push([op,target]);
+      if(op==="close")return [];
+      if(op==="speaker")return [{op:qa.reply}];
+      if(op==="preview")return await new Promise(resolve=>{qa.finish=resolve;});
+      throw Error("Unexpected "+op);
+    }};
+  });
+  await native.goto(url+"admin#section/av-settings");
+  const probe=native.locator(".vv-dialog[open]");
+  const press=name=>probe.getByRole("button",{name,exact:true}).click();
+  await press("Проверить динамики");
+  await native.waitForFunction(()=>window.qaProbe.ops.length===2);
+  assert.deepEqual(await native.evaluate(()=>window.qaProbe.ops),[["speaker",""],["close","test"]]);
+  await native.evaluate(()=>{window.qaProbe.reply="deviceError";});
+  await press("Проверить динамики");
+  await probe.getByText(/Проверка остановлена/).first().waitFor();
+  await press("Видео");
+  await press("Давайте проверим");
+  await native.waitForFunction(()=>!!window.qaProbe.finish);
+  await press("Отладка");
+  await native.evaluate(()=>window.qaProbe.finish([{op:"deviceError"}]));
+  await press("Сбросить обработку");
+  await native.waitForFunction(()=>JSON.parse(localStorage.getItem("altnet.rtc.audio.v1.fast")).preset==="balanced");
+  assert.equal(await native.evaluate(()=>JSON.parse(localStorage.getItem("altnet.rtc.audio.v1.anon")).preset),"music");
+  await press("Сбросить скрытые подсказки");
+  await probe.getByText("Подсказки восстановлены.").waitFor();
+  await press("Видео");
+  assert.equal(await probe.getByText(/Проверка остановлена/).count(),0);
+  await press("Закрыть");
+  assert.deepEqual(await native.evaluate(()=>window.qaProbe.ops.slice(2)),[["speaker",""],["close","test"],["preview",""],["close","test"]]);
+  await native.close();
   const blocked=await browser.newPage();
   blocked.setDefaultTimeout(5000);
   const errors=[];
