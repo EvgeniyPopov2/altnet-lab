@@ -48,7 +48,7 @@ export default function ReputationMailbox({persona,entry,entries,withdraw,monito
       if(op==="queue"&&entry)Object.assign(data,{kind:entry.kind,id:entry.id,mark:withdraw?null:entry.mark});
       const result=await accountService.mailbox(data);
       if((op==="offer"||op==="renew")&&result)setCode(result);
-      if(op==="accept")setInput("");
+      if(["accept","renew","disable","auto"].includes(op))setInput("");
       refresh();
       setNotice(op==="cardsOn"?"Обмен карточками разрешён на этом устройстве.":op==="cardsOff"?"Обмен карточками отключён.":
         op==="queue"?queuedNotice:op==="accept"?"Код проверен и сохранён.":op==="disable"?"Обмен отключён.":op==="auto"?"Вы разрешили привязку.":"Код готов. Передайте его только выбранному контакту.");

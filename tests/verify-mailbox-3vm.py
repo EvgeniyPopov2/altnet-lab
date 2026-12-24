@@ -1447,7 +1447,7 @@ def main(installed=None,nodes=nodes):
             for n in nodes:receive(n,'seen')
             result['retainedAfterRestart']=True
             wait_cards([[2,2]]*3)
-            order('node2','cards','node1')
+            order('node2','cards-off','node1')
             receive('node2','done')
             wait_cards([[2,2],[1,1],[2,2]])
             result['cardsDisabledLocally']=True

@@ -75,7 +75,7 @@ export function TransferList({compact=false,onOpen}:{compact?:boolean;onOpen?:(u
           {!damaged&&<button type="button" data-queue-toggle disabled={!s.online||s.busy}
             onClick={()=>void queue.control(paused?"run":"pause",root)}>
             {paused?<Play size={14}/>:<Pause size={14}/>}{paused?"Продолжить":s.paused?"Оставить на паузе":"Приостановить"}</button>}
-          {retry&&!paused&&!run&&<button type="button" disabled={s.busy||!s.online} title="Повторить сейчас" onClick={()=>void queue.control("run",root)}><RefreshCw size={15}/></button>}
+          {retry&&!paused&&!damaged&&!run&&<button type="button" disabled={s.busy||!s.online||s.paused||s.call||s.outside||s.budget?.blocked||resourcePause(s.resources)} title="Повторить сейчас" onClick={()=>void queue.control("run",root)}><RefreshCw size={15}/></button>}
           {!run&&index>0&&!damaged&&<button type="button" disabled={!s.online||s.busy} title="В начало очереди" data-queue-first onClick={()=>void queue.control("first",root)}><ArrowUpToLine size={15}/></button>}
           {!run&&<button type="button" disabled={s.busy||!s.online} data-queue-remove title={item.stage?"Удалить временные блоки и задание":"Убрать из очереди, сохранить закреплённые тома"} onClick={()=>void queue.control("remove",root)}><Trash2 size={15}/></button>}
         </div>
@@ -107,7 +107,11 @@ export function AddTransfer(){
     setBusy(true);setMessage("");
     try{
       const root=parseSiteRoot(address.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();
-      if(!site&&!plan){setPlan(await fetchMovie(root,queue.profile,c.signal));return;}
+      if(!site&&!plan){
+        const found=await fetchMovie(root,queue.profile,c.signal);
+        if(!c.signal.aborted)setPlan(found);
+        return;
+      }
       if(await (site?queue.control("site",root):queue.enqueue(plan!))){
         setAddress("");setPlan(undefined);setMessage("Добавлено в очередь");
       }

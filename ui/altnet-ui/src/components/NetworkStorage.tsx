@@ -52,7 +52,9 @@ export function Storage({embedded=false}:{embedded?:boolean}){
     return watchCopies(read,12000,()=>{active=false;});
   },[open,busy]);
   function invalidate(){setConfirm(false);revision.current++;setChecked(undefined);setNote("");}
+  const validSpace=[quota,reserve].every(n=>/^\d+$/.test(n)&&Number.isSafeInteger(Number(n)*gib));
   async function perform(op:"configure"|"pin"|"unpin"|"contacts"){
+    if(op==="configure"&&!validSpace)return;
     setBusy(true);setNote("");setConfirm(false);
     try{
       const value=op==="configure"?{directory,quota:Number(quota),reserve:Number(reserve)}:op==="pin"?checked:op==="contacts"?rights:undefined;
@@ -145,8 +147,9 @@ export function Storage({embedded=false}:{embedded?:boolean}){
       <label>Каталог диска или подключённого NAS <input data-fast-directory value={directory} disabled={busy || !!usage?.directory} placeholder="/mnt/altnet" onChange={e=>setDirectory(e.target.value)}/></label>
       <label>Квота, ГиБ <input data-fast-quota type="number" min="0" step="1" value={quota} onChange={e=>setQuota(e.target.value)}/></label>
       <label>Оставлять свободными, ГиБ <input data-fast-reserve type="number" min="0" step="1" value={reserve} onChange={e=>setReserve(e.target.value)}/></label>
-      <button data-fast-save disabled={busy || !directory.trim() || !quota || !reserve} onClick={()=>void perform("configure")}>Применить квоту</button>
-      <p>При нулевой квоте раздача копий выключена. Закрепляйте только публичные сайты. Их сможет запросить разрешённый пир через службу публикации Yggdrasil.</p>
+      <button data-fast-save disabled={busy || !directory.trim() || !validSpace} onClick={()=>void perform("configure")}>Применить квоту</button>
+      {!validSpace&&<small role="alert">Укажите целое неотрицательное число ГиБ для квоты и резерва.</small>}
+    <p>При нулевой квоте раздача копий выключена. Закрепляйте только публичные сайты. Их сможет запросить разрешённый пир через службу публикации Yggdrasil.</p>
       <label>Корневой CID <input value={cid} onChange={e=>{invalidate();setCid(e.target.value);}}/></label>
       <label>Файл сайта CAR <input type="file" accept=".car" onChange={e=>{invalidate();setFile(e.target.files?.[0]);}}/></label>
       <div><button disabled={busy || !file || !cid.trim() || !usage?.quota} onClick={()=>void checkFile()}>Проверить сайт</button>

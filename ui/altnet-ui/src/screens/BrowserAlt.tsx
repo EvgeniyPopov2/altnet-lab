@@ -566,23 +566,32 @@ export default function BrowserAlt({
   const [connected,setConnected]=useState(false);
   const [checking,setChecking]=useState(false);
   const [meshError,setMeshError]=useState("");
+  const meshRevision=useRef(0), meshChanging=useRef(false);
   useEffect(()=>{
     let active=true;
-    if(!winMesh){setConnected(false);setMeshError("");return;}
+    meshRevision.current++;meshChanging.current=false;
+    setConnected(false);setMeshError("");setChecking(false);
+    if(!winMesh)return;
+    let reading=false;
     const refresh=async()=>{
-      try{const ready=await winMesh("meshState");if(active)setConnected(ready);}
-      catch{if(active)setConnected(false);}
+      if(reading||meshChanging.current)return;
+      reading=true;
+      const at=meshRevision.current;
+      try{const ready=await winMesh("meshState");if(active&&at===meshRevision.current)setConnected(ready);}
+      catch{if(active&&at===meshRevision.current)setConnected(false);}
+      finally{reading=false;}
     };
     void refresh();
     const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},5000);
     return ()=>{active=false;window.clearInterval(timer);};
   },[winMesh]);
   async function toggleMesh(){
-    if(!winMesh||checking)return;
+    if(!winMesh||checking||meshChanging.current)return;
+    const at=++meshRevision.current;meshChanging.current=true;
     setChecking(true);setMeshError("");
-    try{setConnected(await winMesh(connected?"meshStop":"meshStart"));}
-    catch{setConnected(false);setMeshError("Связь не подтверждена. Проверьте вход в AltNet, адрес, ключ и доступность узла.");}
-    finally{setChecking(false);}
+    try{const ready=await winMesh(connected?"meshStop":"meshStart");if(at===meshRevision.current)setConnected(ready);}
+    catch{if(at!==meshRevision.current)return;setConnected(false);setMeshError("Связь не подтверждена. Проверьте вход в AltNet, адрес, ключ и доступность узла.");}
+    finally{if(at===meshRevision.current){meshChanging.current=false;setChecking(false);}}
   }
   const meshConfigured = privacyProfile === "fast" && (winMesh ? connected : nativeMesh || webMesh);
   useEffect(() => {

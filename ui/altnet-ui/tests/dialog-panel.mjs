@@ -289,8 +289,13 @@ for(const engine of [chromium,firefox]){
     await check(()=>document.body.innerText.includes("Очистка в очереди"));
     await page.locator(".dm-studio summary").click();
     const addSticker=page.locator(".dm-studio").getByRole("button",{name:"Добавить",exact:true});
+    const selectStickerObject=async()=>{
+      // File selection completes before the image is decoded and the editor mounts.
+      await check(()=>!!document.querySelector(".stamp-editor canvas"));
+      await page.locator(".stamp-editor").getByRole("button",{name:"Выделить объект",exact:true}).click({timeout:5000});
+    };
     await upload(addSticker,"src/screens/SiteBuilder/template-assets/animals.jpg");
-    await click("Выделить объект");
+    await selectStickerObject();
     await check(()=>document.querySelector('[data-stamp-object="photo"]'));
     const photo=await page.locator(".stamp-editor canvas").evaluate(el=>{
       const ctx=el.getContext("2d");
@@ -308,7 +313,7 @@ for(const engine of [chromium,firefox]){
       return c.toDataURL().split(",")[1];
     },Array.from(art));
     await page.locator('.dm-studio input[type="file"]').setInputFiles({name:"test.png",mimeType:"image/png",buffer:Buffer.from(composite,"base64")});
-    await click("Выделить объект");
+    await selectStickerObject();
     await check(()=>document.querySelector(".stamp-editor canvas")?.getContext("2d").getImageData(0,0,1,1).data[3]===0);
     const kept=await page.locator(".stamp-editor canvas").evaluate(el=>{
       const data=el.getContext("2d").getImageData(0,0,el.width,el.height).data;

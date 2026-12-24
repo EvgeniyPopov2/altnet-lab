@@ -27,6 +27,7 @@ export function Custody({profile,peer}:{profile:Profile;peer:Peer}){
     const c=new AbortController();
     current.current=c;
     setBusy(true);setNotice("");
+    if(op==="refresh")setOffers([]);
     try{
       const api=fileTransfer(profile,peer.id,peer.device,c.signal);
       if(op==="drop"&&row)await api.drop(row.id);
@@ -36,7 +37,6 @@ export function Custody({profile,peer}:{profile:Profile;peer:Peer}){
       }
       setHeld(await api.held());
       if(op==="refresh"){
-        setOffers([]);
         setOffers(await api.offers());
       }
     }catch{if(!c.signal.aborted)setNotice("Не удалось завершить. Проверьте соединение и место на диске.");}

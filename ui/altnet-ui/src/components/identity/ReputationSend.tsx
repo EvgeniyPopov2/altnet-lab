@@ -42,7 +42,7 @@ export default function ReputationSend({entry,contacts,onlyWithdraw=false}:Props
   }
   async function checkDelivery() {
     const current=generation.current;
-    setBusy(true);setError("");
+    setDelivery(undefined);setBusy(true);setError("");
     try {
       const result=await accountService.fastReputationDeliveryStatus(recipient,receipt);
       if(generation.current===current)setDelivery(result);

@@ -28,6 +28,14 @@ signatures = {"{file}:{line}:{column}".format(**x): x for x in audit["controls"]
 if len(signatures) != len(audit["controls"]):
     raise ValueError("Duplicate or incomplete source identifiers")
 titles = {
+    "platform-web-policy":"Вкладки, журнал, правила Tor, изоляция профилей и запоздалый ответ Yggdrasil",
+    "platform-shell":"Навигация, выбор маршрута, повтор импорта, вложения и конструктор",
+    "platform-quotas":"Проверка квоты, закрепление сайта и сбой обновления поручений",
+    "platform-queues":"Ограничения очереди, сбой поиска и отмена проверки видео",
+    "platform-trust":"Доставка оценок, сброс кода, отзыв очереди и защита от повтора",
+    "platform-persona":"Вход, смена пароля, устройства, приглашения и карточка профиля",
+    "platform-join":"Точка входа, QR подключения, проверка и отключение камеры",
+    "platform-copies":"Синхронизация, проверка копии, просмотр и отмена сохранения",
     "platform-files":"Сбой передачи, проверка копии, пауза, файлы и стикерпаки",
     "platform-stories":"Офлайн-истории, переходы, фото и монтаж звука",
     "platform-groups":"Приглашения, роли, жалобы, голосование и приватность уведомлений",

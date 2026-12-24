@@ -181,6 +181,11 @@ def action(op,msg,selector=None):
     global phase
     sel=selector or '[data-mail-'+op+']'
     phase=op+'-field'
+    if op in ('cards','cards-off'):
+        before,after=('off','on') if op=='cards' else ('on','off')
+        sel=f'[data-mail-cards={before}]:not(:disabled)'
+        phase='ready-for-'+op
+        wait(lambda:visible('[data-mail-state=paired][data-mail-phase=listening]') and visible(sel),phase,25)
     if op=='remove':
         issuer=msg['peer'].split('/')[0]
         assert len(issuer)==64 and all(c in '0123456789abcdef' for c in issuer)
@@ -274,6 +279,8 @@ def action(op,msg,selector=None):
         phase+='-invalid' if reason=='Правка о' else '-denied'
         raise ValueError()
     assert not browser.panel("return (await win.altNetSecurity.read()).sessionLocked;")
+    if op in ('cards','cards-off'):
+        wait(lambda:visible(f'[data-mail-cards={after}]:not(:disabled)'),phase,25)
     if op=='offer':
         return browser.panel("return win.document.querySelector('[data-mail-code]').value;")
     if op=='auto':
@@ -1675,11 +1682,8 @@ def run():
                         lock();locked=True;send(status='locked')
                     elif op=='login':
                         login();locked=False;send(status='ready')
-                    elif op in ('auto','offer','accept','send','disable','remove','cards'):
+                    elif op in ('auto','offer','accept','send','disable','remove','cards','cards-off'):
                         if op!='remove':select(msg['peer'])
-                        if op=='cards':
-                            wait(lambda:visible('[data-mail-state=paired][data-mail-phase=listening]') and
-                                 visible('[data-mail-cards=off]:not(:disabled)'), 'ready-for-cards', 25)
                         result=action(op,msg)
                         send(status='done',code=result)
                     else:

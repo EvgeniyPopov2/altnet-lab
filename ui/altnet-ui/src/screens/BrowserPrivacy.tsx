@@ -37,11 +37,14 @@ export function BrowserPrivacy({profile,closed,clear,open,close}:{profile:Privac
     if(native)void torWeb("read","state").then(s=>{if(live)set(s);},()=>{if(live)say("Проверьте доступ к профилю и приватный режим Tor.");});
     return ()=>{live=false;};
   },[native]);
-  function change(op:"configure"|"delete"|"stop",key:string,value?:unknown){
-    say("");
+  const [saving,setSaving]=useState(false);
+  function change(op:"configure"|"delete"|"stop",key:string,value?:string|boolean|{host:string;action:string}){
+    if(saving)return;
+    setSaving(true);say("");
     void torWeb(op,key,value).then(s=>{
+      if(key==="rule"&&op==="configure"&&typeof value==="object"&&value.action!=="default")type("");
       if(op==="stop"){clear();close();}else set(s);
-    },()=>say("Не удалось применить изменение. Проверьте, открыт ли профиль."));
+    },()=>say("Не удалось применить изменение. Проверьте, открыт ли профиль.")).finally(()=>setSaving(false));
   }
   return <dialog className="browser-menu tw-settings" ref={dialog} onClose={close} aria-label="История и приватность">
     <header><h2>История и приватность</h2><button className="browser-icon-button" aria-label="Закрыть настройки" onClick={close}><X size={18}/></button></header>
@@ -51,7 +54,7 @@ export function BrowserPrivacy({profile,closed,clear,open,close}:{profile:Privac
     {!clean&&closed.map((title,i)=><div className="tw-row" key={i}>{title}</div>)}
     <button className="tw-control" onClick={()=>{clear();done(true);}} disabled={clean}><Trash2 size={15}/>{clean?"История вкладок очищена":"Очистить историю вкладок"}</button>
     {error&&<p role="alert">{error}</p>}
-    {!native?<p>{profile==="anon"?"Управление интернет-сайтами доступно в приложении AltNet.":"Интернет-вкладки Tor недоступны в быстром профиле."}</p>:state&&<>
+    {!native?<p>{profile==="anon"?"Управление интернет-сайтами доступно в приложении AltNet.":"Интернет-вкладки Tor недоступны в быстром профиле."}</p>:state&&<fieldset disabled={saving} style={{border:0,padding:0,minWidth:0,margin:0}} aria-busy={saving}>
       <h3><Languages size={17}/> Перевод сайтов Tor</h3>
       <select aria-label="Автоперевод сайтов Tor" value={state.language} onChange={e=>change("configure","language",e.target.value)}>
         <option value="off">Только по кнопке</option><option value="ru">Автоматически на русский</option><option value="en">Автоматически на английский</option>
@@ -62,7 +65,7 @@ export function BrowserPrivacy({profile,closed,clear,open,close}:{profile:Privac
       <form onSubmit={e=>{e.preventDefault();try{
         const site=publicWebsite("https://"+host.trim());
         if(site.pathname!=="/"||site.search||site.hash)throw Error();
-        change("configure","rule",{host:site.hostname,action});type("");
+        change("configure","rule",{host:site.hostname,action});
       }catch{say("Введите домен, например example.org");}}}>
         <input aria-label="Домен" required autoComplete="off" placeholder="example.org" value={host} onChange={e=>type(e.target.value)}/>
         <select aria-label="Правило сайта" value={action} onChange={e=>choose(e.target.value)}>
@@ -85,6 +88,6 @@ export function BrowserPrivacy({profile,closed,clear,open,close}:{profile:Privac
       <h3><LockKeyhole size={17}/> Завершение сеанса</h3>
       <p>Открыто вкладок Tor из AltNet — {state.count}. Закройте их, чтобы сбросить правила, перевод и журнал. Для смены цепочек и очистки cookies используйте «Новую личность» Tor Browser.</p>
       <button className="tw-control" onClick={()=>{if(window.confirm("Закрыть вкладки Tor, открытые из AltNet, и очистить историю? Несохранённые формы будут потеряны."))change("stop","reset");}}>Закрыть вкладки Tor и сбросить сеанс</button>
-    </>}
+    </fieldset>}
   </dialog>;
 }
