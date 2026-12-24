@@ -345,7 +345,7 @@ async function changeSecurity(panel,inner,expected,next) {
   try {
     const closing=revokePrivateSession();
     voice.release();closeAir();
-    await Promise.all([closing,stopFastNode(),...Array.from(transports,async proc=>{await proc.kill();await proc.wait();})]);
+    await Promise.all([closing,stopDesktop(),stopFastNode(),...Array.from(transports,async proc=>{await proc.kill();await proc.wait();})]);
     if(!guard())throw Error("Окно закрыто");
     if(Services.appinfo.OS==="Linux"&&next.panic)pausePublication(true);
     const state=await writePolicy(prior,next.profile,next.panic,guard);
@@ -602,6 +602,74 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
 
 // Сеанс Windows принадлежит одному документу панели. URI с ключом видит
 // только нативное окно. Сайту нельзя передать адрес, порт или команду.
+
+// One short-lived subprocess per desktop call or local device test. Only
+// the authenticated application frame can request it. No arbitrary argv.
+let desktopPair=null;
+async function stopDesktop(owner=desktopPair){
+  if(!owner)return;
+  if(desktopPair===owner)desktopPair=null;
+  if(owner.stopping)return owner.stopping;
+  clearTimeout(owner.timer);
+  owner.stopping=(async()=>{
+    const proc=await owner.opening.catch(()=>null);
+    if(!proc)return;
+    const watchdog=setTimeout(()=>void proc.kill(0).catch(()=>{}),1400);
+    try{
+      try{await proc.stdin.close();}catch{await proc.kill(0).catch(()=>{});}
+      await proc.wait();
+    }finally{clearTimeout(watchdog);}
+  })().catch(error=>{securityFailed=true;notifySecurity();throw error;});
+  return owner.stopping;
+}
+async function desktopCommand(msg,arg){
+  const panel=msg.target,inner=msg.data.inner,{op,value}=arg;
+  const valid=()=>!securityBusy&&!securityFailed&&!passwordChange&&!privateSession&&
+    securityOwner(panel,inner)&&!panel.parentElement.hidden&&!readPolicy()?.panic&&readPolicy()?.profile==="fast";
+  if(!valid()||typeof value!=="string"||value.length>4096||
+     !["host","join","confirm","poll","text","call","mute","unmute","end","close","microphone","preview","speaker"].includes(op))throw Error();
+  if(!["poll","mute","end","close"].includes(op)&&(msg.data.gesture!==true||Services.focus.activeWindow!==panel.ownerDocument.defaultView))throw Error();
+  const test=["microphone","speaker","preview"].includes(op);
+  if(op==="close"){
+    if(desktopPair?.panel===panel&&desktopPair.inner===inner&&desktopPair.test===(value==="test"))await stopDesktop();
+    return [];
+  }
+  if(test||op==="host"||op==="join"){
+    if(desktopPair||fastNode||voiceBusy()||(!test&&!hasAccountRecord()))throw Error();
+    if(op==="join"&&!/^alt:\/\/air\/v1\/[A-Za-z0-9_-]{400,2400}$/.test(value))throw Error();
+    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+    const dir=Services.dirsvc.get("GreD",Ci.nsIFile).parent;
+    const exe=Services.appinfo.OS==="WINNT"?"AltNet.exe":"altnet-setup";
+    desktopPair={panel,inner,test,epoch:documentEpoch,chain:Promise.resolve(),count:0,
+      opening:Subprocess.call({command:PathUtils.join(dir.path,exe),arguments:["desktop-air"],workdir:dir.path,stderr:"pipe"})};
+  }
+  const o=desktopPair;
+  if(!o||o.panel!==panel||o.inner!==inner||o.count>=4||o.test&&!test&&op!=="poll")throw Error();
+  const guard=()=>{if(desktopPair!==o||o.epoch!==documentEpoch||!valid())throw Error();};
+  o.count++;
+  const request=o.chain.then(async()=>{
+    guard();
+    clearTimeout(o.timer);
+    o.timer=setTimeout(()=>void stopDesktop(o).catch(()=>{}),o.test?5000:12000);
+    const proc=await o.opening;
+    guard();
+    await proc.stdin.write(JSON.stringify({op,value})+"\n");
+    let line="";
+    while(!line.endsWith("\n")){
+      const part=await proc.stdout.readString();
+      if(!part||line.length+part.length>750000)throw Error();
+      line+=part;
+    }
+    guard();
+    const rows=JSON.parse(line);
+    if(!Array.isArray(rows)||rows.length>130)throw Error();
+    if(rows.some(row=>row.op==="closed"||o.test&&["played","deviceError"].includes(row.op)))await stopDesktop(o);
+    return rows;
+  });
+  o.chain=request.catch(()=>{});
+  try{return await request;}catch(error){await stopDesktop(o);throw error;}finally{o.count--;}
+}
+
 let fastNode=null;
 async function stopFastNode(owner=fastNode){
   if(!owner)return;
@@ -653,13 +721,13 @@ async function windowsMesh(panel,inner,gesture,op,arg){
   if(op==="meshState")return fastNode?.panel===panel&&fastNode.inner===inner&&fastNode.ready===true;
   if(gesture!==true||Services.focus.activeWindow!==win)throw Error();
   if(op==="meshStart"){
-    if(fastNode||!hasAccountRecord())throw Error();
+    if(fastNode||desktopPair||!hasAccountRecord())throw Error();
     const input={value:""},revision=readPolicy().revision,epoch=documentEpoch;
     if(!Services.prompt.prompt(win,"AltNet · Быстрый профиль",
-      "Вставьте адрес проверенного узла Yggdrasil 0.4 с ключом. Узел увидит ваш сетевой адрес и запросы сайтов. Сверьте ключ с владельцем по другому каналу.\n\ntls://IP:порт?key=64 шестнадцатеричных знака",input,null,{}))return false;
+      "Вставьте подписанное приглашение alt://join/v2/… или адрес доверенного узла Yggdrasil 0.4. Узлы увидят ваш сетевой адрес. Сверьте источник по другому каналу. Приглашение используется только для входа в сеть.\n\ntls://IP:порт?key=64 шестнадцатеричных знака",input,null,{}))return false;
     const peer=input.value.trim();
     if(!valid()||revision!==readPolicy().revision||epoch!==documentEpoch||fastNode||
-       !/^tls:\/\/(?:[0-9.]{7,15}|\[[0-9a-f:]{2,39}\]):[1-9]\d{0,4}\?key=[a-f0-9]{64}$/.test(peer))throw Error();
+       (!/^alt:\/\/join\/v2\/[A-Za-z0-9_-]{260,1400}$/.test(peer)&&!/^tls:\/\/(?:[0-9.]{7,15}|\[[0-9a-f:]{2,39}\]):[1-9]\d{0,4}\?key=[a-f0-9]{64}$/.test(peer)))throw Error();
     const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
     const dir=Services.dirsvc.get("GreD",Ci.nsIFile).parent;
     const o={panel,inner,revision,epoch,opening:Subprocess.call({
@@ -713,6 +781,12 @@ function bindSecurity(panel) {
       else if(Services.appinfo.OS==="WINNT" && ["meshState","meshStart","meshStop","meshCar"].includes(op)){
         reply={id,inner,ok:true,value:await windowsMesh(panel,inner,gesture,op,next)};
       }
+      else if(op==="desktopAir"){
+        reply={id,inner,ok:true,value:await desktopCommand(msg,next)};
+      }
+      else if(op==="web" && Services.appinfo.OS==="WINNT"){
+        reply={id,inner,ok:true,value:torDesk(msg,[next])[0]};
+      }
       else if(op==="torCopies" && Services.appinfo.OS==="WINNT"){
         const [value]=await torReplicaSettings(msg,[next]);
         reply={id,inner,ok:true,value};
@@ -751,7 +825,7 @@ function bindSecurity(panel) {
       else if(op==="lock"){
         closeExternalMail();
         documentEpoch++;
-        await Promise.all([cancelPasswordChange(),revokePrivateSession(),stopFastNode()]);
+        await Promise.all([cancelPasswordChange(),revokePrivateSession(),stopDesktop(),stopFastNode()]);
         if(securityFailed)throw Error("Блокировка не подтверждена");
         notifySecurity();reply={id,inner,ok:true,value:true};
       }
@@ -759,6 +833,7 @@ function bindSecurity(panel) {
     if(securityOwner(panel,inner))mm.sendAsyncMessage("AltNet:SecurityReply",reply);
   };
   const detach=msg=>{
+    if(desktopPair?.panel===panel&&(!msg||msg.data?.inner===desktopPair.inner))void stopDesktop().catch(()=>{});
     if(fastNode?.panel===panel && (!msg||msg.data?.inner===fastNode.inner))void stopFastNode().catch(()=>{});
     if(!msg||msg.data?.inner===torDesks.get(panel)?.inner)dropTorDesks(panel);
     if(externalSession?.panel===panel && (!msg || msg.data?.inner===externalSession.inner))closeExternalMail();
@@ -768,11 +843,15 @@ function bindSecurity(panel) {
     if(privateSession?.panel===panel)void revokePrivateSession().then(notifySecurity,()=>{});
   };
   const crashed=()=>detach();
+  const desktopVisibility=new panel.ownerDocument.defaultView.MutationObserver(()=>{
+    if(desktopPair?.panel===panel&&(!panel.isConnected||panel.parentElement.hidden))void stopDesktop().catch(()=>{});
+  });
+  desktopVisibility.observe(panel.parentElement,{attributes:true,attributeFilter:["hidden"]});
   panel.addEventListener("oop-browser-crashed",crashed);
   mm.addMessageListener("AltNet:Security",command);
   mm.addMessageListener("AltNet:SecurityDetach",detach);
   return ()=>{
-    securityPanels.delete(panel);detach();
+    desktopVisibility.disconnect();securityPanels.delete(panel);detach();
     panel.removeEventListener("oop-browser-crashed",crashed);
     mm.removeMessageListener("AltNet:Security",command);
     mm.removeMessageListener("AltNet:SecurityDetach",detach);
@@ -2216,6 +2295,7 @@ function hasAccountRecord() {
   const read = db.createStatement("SELECT revision FROM account_v1 WHERE slot=1");
   try { return read.executeStep(); } finally { read.finalize(); }
 }
+let windowsReaders=0;
 export function bindWindowsAccount(panel) {
   if (Services.appinfo.OS !== "WINNT") throw new Error("Неизвестная платформа");
   const mm = panel.messageManager, frame = "moz-src:///browser/components/abouttor/AccountRecordsFrame.js";
@@ -2235,6 +2315,7 @@ export function bindWindowsAccount(panel) {
   };
   const unbindSecurity=bindSecurity(panel);
   const win=panel.ownerDocument.defaultView;
+  if(!windowsReaders++)Services.mm.loadFrameScript(FRAME,true);
   const available=!!windowsMailFiles();
   if(available)mailWindows.set(win,panel);
   const canMail=msg=>msg.target===panel&&available&&mailOwner(panel);
@@ -2243,6 +2324,7 @@ export function bindWindowsAccount(panel) {
   mm.loadFrameScript(frame,true);
   return () => {
     mm.removeMessageListener("AltNet:MailAvailable",canMail);
+    if(!--windowsReaders)Services.mm.removeDelayedFrameScript(FRAME);
     if(mailWindows.get(win)===panel)mailWindows.delete(win);
     unbindSecurity();
     mm.removeMessageListener("AltNet:Account",receive);
@@ -2577,7 +2659,7 @@ function torAddress(raw){
 function ensureProxy(){
   const prefs=Services.prefs;
   if(prefs.getIntPref("network.proxy.type")!==1||prefs.getStringPref("network.proxy.socks")!=="127.0.0.1"||
-     prefs.getIntPref("network.proxy.socks_port")!==9050||prefs.getIntPref("network.proxy.socks_version")!==5||
+     prefs.getIntPref("network.proxy.socks_port")!==(Services.appinfo.OS==="WINNT"?9150:9050)||prefs.getIntPref("network.proxy.socks_version")!==5||
      !prefs.getBoolPref("network.proxy.socks_remote_dns")||prefs.getStringPref("network.proxy.ssl","")||
      prefs.getStringPref("network.proxy.http","")||prefs.getBoolPref("network.proxy.failover_direct",false)||
      prefs.getStringPref("network.proxy.no_proxies_on","").split(/[\s,]+/).some(x=>!["","localhost","127.0.0.1","::1","[::1]"].includes(x)))throw Error();
@@ -2585,7 +2667,7 @@ function ensureProxy(){
 function torDesk(msg,changes){
   const panel=msg.target,win=panel.ownerDocument.defaultView,inner=msg.data.inner;
   const valid=()=>{
-    if(Services.appinfo.OS!=="Linux"||owners.get(win)!==panel||!securityOwner(panel,inner)||
+    if((Services.appinfo.OS==="WINNT"?!securityPanels.has(panel):Services.appinfo.OS!=="Linux"||owners.get(win)!==panel)||!securityOwner(panel,inner)||
       confirmedViewerProfile()!=="anon"||passwordChange||stopping||
       (protectedRows(localDatabase())&&(!privateSession?.vault||privateSession.panel!==panel||privateSession.inner!==inner||privateSession.revision!==readPolicy().revision)))throw Error();
     ensureProxy();
@@ -2595,6 +2677,21 @@ function torDesk(msg,changes){
   if(!Array.isArray(changes)||changes.length!==1)throw Error();
   const {op,key,value}=changes[0];
   if(op!=="read"&&op!=="put"&&(msg.data.gesture!==true||Services.focus.activeWindow!==win))throw Error();
+  if(Services.appinfo.OS==="WINNT" && ["start","connect","status"].includes(op)){
+    const {TorConnect,TorConnectStage}=ChromeUtils.importESModule("moz-src:///toolkit/modules/TorConnect.sys.mjs");
+    const ready=TorConnect.enabled && TorConnect.stageName===TorConnectStage.Bootstrapped;
+    if(op==="status")return [ready];
+    if(op==="connect"||!ready){
+      const gb=win.gBrowser;
+      const tab=gb.tabs.find(t=>t.linkedBrowser.currentURI?.spec?.startsWith("about:torconnect"));
+      if(!ready){
+        if(tab)gb.selectedTab=tab;
+        else win.openTrustedLinkIn("about:torconnect","tab",{allowInheritPrincipal:false});
+      }
+      if(!panel.parentElement.hidden)win.document.getElementById("altnet-workspace-toggle")?.doCommand();
+      return [op==="connect"];
+    }
+  }
   if(torDesks.get(panel)?.inner!==inner)dropTorDesks(panel);
   if(!torDesks.has(panel)){
     if(op==="put")throw Error();

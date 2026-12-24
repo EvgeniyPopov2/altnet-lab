@@ -1,6 +1,5 @@
 /* Нативная компоновка окна. Не запускает клиент и не выбирает источник страницы.
  * Этот модуль доступен только привилегированному коду браузера. */
-const MIN_WIDTH = 800;
 const BUNDLED_ROOT = "altnet-workspace";
 const BUNDLED_PATH = "altnet-workspace-client/";
 let bundledUsers = 0;
@@ -263,7 +262,6 @@ export function createWorkspaceShell(window) {
   const panel = element("vbox", { id: "altnet-workspace", flex: "0", style: "width: 390px; min-width: 280px; max-width: 46vw; background: #111725; color: #f2efff; border-inline-end: 1px solid #343a50;" });
   const header = element("hbox", { align: "center", style: "min-height: 40px; padding: 0 10px; gap: 8px;" });
   const title = element("label", { value: "AltNet", flex: "1", style: "font-weight: 600;" });
-  const close = element("toolbarbutton", { label: "Скрыть", tooltiptext: "Скрыть рабочую область AltNet" });
   const connection = element("label", { id: "altnet-workspace-connection", value: "", style: "padding: 0 10px 6px; color: #b6c2d9; font-size: 11px;" });
   connection.hidden = true;
   const client = element("browser", { id: "altnet-workspace-client", type: "content", remote: "true", flex: "1", disableglobalhistory: "true", disablefullscreen: "true", src: "about:blank" });
@@ -283,42 +281,65 @@ export function createWorkspaceShell(window) {
     });
     actions.append(button);
   }
-  const expand = element("toolbarbutton", { id: "altnet-workspace-expand", label: "Развернуть", tooltiptext: "Развернуть AltNet на всю рабочую область" });
-  header.append(title, expand, close);
+  header.append(title);
   panel.append(header, connection, actions, client);
   root.insertBefore(panel, tabs);
   root.insertBefore(splitter, tabs);
   toolbar.insertBefore(toggle, toolbar.firstChild);
   const oldPosition = root.style.position;
   root.style.position = "relative";
-  let requestedOpen = true, destroyed = false, expanded = false;
-  const update = () => {
-    const small = window.innerWidth < MIN_WIDTH;
-    const narrow = small || expanded;
-    expand.hidden = small;
-    expand.setAttribute("aria-pressed", String(expanded));
-    expand.setAttribute("label", expanded ? "В панель" : "Развернуть");
-    expand.setAttribute("tooltiptext", expanded ? "Вернуть боковую панель AltNet" : "Развернуть AltNet на всю рабочую область");
-    const visible = requestedOpen;
-    panel.style.position = narrow ? "absolute" : "";
-    panel.style.inset = narrow ? "0" : "";
-    panel.style.zIndex = narrow ? "3" : "";
-    panel.style.width = narrow ? "auto" : "390px";
-    panel.style.maxWidth = narrow ? "none" : "46vw";
-    panel.hidden = !visible;
-    splitter.hidden = !visible || narrow;
-    toggle.setAttribute("aria-expanded", String(visible));
-    toggle.setAttribute("tooltiptext", "Показать или скрыть рабочую область AltNet");
+  // The trusted application is the primary surface. Keep native window
+  // controls, prompts and indicators. Only web mode exposes browser controls.
+  const chrome = doc.documentElement;
+  const css = doc.createElementNS("http://www.w3.org/1999/xhtml","style");
+  css.textContent = `
+    :root[altnet-platform] :is(#nav-bar,#PersonalToolbar,#tabbrowser-tabs,
+      #TabsToolbar > .toolbar-items,#TabsToolbar .titlebar-spacer,
+      #sidebar-main,#sidebar-box,#sidebar-splitter,#vertical-tabs,
+      #alltabs-button,#firefox-view-button,#toolbar-menubar:not([inactive])) {display:none!important}
+    :root[altnet-platform] #TabsToolbar {min-height:32px!important;background:#181c20!important;-moz-window-dragging:drag}
+    :root[altnet-platform] #TabsToolbar::before {content:"AltNet";color:#c6ed91;font:600 13px system-ui;
+      padding:0 16px;flex:1;align-self:center;letter-spacing:.3px}
+    :root[altnet-platform] .titlebar-buttonbox-container {-moz-window-dragging:no-drag}
+    :root[altnet-platform] #tabbrowser-tabbox {visibility:hidden!important}
+    #altnet-workspace-toggle {padding-inline:9px!important;color:inherit}
+    #altnet-workspace-toggle .toolbarbutton-text {display:flex!important;font-weight:600}
+  `;
+  chrome.append(css);
+  header.hidden=true;
+  splitter.hidden=true;
+  toggle.setAttribute("label","← AltNet");
+  toggle.setAttribute("tooltiptext","Вернуться в AltNet");
+  let requestedOpen=true,destroyed=false;
+  const update=()=>{
+    if(destroyed)return;
+    chrome.toggleAttribute("altnet-platform",requestedOpen);
+    panel.style.cssText="position:absolute;inset:0;z-index:3;max-width:none;min-width:0;background:#181c20;color:#eff4ed";
+    panel.hidden=!requestedOpen;
+    toggle.setAttribute("aria-expanded",String(requestedOpen));
   };
-  const onToggle = () => { requestedOpen = !requestedOpen; expanded = false; update(); };
-  const onClose = () => { requestedOpen = false; expanded = false; update(); };
-  const onExpand = () => { expanded = !expanded; update(); };
-  const onSelect = () => { if (expanded) { expanded = false; update(); } };
-  expand.addEventListener("command", onExpand);
-  window.gBrowser?.tabContainer?.addEventListener("TabSelect", onSelect);
-  toggle.addEventListener("command", onToggle);
-  close.addEventListener("command", onClose);
-  window.addEventListener("resize", update);
+  const onToggle=()=>{
+    requestedOpen=!requestedOpen;
+    update();
+    (requestedOpen?client:window.gBrowser?.selectedBrowser)?.focus();
+  };
+  const onSelect=()=>{
+    // Opening a background tab never moves the user out of AltNet.
+    const spec=window.gBrowser?.selectedBrowser?.currentURI?.spec;
+    if(requestedOpen&&spec?.startsWith("resource://altnet-workspace/index.html#altnet-open?")){
+      requestedOpen=false;update();
+    }
+  };
+  const onKey=e=>{
+    if(!e.isTrusted||!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return;
+    if(requestedOpen&&["l","t"].includes(e.key.toLowerCase())){
+      // The application owns its shortcuts. Never focus a hidden location bar.
+      if(e.key.toLowerCase()==="l")e.preventDefault();
+    }
+  };
+  window.gBrowser?.tabContainer?.addEventListener("TabSelect",onSelect);
+  toggle.addEventListener("command",onToggle);
+  window.addEventListener("keydown",onKey,true);
   update();
   return Object.freeze({
     // Источник может назначать только вызывающий привилегированный код после проверки.
@@ -338,11 +359,10 @@ export function createWorkspaceShell(window) {
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      window.removeEventListener("resize", update);
+      window.removeEventListener("keydown",onKey,true);
+      chrome.removeAttribute("altnet-platform");css.remove();
       root.style.position = oldPosition;
       toggle.removeEventListener("command", onToggle);
-      close.removeEventListener("command", onClose);
-      expand.removeEventListener("command", onExpand);
       window.gBrowser?.tabContainer?.removeEventListener("TabSelect", onSelect);
       toggle.remove(); splitter.remove(); panel.remove();
     },

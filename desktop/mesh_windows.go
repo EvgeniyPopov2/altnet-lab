@@ -65,6 +65,7 @@ func meshKey(uri string) (ed25519.PublicKey, error) {
 type meshLink struct {
 	node          *core.Core
 	pin           ed25519.PublicKey
+	port          uint16
 	local, remote net.IP
 	stack         *stack.Stack
 	replies       chan []byte
@@ -72,6 +73,12 @@ type meshLink struct {
 }
 
 func openMesh(l location, uri string) (*meshLink, error) {
+	return openMeshFor(l, uri, carPort)
+}
+func openMeshFor(l location, uri string, port uint16) (*meshLink, error) {
+	if port != carPort && port != airPairPort {
+		return nil, invalid
+	}
 	pin, e := meshKey(uri)
 	if e != nil {
 		return nil, invalid
@@ -86,7 +93,7 @@ func openMesh(l location, uri string) (*meshLink, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ip6.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol}})
-	m := &meshLink{node: node, pin: pin, local: node.Address(), remote: net.IP(address.AddrForKey(pin)[:]), stack: s, replies: make(chan []byte, 4), cancel: cancel}
+	m := &meshLink{node: node, port: port, pin: pin, local: node.Address(), remote: net.IP(address.AddrForKey(pin)[:]), stack: s, replies: make(chan []byte, 4), cancel: cancel}
 	nic := channel.New(64, 1280, "")
 	addr := tcpip.ProtocolAddress{Protocol: ip6.ProtocolNumber, AddressWithPrefix: tcpip.AddrFromSlice(m.local).WithPrefix()}
 	if s.CreateNIC(1, nic) != nil || s.AddProtocolAddress(1, addr, stack.AddressProperties{}) != nil {
@@ -120,7 +127,7 @@ func (m *meshLink) receive(ctx context.Context, nic *channel.Endpoint) {
 				}
 			}
 		case 6:
-			if binary.BigEndian.Uint16(buf[40:]) != carPort {
+			if binary.BigEndian.Uint16(buf[40:]) != m.port {
 				continue
 			}
 			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(bytes.Clone(buf[:n]))})
@@ -137,7 +144,7 @@ func (m *meshLink) send(ctx context.Context, nic *channel.Endpoint) {
 		}
 		view := pkt.ToView()
 		b := view.AsSlice()
-		if len(b) >= 60 && b[6] == 6 && bytes.Equal(b[24:40], m.remote) && binary.BigEndian.Uint16(b[42:]) == carPort {
+		if len(b) >= 60 && b[6] == 6 && bytes.Equal(b[24:40], m.remote) && binary.BigEndian.Uint16(b[42:]) == m.port {
 			_, _ = m.node.WriteTo(b, iwt.Addr(m.pin))
 		}
 		view.Release()
@@ -233,19 +240,16 @@ func sessionCommand(l location) error {
 		return invalid
 	}
 	scan := bufio.NewScanner(os.Stdin)
-	scan.Buffer(make([]byte, 256), 256)
+	scan.Buffer(make([]byte, 1536), 1536)
 	if !scan.Scan() || !strings.HasPrefix(scan.Text(), "fast ") {
 		return invalid
 	}
-	m, e := openMesh(l, scan.Text()[5:])
+	m, e := connectEntry(l, scan.Text()[5:])
 	if e != nil {
 		return invalid
 	}
 	defer m.close()
 	send := func(n int) error { return binary.Write(os.Stdout, binary.BigEndian, uint32(n)) }
-	if !m.probe(18 * time.Second) {
-		return invalid
-	}
 	if send(1) != nil {
 		return invalid
 	}

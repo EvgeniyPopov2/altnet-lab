@@ -74,10 +74,16 @@ if (!this.altNetAccountFrameLoaded) {
         Cu.exportFunction(cid=>call("contactCar",undefined,cid,true),policy,{defineAs:"contactCar"});
       }
     }
+    Cu.exportFunction((op,value)=>{
+      if(typeof op!=="string"||op.length>16||typeof value!=="string"||value.length>4096)throw new win.Error("Команда недоступна");
+      return call("desktopAir",undefined,{op,value},true);
+    },policy,{defineAs:"desktopAir"});
+    Object.defineProperty(page,"altNetDesktopRole",{value:Services.appinfo.OS==="WINNT"?"guest":"host",configurable:false});
     Cu.exportFunction(()=>call("lock",undefined,undefined,true),policy,{defineAs:"lock"});
     Object.defineProperty(page,"altNetSecurity",{value:policy,configurable:false});
     win.addEventListener("pagehide",()=>sendAsyncMessage("AltNet:SecurityDetach",{inner}),{once:true});
     if(Services.appinfo.OS!=="WINNT")return;
+    Cu.exportFunction((op,key,value)=>call("web",undefined,{op,key,value:value && typeof value==="object"?Cu.waiveXrays(value):value},true),policy,{defineAs:"torWeb"});
     Cu.exportFunction((op,cid)=>{
       if(!["meshState","meshStart","meshStop","meshCar"].includes(op)||
           op==="meshCar" && (typeof cid!=="string"||cid.length!==59))throw new win.Error("Команда недоступна");

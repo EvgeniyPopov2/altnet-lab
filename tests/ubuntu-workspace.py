@@ -900,9 +900,9 @@ def publish_site(root, title=None):
                 raise
         if title: browser.panel("""win.localStorage.setItem('altnet.sitebuilder.v1',JSON.stringify({title:args[0],blocks:[
           {id:'head',type:'h1',text:args[0]}]}));return true;""",title)
-        if not browser.panel("return [...win.document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Браузер .alt')"):
+        if not browser.panel("return [...win.document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Браузер')"):
             button("Ещё")
-        button("Браузер .alt")
+        button("Браузер")
         button("Создать сайт")
         button("Раздача через Tor")
         if title: button("Опубликовать через Yggdrasil и Tor")

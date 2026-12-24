@@ -1,0 +1,21 @@
+.pair-shell{--air:var(--an-accent,#c4ec95);display:flex;flex-direction:column;gap:14px;height:100%;box-sizing:border-box;margin:auto;max-width:950px;padding:clamp(8px,2vw,24px);overflow:auto;font-size:14px}
+.pair-shell :is(header,form,button),.pair-controls{display:flex;align-items:center;gap:10px}
+.pair-shell header{border-bottom:1px solid #838c933b;padding-bottom:14px}
+.pair-shell header>div,.pair-shell input{flex:1}
+.pair-shell h2,.pair-shell h3{font-size:18px;font-weight:650;line-height:1.35}
+.pair-shell small,.pair-shell p{color:var(--an-muted,#b6c0cb);line-height:1.55}
+.pair-shell button,.pair-mark{padding:10px 14px;border:1px solid #85919c47;border-radius:12px;font-weight:600;justify-content:center;transition:background .16s}
+.pair-shell button:hover{background:#84939828}
+.pair-shell button:disabled{background:#445043;color:#dae4d5;cursor:default}
+.pair-shell svg{width:18px;height:18px}
+.pair-mark{padding:12px;color:var(--air);background:#82976c24;clip-path:polygon(25% 0,75% 0,100% 25%,100% 75%,75% 100%,25% 100%,0 75%,0 25%)}
+.pair-shell button.pair-accent{background:var(--air);color:#152218}
+.pair-start{margin:auto;display:grid;gap:16px;justify-items:center;max-width:470px;text-align:center;padding:12px;gap:12px}
+.pair-code{letter-spacing:.13em;font-size:clamp(24px,5vw,36px);font-variant-numeric:tabular-nums;color:var(--air)}
+.pair-shell :is(input,textarea){width:100%;min-width:0;background:#8694a110;color:inherit;border:1px solid #87909a52;border-radius:12px;padding:12px;resize:none}
+.pair-controls{flex-wrap:wrap}
+.pair-chat{flex:1;overflow:auto;min-height:110px;display:flex;flex-direction:column;gap:7px;align-items:start}
+.pair-chat>div:not(:empty){border-radius:15px 15px 15px 4px;max-width:min(74%,560px);padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere;background:#84939822}
+.pair-chat>div.pair-mine{align-self:flex-end;background:color-mix(in srgb,var(--air) 17%,transparent);border-radius:15px 15px 4px 15px}
+.pair-mine span{display:inline-block;margin-left:12px;color:var(--air);vertical-align:middle}
+.pair-chat svg{width:14px;height:14px}

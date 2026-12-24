@@ -26,7 +26,7 @@ def test(browser,relay):
         Services.focus.activeWindow===w,ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs").PrivateBrowsingUtils.isWindowPrivate(w),
         Services.prefs.getBoolPref("network.proxy.failover_direct",false),Services.prefs.getStringPref("network.proxy.no_proxies_on","")];"""),
               browser.panel("return win.document.querySelector('.tw-settings [role=alert],.tw-visit [role=alert]')?.innerText;"),flush=True)
-    tap(".altnet-reader-launch")
+    tap("[data-platform-browser]")
     wait(lambda:browser.panel("return !!win.document.querySelector('.bd-grid')"),"начало",22)
     try:
         assert browser.panel("""try{await win.altNetRecords.batch('tor-sites',Cu.cloneInto([{op:'start',key:'https://example.org/'}],content));return false;}catch{return true;}""")

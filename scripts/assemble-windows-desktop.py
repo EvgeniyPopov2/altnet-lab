@@ -43,6 +43,8 @@ def build(archive, dist, output, mail_tor, seed):
     if not (target / "firefox.exe").is_file():
         raise ValueError("Нет исполняемого файла")
     shared["add_workspace"](target, output, assets, {}, mail_tor, seed)
+    devices = Path(__file__).resolve().parents[1] / "desktop/devices/build.py"
+    runpy.run_path(str(devices))["build"](target / "AltNetDevices.exe")
     with zipfile.ZipFile(target / "omni.ja") as z:
         if z.testzip() is not None or "altnet-native/installed.json" in z.namelist():
             raise ValueError("Проверка окна не пройдена")

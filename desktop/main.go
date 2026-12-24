@@ -19,6 +19,12 @@ func run() error {
 	}
 	args := os.Args[1:]
 	installed := strings.EqualFold(filepath.Clean(self), filepath.Join(l.app, launcher)) || strings.EqualFold(filepath.Clean(self), filepath.Join(l.base, launcher))
+	if installed && len(args) == 1 && args[0] == "desktop-air" {
+		if err := verifyAir(l); err != nil {
+			return err
+		}
+		return desktopAir(l, os.Stdin, os.Stdout)
+	}
 	if installed && len(args) == 1 && args[0] == "fast-session" {
 		return sessionCommand(l)
 	}

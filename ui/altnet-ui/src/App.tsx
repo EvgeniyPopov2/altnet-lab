@@ -1,3 +1,4 @@
+import DesktopAir from "./components/rtc/DesktopAir";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import "./index.css";
@@ -99,11 +100,12 @@ const RailBtn = ({
   onClick: () => void;
 }) => (
   <button
-    title={label}
-    aria-label={label}
+    title={label==="Браузер"?"Открыть браузер":label==="Почта"?"Открыть почту":label}
+    aria-label={label==="Браузер"?"Браузер .alt":label}
     aria-current={active ? "page" : undefined}
     onClick={onClick}
     className="an-rail-link"
+    data-platform-browser={label==="Браузер"?true:undefined}
     type="button"
   >
     <Icon size={20} aria-hidden="true"/><span>{label}</span>
@@ -163,6 +165,7 @@ export default function App() {
   const [backup,setBackup] = useState<RecoveryKit|null>(null);
   const [invitation,setInvitation] = useState({value:"",sequence:0});
   const lastAccountState = useRef(account.status);
+  const [pair,setPair] = useState(false);
   const [trustedDmId,setTrustedDmId] = useState<string|null>(null);
   const trusted = account.profiles?.[profile].contacts;
   const trustedDm = trusted?.find(contact=>contact.id===trustedDmId);
@@ -252,6 +255,8 @@ export default function App() {
 
   // === Паника (локальный fail-closed режим) ===
   const [panic, setPanic] = usePanicMode();
+  const canPair=!!window.altNetSecurity?.desktopAir&&profile==="fast"&&!panic&&account.status==="unlocked";
+  useEffect(()=>{if(!canPair||section!=="messages"||siteSurface!==null||trustedDmId)setPair(false);},[canPair,section,siteSurface,trustedDmId]);
 
   const available=!panic && account.status==="unlocked";
   const dmList=available ? (trusted??[]).map(person=>({
@@ -551,7 +556,7 @@ export default function App() {
             <RailBtn icon={Layers3} label="Серверы" active={section === "servers"} onClick={openServers} />
             <RailBtn icon={Clapperboard} label="Видео" active={section === "video"} onClick={() => openVideo()} />
             <RailBtn icon={Compass} label="Путешествия" active={section === "explore"} onClick={openExplore} />
-            <RailBtn icon={Globe2} label="Браузер .alt" onClick={() => openBrowser()} />
+            <RailBtn icon={Globe2} label="Браузер" onClick={() => openBrowser()} />
             <RailBtn icon={MailIcon} label="Почта" active={section === "mail"} onClick={openMail} />
             <RailBtn icon={Star} label="Репутация" active={section === "reputation"} onClick={openReputation} />
             <RailBtn icon={ShieldCheck} label="Безопасность" active={section === "security"} onClick={openSecurityCenter} />
@@ -574,6 +579,7 @@ export default function App() {
               />
             </div>
             <div className="flex-1 overflow-y-auto space-y-1 pr-1">
+              {canPair&&<button type="button" className="cm-btn cm-primary" onClick={()=>{setTrustedDmId(null);setPair(true);setMobilePanelOpen(false);}}>Эфир по приглашению</button>}
               {!!communities.owner&&<GroupRail hub={communities} rows={groupList} selection={groupKey} open={openGroup} query={dmSearch}/>}
               {!panic&&trusted&&account.status==="unlocked"&&<DialogList key={profile+account.profiles?.[profile].id} profile={profile} contacts={trusted} search={dmSearch}>
                 {(person,subtitle)=><ListItem key={person.id} person={person} title={person.displayName} subtitle={subtitle} active={trustedDmId===person.id}
@@ -660,12 +666,6 @@ export default function App() {
           </div>
 
           <div className="altnet-header-actions flex items-center gap-2">
-            {(
-              <button type="button" className="altnet-reader-launch" aria-label="Открыть браузер"
-                title="Открыть браузер" onClick={event => openBrowser(event.currentTarget)}>
-                <Globe2 size={17} aria-hidden="true" /> <span>Браузер</span>
-              </button>
-            )}
             <DownloadButton key={profile}/>
             {panicPill}
             {profileSwitch}
@@ -678,18 +678,6 @@ export default function App() {
               type="button"
             >
               <Search size={17} aria-hidden="true" /><span>⌘K / Ctrl+K</span>
-            </button>
-
-            <button
-              className={`altnet-header-tool px-3 py-1.5 rounded-full text-sm ${
-                section === "mail" ? "bg-indigo-600/30 hover:bg-indigo-600/40" : "bg-white/10 hover:bg-white/20"
-              }`}
-              type="button"
-              onClick={openMail}
-              title="Открыть почту"
-              aria-label="Открыть почту"
-            >
-              <MailIcon size={17} aria-hidden="true" /><span>Почта</span>
             </button>
 
           </div>
@@ -727,7 +715,8 @@ export default function App() {
 
               {section === "messages" && !panic && trustedDm && <div className="an-preferences"><VerifiedContact key={profile+trustedDm.id} contact={trustedDm} profile={profile} onOpenSite={openSharedSite}/></div>}
               {section==="messages"&&groupKey&&<GroupChat key={groupPrefix+groupKey} hub={communities} row={group} creating={groupKey==="new"} open={openGroup}/>}
-              {section==="messages" && (panic||(!trustedDm&&!groupKey)) &&
+              {section==="messages"&&canPair&&pair&&!trustedDmId&&siteSurface===null&&<DesktopAir close={()=>setPair(false)}/>}
+              {section==="messages" && (!canPair||!pair) && (panic||(!trustedDm&&!groupKey)) &&
                 <div className="an-explore cm-empty" data-dialog-empty>
                   <h1>{panic?"Беседы приостановлены":dmList.length||groupList.length?"Выберите беседу":"Ваши беседы"}</h1>
                   <p>{panic?"Проверьте режим паники в центре безопасности.":!available?"Откройте профиль для переписки.":"Добавьте контакт по приглашению или откройте группу из списка."}</p>
@@ -845,7 +834,7 @@ export default function App() {
       <QuickSwitcher open={qsOpen} onClose={() => setQsOpen(false)} items={qsItems} />
 
       {/* Security Coach popover */}
-      <SecurityCoachHost reading={siteSurface==="browser"} />
+      <SecurityCoachHost reading={siteSurface==="browser"||pair||voiceVideoOpen} />
 
       {/* Voice & Video Settings */}
       <VoiceVideoSettingsModal key={profile+account.status+panic} open={voiceVideoOpen} profile={profile} onClose={() => setVoiceVideoOpen(false)} />

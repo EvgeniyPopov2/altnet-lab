@@ -1,3 +1,4 @@
+import {useNativeTest} from "./useNativeTest";
 import SoundPreview from "./SoundPreview";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -184,8 +185,10 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
   const [testing, setTesting] = useState(false);
   const monitorAudioRef = useRef<HTMLAudioElement | null>(null);
   const media = useMediaDevices(open);
-  const micTest = useMicTest({
-    active: open && tab === "voice" && testing,
+  const probe=useNativeTest(open&&profile==="fast",tab);
+  const supported=profile==="fast"&&(probe.native||media.supported);
+  const micWeb = useMicTest({
+    active: !probe.native && profile==="fast" && open && tab === "voice" && testing,
     inputDeviceId: vv.inputDeviceId,
     outputDeviceId: vv.outputDeviceId,
     micVolumePct: vv.micVolume,
@@ -205,12 +208,13 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
   const [videoTesting, setVideoTesting] = useState(false);
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
 
-  const camPreview = useCameraPreview({
-    active: open && tab === "video" && videoTesting && profile === "fast",
+  const micTest=probe.native?{...micWeb,running:probe.mode==="microphone",level:probe.level,speaking:probe.level>.03,clipped:probe.level>.95,error:probe.error}:micWeb;
+  const webPreview = useCameraPreview({
+    active: !probe.native && open && tab === "video" && videoTesting && profile === "fast",
     deviceId: vv.cameraDeviceId,
     videoElRef: videoPreviewRef,
   });
-  void camPreview;
+  const camPreview=probe.native?{running:!!probe.image,error:probe.error}:webPreview;
   const refreshDevices = media.refresh;
   // После выдачи разрешения на микрофон браузер начинает раскрывать реальные label устройств.
   // Освежаем список, чтобы селекты не оставались "Микрофон 1/2".
@@ -313,6 +317,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
       </nav>
       <div key={tab} className="vv-content" aria-label={tabTitle(tab)}>
                 {(saveError||audioError)&&<p role="alert">Настройки устройства не сохранены. Проверьте доступ к локальному хранилищу.</p>}
+                {tab==="voice" && profile!=="fast" && <p role="status">Для проверки микрофона выберите быстрый профиль. В анонимном профиле захват выключен.</p>}
                 {tab === "voice" && (
                   <div className="space-y-6">
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -392,24 +397,26 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                           <div className="text-sm font-semibold text-white/85">Проверка микрофона</div>
                           <div className="mt-0.5 text-[11px] text-white/50">
                             Показывает уровень звука с микрофона на этом устройстве.
+                            {probe.native&&<span className="block mt-1">Используется системное устройство. Звук остаётся на компьютере.</span>}
                             {!media.hasRealLabels && " Названия устройств появятся после разрешения на микрофон."}
                           </div>
 
                           {media.error && <div className="mt-1 text-[11px] text-amber-200">Устройства: {media.error}</div>}
+                          {probe.native&&<button type="button" className="cm-btn" disabled={!supported||!!probe.mode} onClick={()=>void probe.toggle("speaker")}>Проверить динамики</button>}
                           {micTest.error && <div className="mt-1 text-[11px] text-red-200">Микрофон: {micTest.error}</div>}
                         </div>
 
                         <button
                           type="button"
-                          disabled={!media.supported}
+                          disabled={!supported}
                           className={[
                             "rounded-lg px-3 py-2 text-sm font-semibold text-white",
-                            !media.supported ? "cursor-not-allowed bg-white/10 text-white/40" : "bg-indigo-600 hover:bg-indigo-500",
+                            !supported ? "cursor-not-allowed bg-white/10 text-white/40" : "bg-indigo-600 hover:bg-indigo-500",
                           ].join(" ")}
-                          onClick={() => setTesting((v) => !v)}
-                          title={!media.supported ? "getUserMedia/enumerateDevices недоступны" : testing ? "Остановить" : "Начать"}
+                          onClick={() => probe.native?void probe.toggle("microphone"):setTesting((v) => !v)}
+                          title={!supported ? "getUserMedia/enumerateDevices недоступны" : (probe.native?probe.mode==="microphone":testing) ? "Остановить" : "Начать"}
                         >
-                          {testing ? "Остановить" : "Давайте проверим"}
+                          {(probe.native?probe.mode==="microphone":testing) ? "Остановить" : "Давайте проверим"}
                         </button>
                       </div>
 
@@ -617,7 +624,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                       <select
                         aria-label="Устройство видео"
                         value={vv.cameraDeviceId}
-                        disabled={!media.supported}
+                        disabled={!media.supported||probe.native}
                         onChange={(e) => patchVv({ cameraDeviceId: e.target.value })}
 
 
@@ -641,7 +648,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                           <div className="text-sm font-semibold text-white/85">Проверка видео</div>
                           <div className="mt-0.5 text-[11px] text-white/50">
                             Изображение с камеры появится здесь после запуска проверки.
-                            {!media.hasRealLabels && " Названия камер могут появиться после разрешения на камеру/микрофон."}
+                            {probe.native?" Камера по умолчанию. Сайты не получат доступ.":!media.hasRealLabels && " Названия камер могут появиться после разрешения на камеру/микрофон."}
                           </div>
                         </div>
 
@@ -649,19 +656,19 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                           type="button"
                           className={[
                             "rounded-lg px-3 py-2 text-sm font-semibold text-white transition",
-                            !media.supported
+                            !supported
                               ? "cursor-not-allowed bg-white/10 text-white/40"
                               : "bg-indigo-600 hover:bg-indigo-500",
                           ].join(" ")}
-                          disabled={!media.supported}
-                          onClick={() => setVideoTesting((v) => !v)}
+                          disabled={!supported}
+                          onClick={() => probe.native?void probe.toggle("preview"):setVideoTesting((v) => !v)}
                           title={
-                            !media.supported
+                            !supported
                               ? "getUserMedia/enumerateDevices недоступны"
-                              : videoTesting ? "Остановить" : "Начать"
+                              : (probe.native?probe.mode==="preview":videoTesting) ? "Остановить" : "Начать"
                           }
                         >
-                          {videoTesting ? "Остановить" : "Давайте проверим"}
+                          {(probe.native?probe.mode==="preview":videoTesting) ? "Остановить" : "Давайте проверим"}
                         </button>
                       </div>
 
@@ -689,9 +696,10 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                           autoPlay
                         />
 
+                        {probe.image&&<img className="absolute inset-0 w-full h-full object-contain" src={probe.image} alt="Локальная проверка камеры"/>}
                         {!camPreview.running && (
                           <div className="absolute inset-0 flex items-center justify-center px-4 text-center text-sm text-white/50">
-                            {videoTesting ? "Запускаем камеру…" : "Запустите проверку, чтобы увидеть изображение"}
+                            {(videoTesting||probe.mode==="preview") ? "Запускаем камеру…" : "Запустите проверку, чтобы увидеть изображение"}
                           </div>
                         )}
                       </div>

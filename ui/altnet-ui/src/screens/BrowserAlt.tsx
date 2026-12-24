@@ -671,7 +671,7 @@ export default function BrowserAlt({
           downloads={()=>showDownloads(true)} bookmarks={()=>setBookmarksOpen(true)} discover={onDiscover}/>
         {winMesh && <section className="browser-integration" aria-label="Быстрая сеть Windows">
           <div><strong>Yggdrasil · {checking?"Проверяем связь":connected?"Узел отвечает":"Нет подключения"}</strong>
-            <p role="status">{meshError || (connected?"Введите ipfs://CID и выберите получение через Yggdrasil. При блокировке приложения связь закроется.":"Для открытия сайтов по CID нужен адрес доверенного узла с его ключом. Настройки сети Windows останутся прежними.")}</p>
+            <p role="status">{meshError || (connected?"Введите ipfs://CID и выберите получение через Yggdrasil. При блокировке приложения связь закроется.":"Вставьте приглашение alt://join/v2/… или адрес узла с ключом. AltNet проверит подпись и подберёт доступную точку. Настройки сети Windows останутся прежними.")}</p>
           </div>
           <button type="button" disabled={checking} onClick={()=>void toggleMesh()}>{checking?"Подождите…":connected?"Отключить":"Подключить узел"}</button>
         </section>}
@@ -751,9 +751,10 @@ export default function BrowserAlt({
         <section className="browser-integration" aria-label="Браузер AltNet">
           <div>
             <strong>Нативный браузер AltNet</strong>
-            <p>Вкладки клиента открывают локальные сайты Alt и проверенные копии IPFS. Ссылки на медиасервисы открываются по вашему нажатию при доступном системном Tor в клиенте Ubuntu.</p>
+            <p>Вкладки клиента открывают локальные сайты Alt и проверенные копии IPFS. Для обычных сайтов выберите анонимный профиль и подключите Tor. Вернуться к разделам можно кнопкой «← AltNet».</p>
             {standaloneStatus && <p role="status">{standaloneStatus}</p>}
           </div>
+          {window.altNetSecurity?.torWeb && privacyProfile==="anon" && <button type="button" onClick={()=>void window.altNetSecurity?.torWeb?.("connect","").catch(()=>setNavigationError("Проверьте приватный режим и настройки Tor. Прямой выход отключён."))}>Вкладки и подключение Tor</button>}
           {standaloneAvailable && <button type="button" disabled={privacyProfile !== "anon" || standaloneStarting} onClick={() => void openStandaloneBrowser()}>
             {standaloneStarting ? "Запускаем…" : "Открыть отдельное окно"}
           </button>}

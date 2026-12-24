@@ -12,10 +12,11 @@ export function publicWebsite(raw:string){
      url.href.length>2048||url.username||url.password||url.port)throw Error();
   return url;
 }
-export async function torWeb(op:"read"|"start"|"delete"|"configure"|"stop",key:string,value?:unknown){
+export async function torWeb(op:"put"|"read"|"start"|"delete"|"configure"|"stop",key:string,value?:unknown){
   const api=workspaceRecords();
-  if(!api?.linuxSites)throw Error();
-  const [result]=await api.batch("tor-sites",[{op,key,value}]);
+  const win=window.altNetSecurity?.torWeb;
+  if(!api?.linuxSites&&!win)throw Error();
+  const result=win?await win(op,key,value):(await api!.batch("tor-sites",[{op,key,value}]))[0];
   if(op==="start"||op==="stop"){if(result!==true)throw Error();return;}
   return result as WebState;
 }
@@ -33,7 +34,7 @@ export async function translateArticle(rows:string[],target:Language,signal:Abor
 export function bindTorReader(){
   if(window.location.protocol!=="resource:"||window.location.hostname!=="altnet-workspace")return;
   const api=window.altNetRecords;
-  if(!api?.linuxSites)return;
+  if(!api?.linuxSites&&!window.altNetSecurity?.torWeb)return;
   let controller:AbortController|undefined;
   const cancel=()=>{controller?.abort();controller=undefined;};
   const start=(event:Event)=>{
@@ -44,7 +45,7 @@ export function bindTorReader(){
     const {signal}=controller;
     void translateArticle(rows,lang,AbortSignal.any([signal,AbortSignal.timeout(60000)]))
       .catch(()=>null).then(value=>{
-        if(!signal.aborted)return api.batch("tor-sites",[{op:"put",key:token,value}]);
+        if(!signal.aborted)return torWeb("put",token,value);
       }).catch(()=>{ /* Документ или сеанс сменился. */ });
   };
   window.addEventListener("altnet-tor-translate",start);

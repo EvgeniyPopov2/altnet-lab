@@ -8,16 +8,16 @@ export function WebVisit({address,profile,close,settings}:{address:string;profil
   const [failed,fail]=useState(false),[busy,wait]=useState(false);
   let page:URL|undefined;
   try{page=publicWebsite(address);}catch{ /* Адрес не пройдёт проверку и в Gecko. */ }
-  const enabled=profile==="anon"&&!!page&&!!window.altNetRecords?.linuxSites&&location.protocol==="resource:";
+  const enabled=profile==="anon"&&!!page&&!!(window.altNetRecords?.linuxSites||window.altNetSecurity?.torWeb)&&location.protocol==="resource:";
   return <section className="tw-visit">
     <div><LockKeyhole size={17}/> Интернет · HTTPS</div>
     <h2>{page?.hostname??"Адрес недоступен"}</h2>
     <p>Сетевой запрос не выполнялся. {profile!=="anon"?"Для выхода через Tor выберите анонимный профиль самостоятельно.":
       !page?"Введите общедоступный домен без логина и нестандартного порта.":
-      !enabled?"Откройте сайт в нативном клиенте AltNet для Ubuntu. Прямой выход отключён.":
+      !enabled?"Откройте сайт в приложении AltNet. Прямой выход отключён.":
       "Откроется приватная вкладка Tor. Вход в аккаунт может раскрыть личность владельцу сайта."}</p>
     {page&&<details><summary>Проверить адрес</summary><bdi>{page.href}</bdi></details>}
-    {failed&&<p role="alert">Открыть сайт не удалось. Проверьте запреты, доступ к профилю и настройки системного Tor.</p>}
+    {failed&&<p role="alert">Открыть сайт не удалось. Подключите Tor, затем вернитесь к сайту кнопкой «← AltNet» и повторите открытие.</p>}
     <footer>{enabled&&<button type="button" disabled={busy} data-tor-open onClick={()=>{
       wait(true);fail(false);void torWeb("start",address).then(close,()=>{wait(false);fail(true);});
     }}>Открыть во вкладке Tor <ArrowUpRight size={17}/></button>}
@@ -30,7 +30,7 @@ export function BrowserPrivacy({profile,closed,clear,open,close}:{profile:Privac
   const dialog=useRef<HTMLDialogElement>(null);
   const [state,set]=useState<WebState>(),[error,say]=useState(""),[query,search]=useState("");
   const [host,type]=useState(""),[action,choose]=useState("skip"),[clean,done]=useState(false);
-  const native=profile==="anon"&&!!window.altNetRecords?.linuxSites&&location.protocol==="resource:";
+  const native=profile==="anon"&&!!(window.altNetRecords?.linuxSites||window.altNetSecurity?.torWeb)&&location.protocol==="resource:";
   useEffect(()=>{
     dialog.current?.showModal();
     let live=true;
@@ -51,7 +51,7 @@ export function BrowserPrivacy({profile,closed,clear,open,close}:{profile:Privac
     {!clean&&closed.map((title,i)=><div className="tw-row" key={i}>{title}</div>)}
     <button className="tw-control" onClick={()=>{clear();done(true);}} disabled={clean}><Trash2 size={15}/>{clean?"История вкладок очищена":"Очистить историю вкладок"}</button>
     {error&&<p role="alert">{error}</p>}
-    {!native?<p>{profile==="anon"?"Управление интернет-сайтами доступно в приложении Ubuntu.":"Интернет-вкладки Tor недоступны в быстром профиле."}</p>:state&&<>
+    {!native?<p>{profile==="anon"?"Управление интернет-сайтами доступно в приложении AltNet.":"Интернет-вкладки Tor недоступны в быстром профиле."}</p>:state&&<>
       <h3><Languages size={17}/> Перевод сайтов Tor</h3>
       <select aria-label="Автоперевод сайтов Tor" value={state.language} onChange={e=>change("configure","language",e.target.value)}>
         <option value="off">Только по кнопке</option><option value="ru">Автоматически на русский</option><option value="en">Автоматически на английский</option>

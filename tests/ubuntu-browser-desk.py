@@ -20,7 +20,7 @@ if(args[2]){
  const bytes=Uint8Array.from(atob(args[1]),c=>c.charCodeAt(0));
  await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto([{op:'put',key,value:bytes.buffer}],content));
 }
-await tap('.altnet-reader-launch');
+await tap('[data-platform-browser]');
 await wait("start",()=>d.querySelector('.bd-grid'));
 const routes=d.querySelectorAll('[data-bd-route]').length;
 if(!args[2]){

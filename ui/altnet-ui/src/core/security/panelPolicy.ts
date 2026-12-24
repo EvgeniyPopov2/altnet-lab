@@ -13,6 +13,8 @@ type PanelBridge = {
   mailChannel?(issuer:string,device:string,token:string):Promise<boolean>;
   mailStatus?():Promise<MailStatus|null>;
   torCopies?(change:{op:string;key:string;value?:unknown;archive?:ArrayBuffer}):Promise<unknown>;
+  desktopAir?(op:string,value:string):Promise<Array<{op:string;value?:string;id?:number}>>;
+  torWeb?(op:string,key:string,value?:unknown):Promise<unknown>;
   windowsMesh?: {
     (op:"meshStart"|"meshState"|"meshStop"):Promise<boolean>;
     (op:"meshCar",cid:string):Promise<ArrayBuffer>;
@@ -26,7 +28,7 @@ export type MailPeer={issuer:string;device:string;expires:number;state:string;
   own?:boolean;review?:number;lastSeen?:number;cards?:boolean;cardReady?:boolean;
   jobs:{kind:string;id:string;saved:boolean;outdated:boolean;reused?:boolean;
     recovery?:{descriptor:boolean;parallel:boolean;recovered:boolean};reason?:"route"|"secure"|"receipt"|"local"}[]};
-declare global { interface Window { altNetSecurity?: PanelBridge } }
+declare global { interface Window { altNetSecurity?: PanelBridge; altNetDesktopRole?:"guest"|"host" } }
 
 type Status = "loading" | "ready" | "changing" | "locking" | "password" | "editing" | "opening" | "error";
 let status: Status = "ready";

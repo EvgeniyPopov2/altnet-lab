@@ -4,6 +4,7 @@ if (!this.altNetRecordsFrameLoaded) {
   let next = 0;
   const pending = new Map();
   function install(doc) {
+    if(Services.appinfo.OS!=="Linux")return; // Windows uses the separate account interface.
     const win = doc?.defaultView;
     if (!win || win !== content || win !== win.top || doc.nodePrincipal.isSystemPrincipal ||
         doc.nodePrincipal.originNoSuffix !== "resource://altnet-workspace" ||

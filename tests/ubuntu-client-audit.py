@@ -43,7 +43,7 @@ routes = helpers + r"""
 await find("[data-identity-state=unlocked]");
 await tap('.id-backup input[type=checkbox]');
 await tap('[data-identity-action=backup-done]');
-await tap(".altnet-reader-launch");
+await tap("[data-platform-browser]");
 await find(".bd-grid");
 const routes=Array.from(d.querySelectorAll("[data-bd-route]"),e=>e.dataset.bdRoute);
 const pages={feed:".an-overview",messages:"[data-dialog-empty]",servers:".cm-empty",mail:".pm-mail",
@@ -70,7 +70,8 @@ for(const id of routes){
       !(page.getAnimations?.()||[]).some(a=>a.playState==="running");
   });
   noFixtures();
-  await tap(".altnet-reader-launch");
+  if(!d.querySelector("[data-platform-browser]"))await tap('[title="Назад к разделам"]');
+  await tap("[data-platform-browser]");
   await find(".bd-grid");
 }
 await tap("[data-bd-route=security]");
