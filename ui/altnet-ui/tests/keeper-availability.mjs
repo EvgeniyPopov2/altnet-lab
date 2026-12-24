@@ -1,3 +1,4 @@
+import {controlPlugin} from "./qa-controls.mjs";
 // Локальная проверка планировщика и настройки. В сеть уходить нельзя.
 import {build} from "esbuild";
 import {chromium,firefox} from "playwright";
@@ -32,7 +33,7 @@ window.mount=profile=>{
     <CustodyAgent profile={profile}/><AttachmentStorage profile={profile}/>
   </QueueContext.Provider>);
 };`,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",platform:"browser",bundle:true,format:"iife",
-  write:false,plugins:[{name:"fixture",setup(b){
+  write:false,plugins:[controlPlugin,{name:"fixture",setup(b){
     b.onResolve({filter:/\/nativeWorkspaceRecords$/},()=>({path:"api",namespace:"test"}));
     b.onLoad({filter:/.*/,namespace:"test"},()=>({contents:"export const workspaceRecords=()=>window.records;"}));
   }}]});
@@ -43,9 +44,11 @@ for(const engine of [firefox,chromium]){
       const page=await browser.newPage({viewport:{width,height:820}});
       const errors=[];
       page.on("pageerror",e=>errors.push(String(e)));
-      page.on("request",r=>errors.push(r.url()));
+      await page.route("**/*",route=>route.request().url()==="http://127.0.0.1/"?
+        route.fulfill({contentType:"text/html",body:'<!doctype html><div id="panel"></div>'}):route.abort());
       await page.clock.install();
-      await page.setContent('<div id="panel"></div>');
+      await page.goto("http://127.0.0.1/");
+      page.on("request",r=>errors.push(r.url()));
       await page.addScriptTag({content:view.outputFiles[0].text});
       await page.evaluate(p=>window.mount(p),profile);
       await page.locator("[data-custody-plan] > summary").click();

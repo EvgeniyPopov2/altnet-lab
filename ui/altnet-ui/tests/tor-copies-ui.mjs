@@ -1,3 +1,4 @@
+import {controlPlugin} from "./qa-controls.mjs";
 // Отдельная проверка диалога с имитацией хранилища. Реальные файлы и Tor
 // проверяются сценарием verify-mailbox-3vm.py --offline-replica.
 import assert from "node:assert/strict";
@@ -22,7 +23,7 @@ const bundle=await build({stdin:{contents:`
     root.render(<><TorCopies/><div className="browser-reader"><TorCopies cid={cid}/></div></>);
   };
 `,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",bundle:true,platform:"browser",write:false,
-  plugins:[{name:"mock-native",setup(ctx){
+  plugins:[controlPlugin,{name:"mock-native",setup(ctx){
     ctx.onLoad({filter:/settings[\\/]profile\.ts$/},()=>({contents:"export const getPrivacyProfile=()=>'fast',usePrivacyProfile=()=>[getPrivacyProfile()];"}));
     ctx.onLoad({filter:/nativeWorkspaceRecords\.ts$/},()=>({contents:"export const workspaceRecords=()=>window.altNetRecords;"}));
   }}],outdir:"test",define:{"process.env.NODE_ENV":'"production"'}});
@@ -36,9 +37,8 @@ try{
     const errors=[];
     p.on("pageerror",err=>errors.push(err.message));
     await p.route("**/*",route=>route.request().url()==="https://altnet.test/"?
-      route.fulfill({contentType:"text/html",body:"<!doctype html>"}):route.abort());
+      route.fulfill({contentType:"text/html",body:'<!doctype html><html data-appearance="'+theme+'"><body style="background:var(--an-bg);margin:0"><main></main></body></html>'}):route.abort());
     await p.goto("https://altnet.test/");
-    await p.setContent('<!doctype html><html data-appearance="'+theme+'"><body style="background:var(--an-bg);margin:0"><main></main></body></html>');
     const file=ext=>bundle.outputFiles.find(f=>f.path.endsWith(ext)).text;
     await p.addStyleTag({content:file(".css")});
     await p.addScriptTag({content:file(".js")});

@@ -1310,7 +1310,7 @@ export default function SiteBuilder({
   // ── Навигатор (Outline) ────────────────────────────────────────────────────
   const Navigator = useCallback(
     () => {
-      const renderChildren = (parent: Block): React.ReactNode => {
+      const renderChildren = (parent: Block, frozen = Boolean(parent.locked)): React.ReactNode => {
         const cells = cellsOf(parent);
         if (!cells) return null;
         const covered = parent.type === "grid" ? gridCoveredCells(parent) : new Set<number>();
@@ -1322,21 +1322,21 @@ export default function SiteBuilder({
         return (
         <div key={index} className="ml-3 border-l border-[#57516c] pl-2" data-navigator-cell={`${parent.id}:${index}`}>
           <div className="my-1 text-xs text-[#9aa3b2]">{parent.type === "grid" ? `Строка ${Math.floor(index / columns) + 1}, колонка ${index % columns + 1}` : `Колонка ${index + 1}`}</div>
-          {cell.map(child => <div key={child.id}>
+          {cell.map((child, position) => <div key={child.id}>
             <div className="flex min-w-0 flex-wrap items-center gap-1 rounded border border-[#2a2f45] bg-[#0c0f1a] p-1" data-navigator-block={child.id}>
               <button type="button" onClick={() => { setTargetCell(null); setSelId(child.id); }} className="min-w-0 flex-auto basis-16 truncate text-left text-xs" title={labelOf(child)}>{labelOf(child)}</button>
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
-              <button type="button" title="В предыдущую колонку" aria-label="В предыдущую колонку" disabled={previous === undefined} onClick={() => { if (previous !== undefined) setDoc(d => ({ ...d, blocks: moveToCell(d.blocks, child.id, parent.id, previous) })); }}>←</button>
-              <button type="button" title="В следующую колонку" aria-label="В следующую колонку" disabled={next === undefined} onClick={() => { if (next !== undefined) setDoc(d => ({ ...d, blocks: moveToCell(d.blocks, child.id, parent.id, next) })); }}>→</button>
-              <button type="button" title="Вверх" aria-label="Вверх" onClick={() => moveBlock(child.id, -1)}>↑</button>
-              <button type="button" title="Вниз" aria-label="Вниз" onClick={() => moveBlock(child.id, 1)}>↓</button>
-              <button type="button" title="В конец страницы" aria-label="В конец страницы" onClick={() => setDoc(d => ({ ...d, blocks: moveToRoot(d.blocks, child.id, d.blocks.length) }))}>⇱</button>
+              <button type="button" title="В предыдущую колонку" aria-label="В предыдущую колонку" disabled={frozen || child.locked || previous === undefined} onClick={() => { if (previous !== undefined) setDoc(d => ({ ...d, blocks: moveToCell(d.blocks, child.id, parent.id, previous) })); }}>←</button>
+              <button type="button" title="В следующую колонку" aria-label="В следующую колонку" disabled={frozen || child.locked || next === undefined} onClick={() => { if (next !== undefined) setDoc(d => ({ ...d, blocks: moveToCell(d.blocks, child.id, parent.id, next) })); }}>→</button>
+              <button type="button" title="Вверх" aria-label="Вверх" disabled={frozen || child.locked || position === 0} onClick={() => moveBlock(child.id, -1)}>↑</button>
+              <button type="button" title="Вниз" aria-label="Вниз" disabled={frozen || child.locked || position === cell.length - 1} onClick={() => moveBlock(child.id, 1)}>↓</button>
+              <button type="button" title="В конец страницы" aria-label="В конец страницы" disabled={frozen || child.locked} onClick={() => setDoc(d => ({ ...d, blocks: moveToRoot(d.blocks, child.id, d.blocks.length) }))}>⇱</button>
               <button type="button" title={child.hidden ? "Показать" : "Скрыть"} onClick={() => patchBlock(child.id, { hidden: !child.hidden })}>{child.hidden ? "◉" : "◌"}</button>
-              <button type="button" title="Дублировать" onClick={() => duplicateBlock(child.id)}>⧉</button>
-              <button type="button" title="Удалить" disabled={child.locked} onClick={() => removeBlock(child.id)}>×</button>
+              <button type="button" title="Дублировать" disabled={frozen} onClick={() => duplicateBlock(child.id)}>⧉</button>
+              <button type="button" title="Удалить" disabled={frozen || child.locked} onClick={() => removeBlock(child.id)}>×</button>
               </div>
             </div>
-            {renderChildren(child)}
+            {renderChildren(child, frozen || Boolean(child.locked))}
           </div>)}
         </div>
         ); });
@@ -1361,7 +1361,7 @@ export default function SiteBuilder({
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
               <button
                 title="Вверх"
-                aria-label="Вверх"
+                aria-label="Вверх" disabled={b.locked || idx === 0}
                 onClick={() => moveBlock(b.id, -1)}
                 className="px-1 py-0.5 rounded border border-[#2a2f45] text-xs"
               >
@@ -1369,7 +1369,7 @@ export default function SiteBuilder({
               </button>
               <button
                 title="Вниз"
-                aria-label="Вниз"
+                aria-label="Вниз" disabled={b.locked || idx === doc.blocks.length - 1}
                 onClick={() => moveBlock(b.id, 1)}
                 className="px-1 py-0.5 rounded border border-[#2a2f45] text-xs"
               >
@@ -1401,7 +1401,7 @@ export default function SiteBuilder({
               </button>
               <button
                 title="Удалить"
-                aria-label="Удалить"
+                aria-label="Удалить" disabled={b.locked}
                 onClick={() => removeBlock(b.id)}
                 className="px-1 py-0.5 rounded border border-[#2a2f45] text-xs text-[#ffb3a8]"
               >

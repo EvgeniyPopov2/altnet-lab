@@ -1,3 +1,4 @@
+import {controlPlugin} from "./qa-controls.mjs";
 import assert from "node:assert/strict";
 import {build} from "esbuild";
 import {chromium} from "playwright";
@@ -25,7 +26,7 @@ const bundle=await build({stdin:{contents:`
                   rtt:window.slow?490:54,reason:window.slow?"latency":"ok"}:null};
   }};
   createRoot(document.getElementById("app")).render(<Dialog enabled/>);
-  `,resolveDir:process.cwd(),loader:"tsx"},plugins:[{name:"isolated",setup(builder){
+  `,resolveDir:process.cwd(),loader:"tsx"},plugins:[controlPlugin,{name:"isolated",setup(builder){
     builder.onResolve({filter:/\/(accountService|deviceSyncAuto|deviceSyncPreferences|cinemaSession|panelPolicy)$/},args=>({path:args.path,namespace:"demo"}));
     builder.onLoad({filter:/.*/,namespace:"demo"},()=>({contents:`
       const contacts=[{id:"a",callsign:"Маяк",displayName:"Анна"},{id:"b",callsign:"Север",displayName:"Максим"}];

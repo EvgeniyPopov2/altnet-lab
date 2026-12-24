@@ -94,20 +94,33 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       const reset = () => {
         cancelLaunch();
         target.removeEventListener("resize",showQuality);
+        target.removeEventListener("seeking",seekDuringSwitch);
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         stream = buffer = objectUrl = null;
         for (const type of events) target.removeEventListener(type, pump);
+      };
+      // Seeking can still target the previous video element while its
+      // replacement track is waiting for its first verified fragment.
+      const retarget = at => {
+        if (at === resume) return;
+        resume = anchor = at;
+        position++;
+      };
+      const seekDuringSwitch = () => {
+        if (!disposed && !started && !stream && !full && target.seeking &&
+            Number.isFinite(target.currentTime)) retarget(target.currentTime);
       };
       const switchTrack = () => {
         if (disposed || failed) return;
         if(slot.pending || buffer?.updating){changing=true;return;}
         changing=false;
-        resume=target.currentTime;
+        if (started) resume=target.currentTime;
         reset();
         target.pause();
         started=false;
         boundary=-1;
         anchor=resume;
+        target.addEventListener("seeking",seekDuringSwitch);
         if(cueTrack) for(const c of Array.from(cueTrack.cues))cueTrack.removeCue(c);
         ask(resume);
       };
@@ -264,7 +277,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
           if(hold){cancelLaunch();target.pause();}
         }
         if(!started){
-          resume=at;
+          retarget(at);
           if(!slot.pending)slot.request();
           return;
         }
@@ -301,6 +314,12 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         if (disposed) return;
         if(changing){done();switchTrack();return;}
         // Ответ из старой позиции не должен прервать новую перемотку или скрыть ошибку.
+        if (!started && !full && ticket !== position && part && resume < part.duration &&
+            (resume < part.start || resume >= part.end)) {
+          done();
+          ask(resume);
+          return;
+        }
         if (started && !full && ticket !== position &&
             (!part || target.currentTime < part.start || target.currentTime >= part.end)) {
           done();
@@ -344,13 +363,15 @@ export const MEDIA_RUNTIME = String.raw`(() => {
                 level.title="Качество видео";
                 level.addEventListener("change",switchTrack);
               }else target.after(level);
-              target.addEventListener("resize",showQuality);
+
             }
+            target.addEventListener("resize",showQuality);
             showQuality();
           }
           if (!MediaSource.isTypeSupported(part.mime)) { fallback(); return; }
           if (stream) { append(part); return; }
           try {
+            target.removeEventListener("seeking",seekDuringSwitch);
             stream = new MediaSource();
             objectUrl = URL.createObjectURL(stream);
             stream.addEventListener("sourceopen",()=>append(part),{once:true});
@@ -388,4 +409,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "QnCNFsA25hj0eoWJ3390J83f08kl9eM7Pl/IKgrccAA=";
+export const MEDIA_HASH = "5Hr0CMh/k3LePUtOnhfimNLF4N8pqAr0kvIq2FKbW4c=";

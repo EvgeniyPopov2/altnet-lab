@@ -44,6 +44,57 @@ try{
     const requests=()=>p.evaluate(()=>window.qaAV.requests);
     await start.waitFor();
     assert.deepEqual(await requests(),[]);
+    const choose=name=>modal.getByRole("button",{name:new RegExp("^"+name)}).click();
+    const settings=()=>p.evaluate(()=>JSON.parse(localStorage.getItem("altnet.settings.voiceVideo.v1.fast")));
+    await choose("Режим рации");
+    const assign=button("Нажмите для назначения");
+    await assign.click();
+    await p.keyboard.press("Control+Shift+v");
+    assert.equal((await settings()).pttHotkey,"Ctrl+Shift+V");
+    await assign.click();await p.keyboard.press("Escape");
+    await assign.waitFor();
+    assert.equal((await settings()).pttHotkey,"Ctrl+Shift+V");
+    await assign.click();await p.keyboard.press("Space");
+    assert.equal((await settings()).pttHotkey,"Space");
+    await button("Сброс").click();
+    assert.equal((await settings()).pttHotkey,"Не назначено");
+    await assign.click();await choose("Активация по голосу");
+    await p.keyboard.press("x");
+    assert.equal((await settings()).pttHotkey,"Не назначено");
+    const ranges=modal.locator('input[type="range"]');
+    assert.equal(await ranges.count(),3);
+    for(const [i,k] of ["micVolume","outputVolume","vadThreshold"].entries()){
+      const range=ranges.nth(i);
+      for(const [key,n] of [["Home",0],["End",100]]){
+        await range.press(key);
+        assert.equal((await settings())[k],n);
+      }
+    }
+    const audio=()=>p.evaluate(()=>JSON.parse(localStorage.getItem("altnet.rtc.audio.v1.fast")));
+    await choose("Студия");
+    assert.equal((await audio()).preset,"off");
+    await choose("Пользовательский");
+    for(const preset of ["balanced","strong","music","off"]){
+      await modal.getByLabel("Шумоподавление",{exact:true}).selectOption(preset);
+      assert.equal((await audio()).preset,preset);
+      for(const [i,k] of ["aec","agc"].entries()){
+        const toggle=modal.getByRole("switch").nth(i);
+        for(let step=0;step<2;step++){
+          const next=!(await audio())[k];
+          await toggle.click();
+          assert.equal(await toggle.getAttribute("aria-checked"),String(next));
+          assert.equal((await audio())[k],next);
+        }
+      }
+    }
+    await button("Сбросить обработку").click();
+    await choose("Изоляция голоса");
+    assert.equal((await audio()).preset,"balanced");
+    await button("Отладка").click();
+    await choose("Сбросить “Голос и видео”");
+    assert.equal((await settings()).vadThreshold,65);
+    await button("Голос").click();
+    assert.deepEqual(await requests(),[]);
     await start.click();
     await modal.getByText(/Микрофон: .*Отказ тестового устройства/).waitFor();
     await button("Остановить").click();
@@ -71,4 +122,33 @@ try{
     assert.deepEqual(errors,[]);
     await p.close();console.log(width,"отказ, сигнал, смена вкладок и остановка");
   }
+  const blocked=await browser.newPage();
+  blocked.setDefaultTimeout(5000);
+  const errors=[];
+  blocked.on("pageerror",e=>errors.push(e.message));
+  await blocked.addInitScript(()=>{
+    localStorage.setItem("altnet.profile.v1","fast");
+    localStorage.setItem("altnet.security.dismissed.v1",'["intro/anon","intro/fast"]');
+    const key="altnet.settings.voiceVideo.v1.fast";
+    localStorage.setItem(key,JSON.stringify({inputMode:"ptt",pttHotkey:"V"}));
+    for(const method of ["getItem","setItem"]){
+      const original=Storage.prototype[method];
+      Storage.prototype[method]=function(k,...args){
+        if(!window.allowSettings&&k===key)throw new DOMException("Test","SecurityError");
+        return original.call(this,k,...args);
+      };
+    }
+  });
+  await blocked.goto(url+"admin#section/av-settings");
+  const modal=blocked.locator(".vv-dialog[open]");
+  await modal.getByRole("button",{name:/^Режим рации/}).click();
+  await modal.getByRole("alert").filter({hasText:"не сохранены"}).waitFor();
+  await blocked.evaluate(()=>{window.allowSettings=true;});
+  assert.equal(await blocked.evaluate(()=>JSON.parse(localStorage.getItem("altnet.settings.voiceVideo.v1.fast")).pttHotkey),"V");
+  await modal.getByRole("button",{name:/^Активация по голосу/}).click();
+  await modal.getByRole("alert").filter({hasText:"не сохранены"}).waitFor({state:"hidden"});
+  await modal.getByRole("button",{name:"Закрыть",exact:true}).click();
+  await modal.waitFor({state:"hidden"});
+  assert.deepEqual(errors,[]);
+  await blocked.close();
 }finally{await browser.close();}

@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chromium, firefox, webkit } from "playwright";
 
+const base = process.env.BROWSER_ORIGIN ? process.env.BROWSER_ORIGIN + "/" : "http://127.0.0.1:5179/";
+assert.match(base,/^http:\/\/127\.0\.0\.1:\d+\/$/);
 const engines = [
-  ["chromium", chromium, { executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe" }],
+  ["chromium", chromium, { executablePath: process.env.DESIGN_BROWSER }],
   ["firefox", firefox, {}], ["webkit", webkit, {}],
 ];
 for (const [name, engine, options] of engines) {
@@ -12,7 +14,7 @@ for (const [name, engine, options] of engines) {
   const requests = [];
   await context.route("**/*", route => {
     const url = route.request().url();
-    if (/^https?:/.test(url) && !url.startsWith("http://127.0.0.1:5179/")) {
+    if (/^https?:/.test(url) && !url.startsWith(base)) {
       if (route.request().frame().url() === "about:srcdoc" || url.includes("example.invalid")) requests.push(new URL(url).hostname);
       return route.abort();
     }
@@ -20,7 +22,7 @@ for (const [name, engine, options] of engines) {
   });
   try {
     const page = await context.newPage();
-    await page.goto("http://127.0.0.1:5179/");
+    await page.goto(base);
     const keyframesLimited = await page.evaluate(async () => {
       const { cleanPreviewCss } = await import('/src/core/sites/previewResources.ts');
       try { cleanPreviewCss('@keyframes test{' + '0%{opacity:0}'.repeat(20001) + '}'); return false; }

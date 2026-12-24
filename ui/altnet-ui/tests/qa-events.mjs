@@ -3,6 +3,10 @@ import {chromium,firefox,webkit} from "playwright";
 import {writeFileSync} from "node:fs";
 import {join} from "node:path";
 import assert from "node:assert/strict";
+const entry=process.argv[1].split(/[\\/]/).pop();
+const fixtureOrigin={"dialog-panel.mjs":"https://dialog.test","tor-copies-ui.mjs":"https://altnet.test",
+  "keeper-playback.mjs":"http://127.0.0.1","private-film.mjs":"http://127.0.0.1",
+  "fast-profile.mjs":"http://127.0.0.1","keeper-availability.mjs":"http://127.0.0.1","download-ui.mjs":"http://127.0.0.1","movie-ui.mjs":"http://127.0.0.1"}[entry];
 const origin=process.env.BROWSER_ORIGIN;
 assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/);
 const hits={};
@@ -16,13 +20,16 @@ for(const engine of [chromium,firefox,webkit]){
     const create=browser.newContext.bind(browser);
     browser.newContext=async opts=>{
       const context=await create(opts);
+      const port=process.env.ALT_QA_LOCAL_PORT;
+      const allowed=fixtureOrigin||(["air-tracks.mjs","air-camera.mjs"].includes(entry)&&/^\d+$/.test(port)
+        ?"http://127.0.0.1:"+port:origin);
       await context.route("**/*",route=>{
         const url=new URL(route.request().url());
         if(["http:","https:"].includes(url.protocol)&&url.hostname!=="127.0.0.1")return route.abort();
         return route.continue();
       });
       await context.exposeBinding("__altCoverage",({frame},items)=>{
-        if(!frame.url().startsWith(origin+"/")||!Array.isArray(items))return;
+        if(!frame.url().startsWith(allowed+"/")||!Array.isArray(items))return;
         let dirty=false;
         for(const [key,event] of items){
           if(!/^src\/[\w./-]+\.tsx:\d+:\d+$/.test(key)||!["shown","click","input","change","submit"].includes(event))continue;
@@ -54,7 +61,7 @@ for(const engine of [chromium,firefox,webkit]){
             for(const item of el.querySelectorAll(selector))io.observe(item);
           }
         }).observe(document,{subtree:true,childList:true});
-      },origin);
+      },allowed);
       return context;
     };
     return browser;

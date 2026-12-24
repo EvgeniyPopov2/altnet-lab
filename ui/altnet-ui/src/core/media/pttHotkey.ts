@@ -9,6 +9,7 @@ export type ParsedHotkey = {
 export function normalizeKey(key: string): string {
   if (!key) return "";
   if (key === " ") return "Space";
+  if (key === "+") return "Plus";
   if (key.length === 1) return key.toUpperCase();
   return key;
 }

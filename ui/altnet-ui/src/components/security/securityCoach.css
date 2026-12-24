@@ -9,6 +9,14 @@
     overflow-y:auto;
     transform:none !important;
   }
+  /* Leave room to scroll the last action above the collapsed safety notice.
+     Keep the notice and its controls available while Panic is active. */
+  .altnet-shell[data-section="profile"]:has(.security-coach) .an-preferences {
+    padding-bottom:calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+  .altnet-shell[data-section="profile"]:has(.security-coach) .an-pref-actions button {
+    scroll-margin-bottom:84px;
+  }
   .security-coach-header { margin-bottom:0; }
   .security-coach-drag { display:none; }
   .security-coach-toggle {

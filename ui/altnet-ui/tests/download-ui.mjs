@@ -1,3 +1,4 @@
+import {controlPlugin} from "./qa-controls.mjs";
 // Реальный диалог и очередь, изолированный журнал и локальный источник блоков.
 import {build} from "esbuild";
 import {join} from "node:path";
@@ -88,7 +89,7 @@ import {CID} from "multiformats/cid";
  createRoot(document.querySelector("main")).render(<DownloadScope profile={window.profile} owner="test"><DownloadButton/></DownloadScope>);
 })();
 `,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",bundle:true,platform:"browser",write:false,
-plugins:[{name:"isolated",setup(ctx){
+plugins:[controlPlugin,{name:"isolated",setup(ctx){
  ctx.onLoad({filter:/nativeWorkspaceRecords\.ts$/},()=>({contents:"export const workspaceRecords=()=>window.mock;"}));
  ctx.onLoad({filter:/.*/},async a=>a.suffix==="?raw"?{loader:"text",contents:await readFile(a.path,"utf8")}:undefined);
 }}],outdir:"test",define:{"process.env.NODE_ENV":'"production"'}});

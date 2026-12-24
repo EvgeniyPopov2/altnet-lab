@@ -858,7 +858,7 @@ export default function BrowserAlt({
         <p className="mt-3 break-all text-sm">Узел: <code>{address.onion}</code></p>
         <p className="break-all text-sm">CID: <code>{address.root}</code></p>
         <button type="button" disabled={privacyProfile !== "anon" || carLoading} onClick={() => void openOnionShare(address)} className="mt-4 rounded bg-indigo-600 px-3 py-2 text-white disabled:opacity-40">{carLoading ? "Загружаем и проверяем…" : "Получить и открыть"}</button>
-        {privacyProfile === "fast" && <p className="mt-2 text-sm text-amber-300">Для получения пакета подключите доверенный узел Yggdrasil.</p>}
+        {privacyProfile === "fast" && <p className="mt-2 text-sm text-amber-300">Ссылка onion доступна только в анонимном профиле через Tor.</p>}
         {carError && <p role="alert" className="mt-3 text-amber-300">{carError}</p>}
       </div>;
     }

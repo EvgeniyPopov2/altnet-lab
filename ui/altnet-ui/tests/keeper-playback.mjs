@@ -1,3 +1,4 @@
+import {controlPlugin,mediaFixtureAssets} from "./qa-controls.mjs";
 // Синтетический ALTVOD1. Настоящие ключи, подпись, расшифровка и плеер.
 // Запросы к хранилищу и проверяющему процессу заменены локальной фикстурой.
 import {build} from "esbuild";
@@ -66,7 +67,7 @@ window.startFixture=async({b64,profile,cold})=>{
   </QueueContext.Provider>);
   window.mount(false);
 };`,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",platform:"browser",bundle:true,format:"iife",
-  outdir:"test-output",write:false,plugins:[{name:"fixture",setup(b){
+  outdir:"test-output",write:false,loader:{".gif":"dataurl",".bin":"dataurl",".wasm":"dataurl"},plugins:[controlPlugin,mediaFixtureAssets,{name:"fixture",setup(b){
     b.onLoad({filter:/.*/},async a=>a.suffix==="?raw"?{loader:"text",contents:await readFile(a.path,"utf8")}:undefined);
     b.onResolve({filter:/\/nativeWorkspaceRecords$/},()=>({path:"api",namespace:"test"}));
     b.onLoad({filter:/.*/,namespace:"test"},()=>({contents:"export const workspaceRecords=()=>window.records;"}));

@@ -1,3 +1,4 @@
+import {tagger} from "./qa-controls.mjs";
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
@@ -5,10 +6,11 @@ import {fileURLToPath} from "node:url";
 import {chromium} from "playwright";
 import {createServer} from "vite";
 
-const server=await createServer({server:{host:"127.0.0.1",port:0},logLevel:"error"});
+const server=await createServer({plugins:process.env.ALT_QA_OUT?[tagger]:[],server:{host:"127.0.0.1",port:0},logLevel:"error"});
 let browser;
 try {
   await server.listen();
+  if(process.env.ALT_QA_OUT)process.env.ALT_QA_LOCAL_PORT=String(server.httpServer.address().port);
   browser=await chromium.launch({executablePath:process.env.DESIGN_BROWSER || undefined,
     args:["--autoplay-policy=no-user-gesture-required","--disable-background-timer-throttling"]});
   // Декодер может вернуть несколько кадров до одного обновления дисплея.

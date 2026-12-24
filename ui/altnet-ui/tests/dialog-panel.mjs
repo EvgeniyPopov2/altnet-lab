@@ -1,10 +1,11 @@
+import {tagger} from "./qa-controls.mjs";
 import {build} from "vite";
 import {chromium,firefox} from "playwright";
 import {strict as assert} from "node:assert";
 import {readFile} from "node:fs/promises";
 import path from "node:path";
 
-const {output}=await build({logLevel:"error",publicDir:false,build:{write:false,rollupOptions:{input:"tests/dialog-panel.jsx"}}});
+const {output}=await build({plugins:process.env.ALT_QA_OUT?[tagger]:[],logLevel:"error",publicDir:false,build:{write:false,rollupOptions:{input:"tests/dialog-panel.jsx"}}});
 const js=output.find(x=>x.isEntry).fileName;
 const css=output.filter(x=>x.fileName.endsWith(".css")).map(x=>'<link rel="stylesheet" href="/'+x.fileName+'">').join("");
 const doc='<!doctype html><meta charset="utf-8">'+css+'<style>body{background:#171c20;padding:8px;--an-accent:#bbf075;--an-line:#3b444a;--an-panel:#1d242a;--an-ink:#f7f8fa}main{max-width:760px;margin:auto}</style><main></main><script type=module src="/'+js+'"></script>';

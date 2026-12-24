@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MEDIA_RUNTIME } from "./mediaRuntime";
 
 // Исполняем ровно тот обработчик, чей хеш разрешён в изолированном документе.
-function player() {
+function player(stage=false) {
   let now = 0, end = 0, first = 0;
   const messages: {at: number}[] = [];
   const parent = { postMessage: (m: {at:number}) => messages.push(m) };
@@ -19,7 +19,7 @@ function player() {
     setAttribute() {}
     removeAttribute() {}
     before() {}
-    getAttribute(key:string) { return key === "data-alt-src" ? "0" : null; }
+    getAttribute(key:string) { return key === "data-alt-src" ? "0" : stage && key === "class" ? "an-stage" : null; }
     load() { stream.dispatchEvent(new Event("sourceopen")); }
     async play() { this.paused = false; }
   }
@@ -42,7 +42,9 @@ function player() {
     clearTimeout:cancel,
     MediaSource, HTMLVideoElement:Video, HTMLAudioElement:class {}, IntersectionObserver:class {},
     URL:{createObjectURL:()=>"blob:film",revokeObjectURL:revoke}, performance:{now:()=>now},
-    document:{querySelectorAll:()=>[video],createElement:()=>button},
+    Option:class {},
+    document:{body:{classList:{toggle:vi.fn()}},querySelectorAll:()=>[video],querySelector:()=>({append:vi.fn()}),
+      createElement:(tag:string)=>tag==="select"?Object.assign(new EventTarget(),{add:vi.fn(),setAttribute:vi.fn()}):button},
     addEventListener:page.addEventListener.bind(page), parent,
   });
   const emit=(type="timeupdate")=>video.dispatchEvent(new Event(type));
@@ -54,10 +56,25 @@ function player() {
     page.dispatchEvent(event);
   };
   const position=(at:number)=>page.dispatchEvent(Object.assign(new Event("message"),{source:parent,data:{type:"altnet.movie-position",at}}));
-  return {page,button,video,buffer,revoke,emit,respond,messages,position,expire:()=>fire?.(),cancel};
+  const seek=(at:number)=>page.dispatchEvent(Object.assign(new Event("message"),{
+    source:parent,data:{type:"altnet.stage-control",op:"seek",at}
+  }));
+  return {page,button,video,buffer,revoke,emit,respond,messages,position,seek,expire:()=>fire?.(),cancel};
 }
 
 describe("Запас потокового видео",()=>{
+  it("отбрасывает запоздавший фрагмент при двух перемотках до открытия дорожки",()=>{
+    const p=player(true);
+    p.position(0);p.emit("click");
+    p.seek(11);p.seek(34);
+    expect(p.messages.map(m=>m.at)).toEqual([0]);
+    p.respond(0,8);
+    expect(p.buffer.appendBuffer).not.toHaveBeenCalled();
+    expect(p.messages.map(m=>m.at)).toEqual([0,34]);
+    p.respond(32,40);
+    expect(p.video.currentTime).toBe(34);
+    expect(p.buffer.appendBuffer).toHaveBeenCalledTimes(1);
+  });
   it("до действия зрителя ничего не загружает, удерживает только один запрос и сверяет окно",()=>{
     const p=player();
     expect(p.messages).toHaveLength(0);

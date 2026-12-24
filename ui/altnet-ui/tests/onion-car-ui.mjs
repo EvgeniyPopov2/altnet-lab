@@ -13,7 +13,7 @@ const site = await packer.createSitePackage("Проверка Tor", [{ path: "in
 const bad = Buffer.from(site.car);
 bad[bad.indexOf(Buffer.from("Проверенный сайт"))] ^= 1;
 const onion = "a".repeat(56) + ".onion";
-const browser = await engines[values.engine].launch(values.engine === "chromium" ? { executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe" } : {});
+const browser = await engines[values.engine].launch(values.engine === "chromium" ? { executablePath: process.env.DESIGN_BROWSER } : {});
 try {
   for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
     const context = await browser.newContext({ viewport });
@@ -60,13 +60,14 @@ try {
     await page.getByLabel("CID сайта для импорта").fill(site.root);
     await page.getByLabel("Адрес onion-шлюза").fill(onion);
     assert.equal(await page.getByRole("button", { name: "Получить через Tor и открыть" }).isDisabled(), true);
-    await page.getByText("Быстрый маршрут пока не подключён.", { exact: false }).first().waitFor();
+    await page.getByText("Для получения пакета подключите доверенный узел Yggdrasil.", { exact: false }).first().waitFor();
     await page.getByLabel("Файл CAR").setInputFiles({ name: "fixture.car", mimeType: "application/vnd.ipld.car", buffer: Buffer.from(site.car) });
     await page.getByRole("button", { name: "Проверить и открыть" }).click();
     await page.frameLocator('iframe[title="Проверка Tor"]').getByText("Проверенный сайт").waitFor();
     await page.getByLabel("Адрес сайта").fill(`alt://onion/${onion}/${site.root}`);
     await page.getByLabel("Адрес сайта").press("Enter");
     assert.equal(await page.getByRole("button", { name: "Получить и открыть" }).isDisabled(), true);
+    await page.getByText("Ссылка onion доступна только в анонимном профиле через Tor.",{exact:true}).waitFor();
     assert.equal(calls, 3, "В быстром профиле нельзя запускать Tor-запрос");
     await context.close();
   }

@@ -13,9 +13,10 @@ vi.mock("../sites/videoReader",()=>({videoReader:async(file:{read:(a:number,b:nu
   return {height,duration:8,part:async()=>({bytes:new Uint8Array([height])}),dispose(){}};
 }}));
 
-function fixture(){
+function fixture(three=false){
   const raw=new Uint8Array(20*PART);
   const levels=[{height:120,sizes:Array(6).fill(PART)},{height:240,sizes:Array(6).fill(2*PART)}];
+  if(three)levels.splice(1,0,{height:180,sizes:Array(6).fill(PART/4)});
   const info=new TextEncoder().encode(JSON.stringify({ms:48000,levels}));
   raw.set(new TextEncoder().encode("ALTVOD1\n"));
   new DataView(raw.buffer).setUint32(8,info.length);
@@ -146,6 +147,22 @@ describe("Защищённое видео",()=>{
     expect(closed).toHaveBeenCalledOnce();
     await expect(player.part(0)).rejects.toThrow();
   });
+  it.each([[70,false,1],[70,true,0],[5000,false,0]] as const)(
+    "подбирает дорожку при перемотке с задержкой %i и остановкой %s",async(delay,stalled,expected)=>{
+      const raw=fixture(true);
+      let now=0;
+      vi.spyOn(performance,"now").mockImplementation(()=>now);
+      const player=privateFilm(raw.length,async(i,n)=>{
+        now+=(n-i)*delay;
+        return raw.slice(i*PART,n*PART).buffer;
+      },async x=>x.slice(),()=>{},()=>{});
+      try{
+        expect((await player.part(33,2)).quality).toBe(2);
+        const back=await player.part(4,-1,{reserve:0,rate:1,stalled});
+        expect(back.start).toBe(0);
+        expect(back.quality).toBe(expected);
+      }finally{player.dispose();}
+    });
   it("оставляет низкое качество при медленной сети, повышает его после ускорения и учитывает запас",async()=>{
     const raw=fixture();
     let now=0,delay=6000;

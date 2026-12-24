@@ -1,3 +1,4 @@
+import { normalizeKey } from "../../core/media/pttHotkey";
 import {useNativeTest} from "./useNativeTest";
 import SoundPreview from "./SoundPreview";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -56,24 +57,16 @@ function rangeFill(value: number): string {
   return `linear-gradient(to right, var(--an-accent, #cbe6a5) 0%, var(--an-accent, #cbe6a5) ${v}%, var(--an-line, #49544c) ${v}%, var(--an-line, #49544c) 100%)`;
 }
 
-function hotkeyFromEvent(e: KeyboardEvent): string {
-  // Простейший нормализатор. Для MVP — достаточно.
+function hotkeyFromEvent(e: KeyboardEvent): string | null {
+  if (e.repeat || e.isComposing || !e.key ||
+      ["Control","Shift","Alt","Meta","AltGraph","Dead","Process","Unidentified"].includes(e.key)) return null;
   const parts: string[] = [];
   if (e.ctrlKey) parts.push("Ctrl");
   if (e.altKey) parts.push("Alt");
   if (e.shiftKey) parts.push("Shift");
   if (e.metaKey) parts.push("Meta");
 
-  const k = e.key;
-  if (!k) return parts.join("+") || "Не назначено";
-
-  // игнорируем “модификаторы без клавиши”
-  if (k === "Control" || k === "Shift" || k === "Alt" || k === "Meta") {
-    return parts.join("+") || "Не назначено";
-  }
-
-  const pretty = k.length === 1 ? k.toUpperCase() : k;
-  parts.push(pretty);
+  parts.push(normalizeKey(e.key));
   return parts.join("+");
 }
 
@@ -246,18 +239,28 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
 
   const [capturingHotkey, setCapturingHotkey] = useState(false);
   useEffect(() => {
+    if (!open || tab !== "voice" || profile !== "fast" || vv.inputMode !== "ptt") {
+      setCapturingHotkey(false);
+      return;
+    }
     if (!capturingHotkey) return;
+    const cancel = () => setCapturingHotkey(false);
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      if (e.key === "Escape") return cancel();
       const hk = hotkeyFromEvent(e);
+      if (!hk) return;
       patchVv({ pttHotkey: hk });
-      setCapturingHotkey(false);
+      cancel();
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [capturingHotkey]);
+    window.addEventListener("blur", cancel);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", cancel);
+    };
+  }, [capturingHotkey, open, tab, profile, vv.inputMode, patchVv]);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -270,11 +273,6 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
       if (opener?.isConnected) opener.focus({ preventScroll:true });
     };
   }, [open]);
-
-  useEffect(() => {
-    if (!open || tab !== "voice" || profile !== "fast") setCapturingHotkey(false);
-  }, [open, tab, profile]);
-
 
   const inputDevices = media.audioInputs;
   const outputDevices = media.audioOutputs;
@@ -582,7 +580,8 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                                   "rounded-lg px-3 py-2 text-sm font-semibold",
                                   capturingHotkey ? "bg-amber-600 text-white" : "bg-indigo-600 text-white hover:bg-indigo-500",
                                 ].join(" ")}
-                                onClick={() => setCapturingHotkey(true)}
+                                onBlur={() => setCapturingHotkey(false)}
+                                onClick={() => setCapturingHotkey(active => !active)}
                               >
                                 {capturingHotkey ? "Нажмите клавишу…" : "Нажмите для назначения"}
                               </button>

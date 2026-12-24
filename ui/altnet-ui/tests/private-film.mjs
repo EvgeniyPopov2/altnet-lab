@@ -1,3 +1,4 @@
+import {controlPlugin,mediaFixtureAssets} from "./qa-controls.mjs";
 // Только синтетическая 48-секундная ALTVOD1-фикстура film из attachment-six-lab.py.
 // Интерфейс, разбор, кэш и декодирование настоящие. Вместо сети и ClamAV здесь тестовые блоки.
 import {build} from "esbuild";
@@ -7,6 +8,8 @@ import assert from "node:assert/strict";
 const fixture=await readFile(process.env.ALTNET_TEST_FILM);
 assert.equal(fixture.length,8400001);
 assert.equal(fixture.toString("ascii",0,8),"ALTVOD1\n");
+const header=JSON.parse(fixture.toString("utf8",12,12+fixture.readUInt32BE(8)));
+assert.deepEqual(header.levels.map(l=>l.height),[120,180,240],"Use the three-quality 48 second test film");
 const bundle=await build({stdin:{contents:`
 import {createRoot} from "react-dom/client";
 import {TransferList} from "./src/components/identity/ContactFiles";
@@ -51,7 +54,7 @@ window.startFixture=(b64)=>{
   createRoot(document.querySelector("#root")).render(
     <div className="cf cf-thread"><TransferList profile="fast" issuer="author" device="client" automatic thread /></div>);
 };`,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",platform:"browser",bundle:true,format:"iife",write:false,
-  outdir:"test-output",plugins:[{name:"isolated-transfer",setup(b){
+  outdir:"test-output",loader:{".gif":"dataurl",".bin":"dataurl",".wasm":"dataurl"},plugins:[controlPlugin,mediaFixtureAssets,{name:"isolated-transfer",setup(b){
     b.onLoad({filter:/.*/},async a=>a.suffix==="?raw"?{loader:"text",contents:await readFile(a.path,"utf8")}:undefined);
     b.onResolve({filter:/\/fileTransfer$/},args=>args.importer.endsWith("ContactFiles.tsx")?{path:"stub",namespace:"fixture"}:undefined);
     b.onLoad({filter:/.*/,namespace:"fixture"},()=>({contents:"export const fileTransfer=(...a)=>window.stub(...a),helperDevices=()=>[];"}));
@@ -83,7 +86,7 @@ try{
       assert.equal(await page.evaluate(()=>window.primes),1);
       assert.deepEqual(await page.evaluate(()=>window.reads),[]);
       await watch.click();
-      const f=page.frameLocator(".cf-movie"),video=f.locator("video"),menu=f.locator("select");
+      const f=page.frameLocator(".cf-movie"),video=f.locator("video"),menu=f.locator('select:has(option[value="-1"])');
       await video.waitFor({timeout:5000});
       const wait=async test=>{
         const until=Date.now()+(slow?75000:26000);
@@ -135,10 +138,17 @@ try{
       await menu.selectOption("2");
       const at=auto?41:33;
       await video.evaluate((v,t)=>{v.currentTime=t;},at);
-      const forward=await wait(s=>s.time>at+.2&&!s.seeking&&s.height===240&&s.decoded>(auto||first).decoded);
+      // Each quality change replaces MediaSource, resetting its decoded-frame
+      // counter. Require advancing frames AND time on that same new track.
+      async function playingAt(time,height){
+        const moving=s=>s.time>time+.2&&s.time<time+4&&!s.seeking&&!s.paused&&!s.ended&&s.height===height&&s.decoded>0;
+        const start=await wait(moving);
+        return wait(s=>moving(s)&&s.time>start.time&&s.decoded>start.decoded);
+      }
+      const forward=await playingAt(at,240);
       await menu.selectOption("-1");
       await video.evaluate(v=>{v.currentTime=4;});
-      const back=await wait(s=>s.time>=4.2&&s.time<8&&!s.seeking&&s.height===180&&s.decoded>forward.decoded);
+      const back=await playingAt(4,180);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       await page.getByText("Закрыть просмотр").click();
       await page.waitForFunction(()=>window.stops===1);

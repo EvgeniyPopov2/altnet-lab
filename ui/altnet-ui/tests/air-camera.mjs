@@ -1,10 +1,12 @@
+import {tagger} from "./qa-controls.mjs";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {chromium} from "playwright";
 import {createServer} from "vite";
 
-const server = await createServer({server:{host:"127.0.0.1",port:0},logLevel:"error"});
+const server = await createServer({plugins:process.env.ALT_QA_OUT?[tagger]:[],server:{host:"127.0.0.1",port:0},logLevel:"error"});
 await server.listen();
+  if(process.env.ALT_QA_OUT)process.env.ALT_QA_LOCAL_PORT=String(server.httpServer.address().port);
 let browser;
 try {
   browser = await chromium.launch(process.env.DESIGN_BROWSER ? {executablePath:process.env.DESIGN_BROWSER} : {});

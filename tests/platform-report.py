@@ -22,6 +22,27 @@ signatures = {"{file}:{line}:{column}".format(**x): x for x in audit["controls"]
 if len(signatures) != len(audit["controls"]):
     raise ValueError("Duplicate or incomplete source identifiers")
 titles = {
+    "alt-publication-safety":"Ограничения содержимого опубликованной страницы",
+    "onion-car-ui":"Сбой получения пакета, проверка CID и разделение профилей",
+    "keeper-availability":"Доступность хранителей и ограничение запросов",
+    "keeper-playback":"Открытие тестового фильма по частям",
+    "private-film":"Закрытый просмотр и перемотка тестового видео в Chromium",
+    "private-film-firefox":"Закрытый просмотр и перемотка тестового видео в Firefox",
+    "preview-cache":"Срок хранения, вытеснение и сохранность закреплённых копий",
+    "platform-settings":"Пары настроек, запись, повторное открытие и изоляция",
+    "platform-sections":"Экраны в двух профилях, темах и пяти акцентах",
+    "platform-inspect":"Обход кнопок и раскрывающихся меню без оценки бизнес-результата",
+    "platform-projects":"Проекты, копии, переименование, экспорт, импорт и удаление",
+    "platform-exports":"Повторное открытие HTML, ZIP и проверка CAR по CID",
+    "platform-custom-layout":"Свои сетки и секции, от одной до 12 колонок, до 64 ячеек",
+    "platform-grids":"13 схем Flexbox и 96 сеток, отмена и вложенные контейнеры",
+    "platform-layers":"Перенос слоёв, дублирование и блокировка колонок",
+    "platform-bookmarks":"Стартовая страница, вкладки, закладки и удаление публикации",
+    "platform-pair":"Эфир по приглашению, черновик, подтверждение и управление устройствами на тестовом интерфейсе",
+    "platform-inbox":"Ящик с 14 письмами, массовые операции и корзина",
+    "cinema-app":"Кинозал трёх участников на тестовом транспорте",
+    "movie-ui":"Дорожки, воспроизведение и адаптация тестового видео",
+    "browser-unixfs-ui":"Открытие CAR и ограничение активного содержимого",
     "platform-windows":"Две вкладки, изолированное окно и повторный вход",
     "platform-transitions":"Переходы, Паника и возврат из браузера",
     "platform-server":"Правила входа, роли, категории и встречи",
@@ -99,6 +120,22 @@ for name, (result, path) in sorted(outcomes.items()):
         events[key].update(hits)
     rows.append(["Интерфейс", "Пройден" if passed else "Сбой", titles.get(name,name)+" · "+name, str(round(result["ms"]/1000,1))+" с",
                  str(sum(bool(set(h)-{"shown"}) for h in keys.values()))+" элементов с действием" if keys else "Без привязки к разметке"])
+    if passed and name == "platform-sections":
+        for case in load(path/"sections.json"):
+            rows.append(["Экраны","Пройден",case["id"],f'{case["width"]} px · {case["profile"]}',
+                         case["theme"]+" · "+case["accent"]])
+    if passed and name == "platform-settings":
+        for item in load(path/"matrix.json"):
+            if "pairs" in item:
+                detail = (f'{item["fields"]} параметров · {item["pairs"]} пар значений · '
+                          f'{item["rows"]} наборов × {item["profiles"]} профиля')
+            else:
+                detail = f'{item["periods"]} расписаний по минутам недели · {item["limits"]} сочетаний лимитов'
+            rows.append(["Настройки","Пройден",item["name"],item["engine"],detail])
+    if passed and name == "platform-inspect":
+        kinds = {"changed":"Изменение", "review":"Перепроверить", "blocked":"Недоступен"}
+        for item in load(path/"inspect.json"):
+            rows.append(["Обход",kinds[item["result"]],item["key"],str(item["width"])+" px",item["id"]])
     if passed and name == "platform-transitions":
         for profile, source, target in load(path/"transitions.json"):
             rows.append(["Переходы","Пройден",source+" → "+target,profile,name])
@@ -108,15 +145,51 @@ for name, (result, path) in sorted(outcomes.items()):
             if w["state"] != "pass" or len(w["tabs"]) != 3:
                 raise ValueError("Incomplete widget case")
             rows.append(["Виджеты","Пройден",w["title"],str(w["width"])+" px",w["type"]+" · 3 вкладки"])
+def area(file):
+    """Primary functional area by source. Shared controls are counted once."""
+    name = Path(file).stem
+    if "SiteBuilder" in file:
+        return "Конструктор"
+    for label, prefixes in [
+        ("Браузер", ("Browser",)),
+        ("Почта", ("Mail", "ProfileMail")),
+        ("Серверы и группы", ("Group","Server","Room","Community")),
+        ("Чаты и истории", ("Dialog","Direct","ContactFiles","PersonalStickers","PackTransfer","Emoji","Sticker","Story","Motion","Message")),
+        ("Путешествия и медиа", ("Explore","Travel","Discovery","Social","Movie","MediaShelf","VideoHub","Cinema")),
+        ("Эфир и устройства", ("Air","ContactAir","ContactVoice","DesktopAir","Voice","Sound","LiveStudio")),
+        ("Безопасность", ("Security","QuickAccess","Recovery")),
+        ("Репутация", ("Reputation","PersonalRatings")),
+        ("Сеть и хранилище", ("Net","TorCopies","Download","Attachment","FileCustody","Bridge","Entry","Entrance","LinkedDownload")),
+        ("Профиль и синхронизация", ("Identity","Card","Profile","Device","TorDevice","Replica","Invitation","Pair")),
+    ]:
+        if name.startswith(prefixes):
+            return label
+    return "Оболочка и общие элементы"
+
+
 controls = []
+areas = defaultdict(Counter)
 for key, c in sorted(signatures.items(),key=lambda x:(x[1]["file"],x[1]["line"],x[1]["column"])):
     status = "Действие" if acted[key] else "Виден" if seen[key] else "Без события"
     tests = ", ".join(sorted(acted[key] or seen[key]))
+    if c["tag"] == "button":
+        areas[area(c["file"])][status] += 1
+    if c["tag"] == "button" and acted[key] == {"platform-inspect"}:
+        rows.append(["Только обход","Уточнить эффект",c.get("label") or Path(c["file"]).stem,
+                     area(c["file"]),key])
+    if c["tag"] == "button" and not acted[key]:
+        rows.append(["Без нажатия",status,c.get("label") or Path(c["file"]).stem,
+                     area(c["file"]),key])
     title=c.get("label","")
     safe_title=("'"+title) if title.startswith(("=","+","-","@")) else title
     controls.append([key,c["tag"],status," ".join(sorted(events[key])),tests,safe_title])
     source=key.removeprefix("src/")
     rows.append(["Элементы",status,(title+" · " if title else "")+source,c["tag"],tests])
+for label, counts in sorted(areas.items()):
+    missing = counts["Виден"] + counts["Без события"]
+    rows.append(["Разделы","Есть пробелы" if missing else "Все нажаты",label,
+                 f'{counts["Действие"]} из {sum(counts.values())}',
+                 f'Без нажатия {missing} · видны {counts["Виден"]} · без события {counts["Без события"]}'])
 with (root/"controls.csv").open("w",encoding="utf-8-sig",newline="") as f:
     writer=csv.writer(f, delimiter=";")
     writer.writerow(["Исходник, строка и столбец","Элемент","Статус","События","Сценарии действия или показа","Подпись из исходника"])
@@ -138,7 +211,10 @@ counts = {section:dict(Counter(r[1] for r in rows if r[0]==section)) for section
 buttons = [c for c in controls if c[1]=="button"]
 totals = {"sections":counts,"buttons":dict(Counter(c[2] for c in buttons)),
           "fieldsRestored":len({k for w in widgets for k in w.get("fields",[])}),
+          "collections":sum(len(w.get("collections",[])) for w in widgets),
+          "reordered":sum(w.get("reordered",0) for w in widgets),
           "elements":len(controls),"buttonTotal":len(buttons)}
+totals["areas"] = dict(areas)
 dump("summary.json", totals)
 print(json.dumps(totals,ensure_ascii=False))
 report = {"summary":totals,"rows":rows,"notes":notes.get("notes",[])}

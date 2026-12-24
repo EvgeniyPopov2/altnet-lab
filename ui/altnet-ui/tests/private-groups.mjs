@@ -70,11 +70,36 @@ for(const [kind,browser] of Object.entries({chromium,firefox})){
     assert.equal(await p.locator(".gc-card").count(),0);
     await click("Опросы и задачи · 2");
     await p.locator("[data-group-poll]").waitFor();
-    await click("Уведомления");await field("Когда уведомлять").selectOption("mentions");
-    await fill("Слова через запятую","фильм, кино");await field("Тихие часы").click();
+    await click("Уведомления");
+    const alerts=p.locator(".gc-watch form");
+    const notify=name=>alerts.getByRole("button",{name,exact:true});
+    const mode=field("Когда уведомлять");
+    const initialMode=await mode.inputValue();
+    await mode.selectOption("none");
+    assert.equal(await field("Слова через запятую").count(),0);
+    for(const period of [1,8,24]){
+      await notify(period+" ч").click();
+      await alerts.locator("small").filter({hasText:/^До /}).waitFor();
+    }
+    await notify("Снять").click();
+    assert.equal(await alerts.locator("small").filter({hasText:/^До /}).count(),0);
+    await notify("Сбросить").click();
+    assert.equal(await mode.inputValue(),initialMode);
+    await mode.selectOption("all");
+    await mode.selectOption("mentions");
+    await fill("Слова через запятую","фильм, кино");await field("Тихие часы").check();
+    const times=alerts.locator('input[type="time"]');
+    await times.first().fill("22:30");await times.last().fill("22:30");
+    assert.ok(await notify("Сохранить уведомления").isDisabled());
+    await times.last().fill("07:15");
+    assert.ok(await notify("Сохранить уведомления").isEnabled());
+    await alerts.getByLabel("Вечер кино",{exact:true}).check();
     await p.locator(".gc-watch").evaluate(el=>el.scrollIntoView({block:"start"}));
     await shot("alerts",390);await click("Сохранить уведомления");await p.getByText("Настройки сохранены").waitFor();
     await click("Уведомления");assert.equal(await field("Слова через запятую").inputValue(),"фильм, кино");
+    assert.equal(await times.first().inputValue(),"22:30");
+    assert.equal(await times.last().inputValue(),"07:15");
+    assert.ok(await alerts.getByLabel("Вечер кино",{exact:true}).isChecked());
     await click("Уведомления");await click("Закрыть тему");await btn("Открыть тему").waitFor();
     assert.equal(await p.locator("[data-room-text]").count(),0);
     await click("Открыть тему");await click("Отозвать голос");await p.getByText("Проголосовали · 0",{exact:false}).waitFor();

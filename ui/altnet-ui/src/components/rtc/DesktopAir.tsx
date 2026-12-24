@@ -12,6 +12,8 @@ export default function DesktopAir({close}:{close:()=>void}){
   const host=window.altNetDesktopRole==="host";
   const [phase,set]=useState<Phase>("idle"),[invite,link]=useState(""),[local,lab]=useState(false);
   const [code,check]=useState(""),[message,write]=useState(""),[rows,lines]=useState<Line[]>([]);
+  const draftRevision=useRef(0);
+  const [sending,setSending]=useState(false);
   const [voice,call]=useState<Voice>("off"),[muted,mute]=useState(false),[level,meter]=useState(0);
   const [received,ack]=useState(0),[notice,note]=useState("");
   const [capable,enableVideo]=useState(false),[camera,live]=useState(false);
@@ -59,11 +61,14 @@ export default function DesktopAir({close}:{close:()=>void}){
   async function send(op:string,value=""){
     const poll=op==="poll";
     if(poll?pending.current||busy.current:busy.current)return;
+    const revision=draftRevision.current;
+    if(op==="text")setSending(true);
     if(poll)pending.current=true;else{busy.current=true;note("");}
     try{
       const events=await api(op,value);
       if(!alive.current)return;
-      if(op==="text")write("");
+      // A late response may only clear the revision that was submitted.
+      if(op==="text"&&draftRevision.current===revision)write("");
       if(op==="mute"||op==="unmute")mute(op==="mute");
       if(op==="end"){clearVideo();call("off");meter(0);}
       if(op==="call")call("calling");
@@ -76,18 +81,23 @@ export default function DesktopAir({close}:{close:()=>void}){
         note("Сеанс недоступен. Проверьте приглашение, быстрый профиль и точку Yggdrasil. Завершите другое подключение или проверку устройств.");
         void api("close","").catch(()=>{});
       }
-    }finally{if(poll)pending.current=false;else busy.current=false;}
+    }finally{
+      if(poll)pending.current=false;else busy.current=false;
+      if(op==="text"&&alive.current)setSending(false);
+    }
   }
   useEffect(()=>{
     alive.current=true;
     return ()=>{window.clearTimeout(stale.current);alive.current=false;void api("close","").catch(()=>{});};
   },[api]);
+  const pollEvents=useRef<() => void>(()=>{});
+  useEffect(()=>{pollEvents.current=()=>{void send("poll");};});
   useEffect(()=>{
     if(phase==="idle"||phase==="closed")return;
-    const id=window.setInterval(()=>void send("poll"),voice==="on"?60:400);
+    const id=window.setInterval(()=>pollEvents.current(),voice==="on"?60:400);
     return ()=>window.clearInterval(id);
   },[phase,voice]);
-  useEffect(()=>end.current?.scrollIntoView({block:"nearest"}),[rows]);
+  useEffect(()=>{end.current?.scrollIntoView({block:"nearest"});},[rows]);
   return <section className="pair-shell" aria-label="Эфир по приглашению">
     <header><span className="pair-mark"><Headphones/></span><div><h2>Эфир вдвоём</h2><small>Yggdrasil · {title[phase]}</small></div>
       <button onClick={close} title="Завершить сеанс" aria-label="Завершить сеанс"><X/></button></header>
@@ -131,8 +141,8 @@ export default function DesktopAir({close}:{close:()=>void}){
         {row.mine&&<span title={row.id<=received?"Доставлено":"Отправлено"}>{row.id<=received?<CheckCheck/>:"·"}</span>}</div>)}<div ref={end}/>
     </div>}
     {phase==="online"&&<form onSubmit={e=>{e.preventDefault();if(message.trim())void send("text",message);}}>
-      <input placeholder="Сообщение" aria-label="Сообщение" value={message} maxLength={1000} autoComplete="off" onChange={e=>write(e.target.value)}/>
-      <button className="pair-accent" disabled={!message.trim()} aria-label="Отправить"><ArrowUp/></button>
+      <input placeholder="Сообщение" aria-label="Сообщение" value={message} maxLength={1000} autoComplete="off" onChange={e=>{draftRevision.current++;write(e.target.value);}}/>
+      <button className="pair-accent" disabled={sending||!message.trim()} aria-label="Отправить"><ArrowUp/></button>
     </form>}
     {phase==="closed"&&<button onClick={close}>Вернуться к сообщениям</button>}
   </section>;

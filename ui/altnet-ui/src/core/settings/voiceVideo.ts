@@ -89,7 +89,13 @@ export function readVoiceVideoSettings(profile: PrivacyProfile): VoiceVideoSetti
   const def = getDefaultVoiceVideoSettings(profile);
   if (typeof window === "undefined") return def;
 
-  const v = safeParseJson(window.localStorage.getItem(lsKey(profile)));
+  let v: unknown;
+  try {
+    v = safeParseJson(window.localStorage.getItem(lsKey(profile)));
+  } catch {
+    // Even accessing the storage object may be forbidden by the host.
+    return def;
+  }
   if (!v || typeof v !== "object") return def;
 
   const o = v as Record<string, unknown>;

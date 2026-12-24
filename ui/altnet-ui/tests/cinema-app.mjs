@@ -7,8 +7,8 @@ import {createHash} from "node:crypto";
 
 const base=process.env.ALTNET_TEST_URL,dir=process.env.ALTNET_SHOTS;
 if(new URL(base).hostname!=="127.0.0.1")throw Error("Только локальный стенд");
-const film=JSON.parse(readFileSync(join(dir,"screening.json")));
-const music=readFileSync(join(dir,"media-fixture3/public-mp3-0.webm")).toString("base64");
+const film=JSON.parse(readFileSync(join(process.env.ALTNET_QA_MEDIA||dir,"screening.json")));
+const music=readFileSync(join(process.env.ALTNET_QA_MEDIA||dir,"media-fixture3/public-mp3-0.webm")).toString("base64");
 const client=await chromium.launch({args:["--autoplay-policy=no-user-gesture-required"]});
 const errors=[],pages=[],cards=[],tag="c123456789012345";
 const player=p=>p.frameLocator(".cinema-deck iframe").locator("video");

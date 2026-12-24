@@ -1,3 +1,4 @@
+import {controlPlugin} from "./qa-controls.mjs";
 // Рендер настоящий. Ответы двух хранителей и задержка сети воспроизводятся в памяти.
 import {build} from "esbuild";
 import {execFileSync} from "node:child_process";
@@ -113,7 +114,7 @@ window.playMovie=async ([cid,builder])=>{
     loadMedia={site.loadMedia} assetCount={site.assetCount}/>);
 };
 `,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",bundle:true,platform:"browser",write:false,
-plugins:[{name:"isolated",setup(ctx){
+plugins:[controlPlugin,{name:"isolated",setup(ctx){
   ctx.onLoad({filter:/nativeWorkspaceRecords\.ts$/},()=>({contents:"export const workspaceRecords=()=>window.mock;"}));
   ctx.onLoad({filter:/.*/},async a=>a.suffix==="?raw"?{loader:"text",contents:await readFile(a.path,"utf8")}:undefined);
 }}],outdir:"test",define:{"process.env.NODE_ENV":'"production"'}});

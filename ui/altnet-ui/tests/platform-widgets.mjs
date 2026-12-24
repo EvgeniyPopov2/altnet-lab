@@ -10,7 +10,69 @@ const browser=await chromium.launch();
 const results=[];
 // Change each distinct, reversible field on a disposable draft. Do not select
 // files, follow links, enable network access or run project-level actions.
-const exercised=new Set();
+const exercised=new Set(),moved=new Set();
+// Изменения коллекций проверяем на настоящих экземплярах, включая крайние позиции.
+async function collections(panel,tap,result){
+  const button=name=>panel.getByRole("button",{name,exact:true});
+  const snapshot=()=>panel.locator("input,textarea,select").evaluateAll(nodes=>JSON.stringify(nodes.map(n=>[n.value,n.checked])));
+  const moves=async section=>{
+    const candidates=panel.locator("button:enabled").filter({hasText:/^↑$/});
+    const names=await candidates.evaluateAll(nodes=>[...new Set(nodes.map(x=>x.getAttribute("data-alt-qa")))]);
+    for(const key of names){
+      if(!key||moved.has(key))continue;
+      const up=panel.locator('button[data-alt-qa="'+key+'"]:enabled').last();
+      const neighbor=await up.evaluate(n=>n.parentElement.querySelector("button:nth-of-type(2)")?.getAttribute("data-alt-qa"));
+      if(!neighbor)continue;
+      const before=await snapshot();
+      await tap(up);
+      const middle=await snapshot();
+      const down=panel.locator('button[data-alt-qa="'+neighbor+'"]:enabled').last();
+      await tap(down);
+      assert.equal(await snapshot(),before,section+" reorder");
+      if(middle!==before)result.reordered=(result.reordered||0)+1;
+      moved.add(key);
+    }
+  };
+  for(const [caption,del] of [["раздел"],["слайд"],["вкладку"],["карточку"],["шаг"],["пункт"],["изображение"],["позицию"],["отзыв"],["видео"],["пункт меню"],["маркер","маркер"],["возможность","возможность"],["тариф","тариф"]]){
+    const add=button("Добавить "+caption).last();
+    if(!await add.isVisible()||!await add.isEnabled())continue;
+    const remove=button("Удалить"+(del?" "+del:""));
+    const count=await remove.count();
+    await tap(add);
+    assert.equal(await remove.count(),count+1,result.type+" add "+caption);
+    if(!count){
+      await tap(add);assert.equal(await remove.count(),2);
+    }
+    await moves(caption);
+    if(caption==="пункт меню"){
+      await tap(button("+ Подпункт").last());
+      assert.equal(await remove.count(),Math.max(count+1,2)+1);
+      await tap(remove.last());
+    }
+    if(!count)await tap(remove.last());
+    await tap(remove.last());
+    assert.equal(await remove.count(),count,result.type+" remove "+caption);
+    (result.collections??=[]).push(caption);
+  }
+  const add=button("Добавить колонку");
+  if(await add.isVisible()&&await add.isEnabled()){
+    const columns=panel.locator('[aria-label^="Пропорция колонки"]');
+    const before=await columns.count();
+    await tap(add);
+    const grid=await button("Удалить последнюю колонку").isVisible();
+    if(before)assert.equal(await columns.count(),before+1);
+    await tap(button(grid?"Удалить последнюю колонку":"Удалить последнюю пустую колонку"));
+    assert.equal(await columns.count(),before);
+    if(grid){
+      await tap(button("Добавить строку"));
+      await tap(button("Удалить последнюю строку"));
+      if(await button("Объединить").isEnabled()){
+        await tap(button("Объединить"));
+        await tap(button("Разделить"));
+      }
+    }
+  }
+}
 async function exercise(panel,result){
   const fields=panel.locator("select:enabled:visible,textarea:enabled:visible,input:enabled:visible");
   const controls=await fields.evaluateAll(nodes=>nodes.filter(n=>!n.readOnly).map(n=>n.getAttribute("data-alt-qa")));
@@ -95,6 +157,7 @@ try{
         assert.equal(await sidebar.locator("#"+selector).getAttribute("aria-selected"),"true");
         assert.ok((await active.innerText()).trim()||await active.locator("input,button,select").count());
         result.tabs.push(tab);
+        if(tab==="content")await collections(active,tap,result);
         await exercise(active,result);
         if(tab==="content"){
           const field=active.locator('input[type="number"]:visible:enabled:not([readonly])').first();

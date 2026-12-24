@@ -51,6 +51,20 @@ for(const engine of [chromium,firefox]){
     await panic(first).click();await expectPanic(second,false);
     await unlock(second);await status(first,"locked");
     await status(isolated,"absent");
+    await second.setViewportSize({width:engine===chromium?390:320,height:engine===chromium?844:568});
+    await second.evaluate(()=>{location.hash="#section/reputation";});
+    await second.locator(".rep-jump").click();
+    await second.locator("#rep-network-title:focus").waitFor();
+    await second.evaluate(()=>{location.hash="#section/profile";});
+    await status(second,"unlocked");
+    await second.getByRole("button",{name:"Я думаю, устройство скомпрометировано"}).click();
+    await expectPanic(first,true);
+    await status(second,"locked");
+    await second.getByRole("button",{name:"Выключить панику",exact:true}).click();
+    await expectPanic(first,false);
+    await status(second,"locked");
+    await status(first,"locked");
+    await status(isolated,"absent");
     assert.deepEqual(errors,[]);
     console.log(engine.name(),"two windows, panic, reload, explicit unlock and separate storage OK");
   }finally{await browser.close();}
