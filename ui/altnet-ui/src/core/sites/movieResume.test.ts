@@ -1,4 +1,5 @@
 import {beforeEach, expect, it, vi} from "vitest";
+import {musicRetries,waitForMusic} from "./musicRecovery";
 import {filmVolume} from "./film";
 import {createSitePackage} from "./ipfsSitePackage";
 import {fetchMovie,forgetMovie,pendingMovies,storeMovie,watchMovie,type MoviePlan} from "./movieLibrary";
@@ -213,4 +214,94 @@ it("убирает только задание, без удаления опуб
   expect(await pendingMovies()).toEqual([row]);
   await forgetMovie(root);
   expect(actions().map(row=>row[1])).toEqual(["pending","forget"]);
+});
+
+it.each(["fast","anon"] as const)("AltWave %s продолжает с прерванного блока после нескольких отказов",async profile=>{
+  const data=new Uint8Array(262145);
+  data[data.length-1]=1;
+  const volume=await filmVolume(new Blob([data]),0);
+  const name=volume.cid.toString();
+  const track={...rows[0],height:0,size:data.length,parts:[volume.cid],chunks:volume.chunks};
+  const page=await createSitePackage("Альбом",[{path:"index.html",title:"Трек",html:'<video src="alt-film:0:"></video>'}],
+    new Map([["index.html",[track]]]));
+  const {mergeVolumes}=await import("./film");
+  const ids=volume.chunks.map(c=>c.toString());
+  const full=(await volume.car()).slice().buffer;
+  batch.mockRejectedValueOnce(Error("Нет маршрута")).mockResolvedValueOnce([page.car.slice().buffer])
+    .mockResolvedValueOnce([await mergeVolumes([full],name,[ids[0]])]);
+  for(let i=0;i<4;i++)batch.mockRejectedValueOnce(Error("Обрыв"));
+  batch.mockResolvedValueOnce([await mergeVolumes([full],name,[ids[1]])]);
+  const transfer={music:true,limited:()=>true,before:vi.fn(),retryBlock:vi.fn(),received:vi.fn(),verified:vi.fn()};
+  const plan=await fetchMovie(page.root,profile,new AbortController().signal,transfer);
+  expect(await plan.parts.get(name)!()).toEqual(new Uint8Array(full));
+  expect(transfer.retryBlock.mock.calls).toEqual([[0],[0],[1],[2],[3]]);
+  expect(transfer.received.mock.calls).toEqual([[262144,262144],[1,262145]]);
+  const calls=batch.mock.calls.map(([, [row]])=>row);
+  expect(calls.every(r=>r.profile===profile&&r.cid===page.root)).toBe(true);
+  expect(calls.slice(2).map(r=>r.select)).toEqual([[ids[0]],...Array(5).fill([ids[1]])]);
+});
+
+it("AltWave отклоняет повреждённый блок без повтора и ограничивает ожидание индекса",async()=>{
+  const transfer={music:true,limited:()=>true,before:vi.fn(),retryBlock:vi.fn(),received:vi.fn(),verified:vi.fn()};
+  batch.mockResolvedValueOnce([song.car.slice().buffer]).mockResolvedValueOnce([(await parts[1].car()).slice().buffer]);
+  const plan=await fetchMovie(song.root,"fast",new AbortController().signal,transfer);
+  await expect(plan.parts.get(first)!()).rejects.toThrow();
+  expect(transfer.received).not.toHaveBeenCalled();
+  expect(transfer.retryBlock).not.toHaveBeenCalled();
+  batch.mockRejectedValue(Error("Обрыв"));
+  await expect(fetchMovie(song.root,"anon",new AbortController().signal,transfer)).rejects.toThrow("оглавление");
+  expect(transfer.retryBlock).toHaveBeenCalledTimes(musicRetries);
+  expect(batch).toHaveBeenCalledTimes(3+musicRetries);
+});
+
+it("после обрыва плеер AltWave возобновляет запрос или останавливается сразу при закрытии",async()=>{
+  const ctrl=new AbortController();
+  batch.mockResolvedValueOnce([song.car.slice().buffer]);
+  for(let i=0;i<4;i++)batch.mockRejectedValueOnce(Error("Обрыв"));
+  batch.mockResolvedValueOnce([(await parts[0].car()).slice().buffer]).mockRejectedValue(Error("Обрыв"));
+  const {loadMedia}=await watchMovie(song.root,"anon",ctrl.signal);
+  vi.useFakeTimers();
+  try{
+    const read=()=>loadMedia.film!.file(0,()=>!ctrl.signal.aborted).read(0,1);
+    const played=read();
+    await vi.advanceTimersByTimeAsync(9001);
+    expect(await played).toEqual(new Uint8Array([97]));
+    const stopped=expect(read()).rejects.toMatchObject({name:"AbortError"});
+    await vi.advanceTimersByTimeAsync(250);
+    ctrl.abort();
+    await stopped;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(batch).toHaveBeenCalledTimes(7);
+  }finally{vi.useRealTimers();}
+});
+
+it("возврат сети пробуждает ожидание один раз, даже при длинной задержке",async()=>{
+  const events=new EventTarget();
+  vi.stubGlobal("addEventListener",events.addEventListener.bind(events));
+  vi.stubGlobal("removeEventListener",events.removeEventListener.bind(events));
+  vi.useFakeTimers();
+  try{
+    const ctrl=new AbortController();
+    const waiting=waitForMusic(11,ctrl.signal);
+    events.dispatchEvent(new Event("online"));
+    await waiting;
+    expect(vi.getTimerCount()).toBe(0);
+    ctrl.abort();
+    expect(()=>waitForMusic(0,ctrl.signal)).toThrow();
+  }finally{vi.unstubAllGlobals();vi.useRealTimers();}
+});
+
+it.each(["fast","anon"] as const)("AltWave %s не повторяет разрешение на обновление карточек",async profile=>{
+  batch.mockRejectedValueOnce(Error("Обрыв")).mockResolvedValueOnce([song.car.slice().buffer]);
+  vi.useFakeTimers();
+  try{
+    const loading=watchMovie(song.root,profile,new AbortController().signal,true,true);
+    await vi.advanceTimersByTimeAsync(610);
+    expect((await loading).cid).toBe(song.root);
+    const [clicked,retry]=batch.mock.calls.map(([, [row]])=>row);
+    expect(clicked.mediaIndex||clicked.movieLink).toBeTruthy();
+    expect(retry).toMatchObject({cid:song.root,profile});
+    expect(retry.mediaIndex).toBeUndefined();
+    expect(retry.movieLink).toBeUndefined();
+  }finally{vi.useRealTimers();}
 });

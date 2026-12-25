@@ -4,6 +4,7 @@ import {execFileSync} from "node:child_process";
 import {testPages} from "./qa-test-pages.mjs";
 import {register} from "./qa-accounts.mjs";
 const [audio]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--song"],{windowsHide:true}));
+const [longSong]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--song","--feature"],{windowsHide:true,maxBuffer:3000000}));
 const [video]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--short-clip"],{windowsHide:true}));
 await testPages(async({p,url,click,btn,width})=>{
   const out=process.env.ALT_QA_OUT;
@@ -30,12 +31,12 @@ await testPages(async({p,url,click,btn,width})=>{
   });
   await register(p,[]);
   await p.locator("[data-identity-state=unlocked]").waitFor();
-  await p.evaluate(async({audio,video})=>{
+  await p.evaluate(async({audio,video,longSong})=>{
     const {makeMovie}=await import("/src/core/sites/movieLibrary.ts");
     const store=new Map(),files=[];
     const {shareWave}=await import("/src/core/communities/waveList.ts");
     for(const title of ["Лёд","Рассвет","Вечер"]){
-      const file=new File([Uint8Array.from(atob(audio),x=>x.charCodeAt(0))],"sound.webm",{type:"audio/webm"});
+      const file=new File([Uint8Array.from(atob(title==="Лёд"?longSong:audio),x=>x.charCodeAt(0))],"sound.webm",{type:"audio/webm"});
       const plan=await makeMovie(title,[file],()=>{},new AbortController().signal);
       files.push({cid:plan.root,kind:"music",title});
       store.set(plan.root,plan.car);
@@ -62,7 +63,7 @@ await testPages(async({p,url,click,btn,width})=>{
     Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>{window.link=text;}}});
     window.seed=shareWave({name:"Тепло внутри",items:files.slice(0,2)});
     location.hash="#section/music";
-  },{audio,video});
+  },{audio,video,longSong});
   const tab=t=>p.locator('[data-video-tab="'+t+'"]').click();
   await tab("Плейлисты");
   const share=p.locator(".aw-share");
@@ -207,6 +208,7 @@ await testPages(async({p,url,click,btn,width})=>{
   await p.evaluate(()=>{window.reads=[];});
   await click("Включить радио",panel);
   const primed=await moving();
+  await player.evaluate(v=>{if(v.duration>18)v.currentTime=v.duration-12;});
   await p.waitForFunction(()=>window.reads.length===2);
   const next=await p.evaluate(()=>window.reads[1]);
   assert.notEqual(next,primed);
@@ -228,7 +230,17 @@ await testPages(async({p,url,click,btn,width})=>{
   const cached=await moving();
   await click("Дальше",deck);
   await p.locator('[data-video-player="'+cached+'"]').waitFor({state:"detached"});
-  assert.notEqual(await moving(),cached);
+  const following=await moving();
+  assert.notEqual(following,cached);
+  await click("Назад",deck);
+  await p.locator('[data-video-player="'+cached+'"]').waitFor();
+  assert.equal(await moving(),cached);
+  // A remuxed 96 s Opus track extends a fraction past the last 8 s boundary.
+  // Advancing must not depend on a manual skip or on a network request.
+  assert.ok(await player.evaluate(v=>v.duration>=96&&v.duration<96.1));
+  await player.evaluate(v=>{v.currentTime=93;});
+  await p.locator('[data-video-player="'+following+'"]').waitFor({timeout:11000});
+  assert.equal(await moving(),following);
   await p.locator("[data-video-close]").click();
   assert.deepEqual(await p.evaluate(()=>window.reads),[]);
   assert.equal(await p.evaluate(async()=>{
@@ -273,6 +285,7 @@ await testPages(async({p,url,click,btn,width})=>{
   });
   await click("Включить радио",panel);
   await moving();
+  await player.evaluate(v=>{if(v.duration>18)v.currentTime=v.duration-12;});
   await p.waitForFunction(()=>window.measured);
   await player.evaluate(v=>new Promise(resolve=>v.addEventListener("timeupdate",resolve,{once:true})));
   assert.equal(await p.evaluate(()=>window.reads.length),1);

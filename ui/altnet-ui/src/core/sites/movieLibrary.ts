@@ -1,3 +1,4 @@
+import {musicRetries,waitForMusic} from "./musicRecovery";
 import {BLOCK,checkTracks,filmVolume,MAX_FILM,VOLUME,volumeBlocks,mergeVolumes,type FilmTrack} from "./film";
 import {createSitePackage,filmIndex,parseSiteRoot} from "./ipfsSitePackage";
 import {workspaceRecords} from "../nativeWorkspaceRecords";
@@ -76,7 +77,7 @@ export async function makeMovie(title:string, files:File[], progress:Progress, s
   return {...index,title,tracks,parts};
 }
 
-export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:AbortSignal,transfer?:MovieTransfer,interactive=true):Promise<MoviePlan>{
+export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:AbortSignal,transfer?:MovieTransfer,interactive=true,musicPlayback=false):Promise<MoviePlan>{
   const root=parseSiteRoot(address.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();
   const api=workspaceRecords();
   if(!api)throw Error("Откройте приложение AltNet.");
@@ -95,11 +96,24 @@ export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:A
   signal?.addEventListener("abort",cancel,{once:true});
   let raw:unknown;
   try {
-    [raw]=await api.batch("site-transport",[{cid:root,profile,movieLink,...(profile==="fast"&&interactive&&!transfer?{mediaIndex:true}:{})}]);
+    for(let attempt=0;;attempt++){
+      try{
+        // Только начальное нажатие даёт право запросить обновление объявлений.
+        [raw]=await api.batch("site-transport",[{cid:root,profile,movieLink:attempt?undefined:movieLink,
+          ...(!attempt&&profile==="fast"&&interactive&&!transfer?{mediaIndex:true}:{})}]);
+        break;
+      }catch{
+        signal?.throwIfAborted();
+        if(!transfer && musicPlayback && signal && attempt<4){
+          await waitForMusic(attempt,signal);
+          continue;
+        }
+        if(!transfer?.music || attempt>=musicRetries)throw Error("Не удалось получить оглавление. Проверьте ссылку и доступность хранителей в выбранном профиле.");
+        await transfer.retryBlock(attempt);
+        await transfer.before(0);
+      }
+    }
     signal?.throwIfAborted();
-  } catch {
-    signal?.throwIfAborted();
-    throw Error("Не удалось получить оглавление. Проверьте ссылку и доступность хранителей в выбранном профиле.");
   } finally {
     signal?.removeEventListener("abort",cancel);
   }
@@ -108,8 +122,8 @@ export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:A
 }
 
 /** По нажатию зрителя. HTML публикации не передаётся плееру раздела «Видео». */
-export async function watchMovie(address:string,profile:PrivacyProfile,signal:AbortSignal,interactive=true){
-  const plan=await fetchMovie(address,profile,signal,undefined,interactive);
+export async function watchMovie(address:string,profile:PrivacyProfile,signal:AbortSignal,interactive=true,musicPlayback=false){
+  const plan=await fetchMovie(address,profile,signal,undefined,interactive,musicPlayback);
   // Удерживаем только последний ответ плеера (до двух блоков), включая
   // запрос в полёте. При закрытии трека ссылку на ответ сразу отпускаем.
   let recent:{volume:string;ids:string[];pending:Promise<ArrayBuffer>}|undefined;
@@ -153,13 +167,14 @@ export async function watchPlan(plan:Pick<MoviePlan,"root"|"title"|"tracks"|"car
     const bytes=await volume(select,media);
     signal.throwIfAborted();
     return bytes;
-  });
+  },musicStream?.signal);
   signal.throwIfAborted();
   if(!loadMedia?.film || loadMedia.film.id!==0)throw Error();
   return {cid:plan.root,title:plan.title,loadMedia,musicStream,duration:plan.tracks[0].duration,levels:plan.tracks.map(t=>t.height)};
 }
 
 export type MovieTransfer={
+  music?:boolean;
   musicStream?:MusicStream;
   ticket?:number;
   limited:()=>boolean;
@@ -214,7 +229,7 @@ async function fromIndex(root:string,profile:PrivacyProfile,raw:ArrayBuffer,tran
           await transfer.before(length);
           try{data=await read([id]);break;}
           catch(error){
-            if(attempt>=2)throw error;
+            if(attempt>=(transfer.music?musicRetries:2))throw error;
             await transfer.retryBlock(attempt);
           }
         }

@@ -53,8 +53,11 @@ export async function videoReader(file: VideoFile, wholeClip=false, soundIndex=0
       const packets=new EncodedPacketSink(audio);
       return {height:0,duration,mime,dispose:()=>input.dispose(),async part(time){
         if(!Number.isFinite(time)||time<0||time>=duration||input.disposed)throw Error();
-        const offset=wholeClip?0:Math.floor(time/8)*8;
-        const end=Math.min(duration,offset+8);
+        // Отдельный хвост короче пакета Opus не будет запрошен MSE.
+        // Включаем его в последний фрагмент, в том числе при перемотке в хвост.
+        const start=wholeClip?0:Math.floor(time/8)*8;
+        const offset=start>0&&duration<=start+.02?start-8:start;
+        const end=duration<=offset+8.02?duration:offset+8;
         let sample=await packets.getPacket(offset)??await packets.getFirstPacket();
         if(!sample||Math.abs(sample.timestamp-offset)>.12)throw Error();
         const pieces:Uint8Array[]=[];

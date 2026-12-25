@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import secrets
 import subprocess
 import time
 
@@ -24,7 +25,7 @@ def log(*args):
     print(round(time.monotonic()-start,1), *args, flush=True)
 
 
-def guest(stage, home, profile, mode):
+def guest(stage, home, profile, mode, album, soak):
     d = stage.directory
     assert re.fullmatch(r"/dev/shm/altnet-gecko-child-qa\.[A-Za-z0-9]{8}",d)
     private = mode=="offline"
@@ -40,13 +41,17 @@ def guest(stage, home, profile, mode):
                      "if test -d /run/tor; then mount -t tmpfs -o mode=0755,size=64k tmpfs /run/tor; fi"]
     base="/opt/altnet-browser/Browser"
     for name in ("omni.ja","voice_transport.py","contact_air.py","contact_sync.py","network_store.py","fast_replicas.py","replica_car.py","reputation_mailbox.py","mailbox_bridge.py"):
+        if album:
+            break  # Exercise the installed application without runtime overlays.
         target=base+("/" if name=="omni.ja" else "/altnet-linux/")+name
         commands += ["mount --bind "+d+"/"+name+" "+target,"mount -o remount,bind,ro "+target]
     commands.append('exec runuser -u vagrant -- env HOME=/tmp/home XDG_RUNTIME_DIR=/run/user/$(id -u vagrant) TMPDIR=/tmp "$@"')
     cmd=["sudo","-n","unshare","--mount","--propagation","private"]+(["--net"] if private else [])
     cmd+=["sh","-ec","; ".join(commands),"qa","timeout","850","dbus-run-session","--","xvfb-run","-a",
           "-s","-screen 0 1440x1000x24 -nolisten tcp","python3","-IBu",d+"/ubuntu-altwave-network.py",profile,mode,stage.node]
-    return stage.ssh.exec_command(shlex.join(cmd),timeout=390)
+    if album:
+        cmd.append("soak" if soak else "album")
+    return stage.ssh.exec_command(shlex.join(cmd),timeout=850 if album else 390)
 
 
 def clean(client, home):
@@ -62,7 +67,43 @@ shutil.rmtree(path)
     command(client,"python3 -IB -c "+shlex.quote(code)+" "+home)
 
 
-def test(stages, profile):
+def disconnect(stage, profile):
+    """Dedicated, idle test VMs only. Keep management SSH and the other transport up."""
+    client = stage.ssh
+    table = "altwave_qa_"+secrets.token_hex(5)
+    uid = int(command(client, "id -u vagrant"))
+    assert uid > 0
+    if profile == "fast":
+        rule = f'meta skuid {uid} oifname "tun0" meta l4proto tcp counter reject with tcp reset'
+    else:
+        daemon = int(command(client, "id -u debian-tor"))
+        assert daemon > 0 and daemon != uid
+        # The private Tor processes run as the lab user, separately from system Tor.
+        # Leave loopback, the overlay and existing SSH management traffic alone.
+        rule = (f'tcp sport 22 return\n oifname {{ "lo", "tun0" }} return\n'
+                f' meta skuid {daemon} counter drop\n meta skuid {uid} counter drop')
+    rules = (f"table inet {table} {{\n chain pause {{\n type filter hook output priority -5; policy accept;\n"
+             f" {rule}\n }}\n}}\n")
+    cleanup = "/usr/sbin/nft delete table inet "+table
+    # Rollback also on a host crash or lost SSH connection.
+    command(client, "sudo -n systemd-run --quiet --collect --on-active=40s /bin/sh -c "+
+            shlex.quote("/usr/sbin/nft list table inet "+table+" >/dev/null 2>&1 && "+cleanup+" || :"))
+    command(client, "printf %s "+shlex.quote(rules)+" | sudo -n /usr/sbin/nft -f -")
+    since = time.monotonic()
+    try:
+        log(stage.node, "interrupted", profile)
+        time.sleep(16)
+        status = command(client, "sudo -n /usr/sbin/nft list table inet "+table)
+    finally:
+        command(client, "sudo -n "+cleanup)
+    duration = round((time.monotonic()-since)*1000)
+    counters = [int(x) for x in re.findall(r"counter packets (\d+)", status)]
+    log(stage.node, "restored", duration, counters)
+    assert counters and counters[-1] > 0
+    return dict(outageMs=duration,interruptedPackets=sum(counters),userPackets=counters[-1])
+
+
+def test(stages, profile, album, soak, shared):
     homes={}
     workers={}
     checks={}
@@ -108,24 +149,49 @@ def test(stages, profile):
         stack.callback(stop)
         log(profile,"online")
         for n in nodes:
-            workers[n]=guest(stages[n],homes[n],profile,"online")
+            workers[n]=guest(stages[n],homes[n],profile,"online",album,soak)
         cards={n:expect(n,"card")["card"] for n in nodes}
         assert len({c["issuer"] for c in cards.values()})==3
         for n in nodes:
             send(n, peers=[cards[k] for k in nodes if k!=n])
         for n in nodes:
             expect(n,"ready")
+        roots={n:[] for n in nodes}
+        for i in range(3 if album else 1):
+            for n in nodes:
+                args=["node","tests/movie-fixture.mjs","--song","--tone="+str(tones[n]+40*i)]
+                if album:
+                    args.append("--feature")
+                song,=json.loads(subprocess.check_output(args,cwd=tests.parent/"ui/altnet-ui",timeout=30))
+                send(n,song=song)
+            for n in nodes:
+                roots[n].append(expect(n,"published")["cid"])
+        assert len({cid for group in roots.values() for cid in group})==(9 if album else 3)
+        if not album:
+            roots={n:v[0] for n,v in roots.items()}
         for n in nodes:
-            song,=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs","--song","--tone="+str(tones[n])],cwd=tests.parent/"ui/altnet-ui",timeout=30))
-            send(n,song=song)
-        roots={n:expect(n,"published")["cid"] for n in nodes}
-        assert len(set(roots.values()))==3
-        for n in nodes:
-            send(n,cid=roots[previous[n]])
+            send(n,cid=roots[previous[n]],hz=tones[previous[n]],shared=shared)
+        if album:
+            for n in nodes:
+                expect(n,"listening")
+            for n in nodes:
+                send(n,op="download")
+            def interrupt(n):
+                cuts=[]
+                for track in range(2 if soak else 1):
+                    assert expect(n,"partial")["track"]==track+1
+                    cuts.append(disconnect(stages[n],profile))
+                return cuts
+            with ThreadPoolExecutor(3) as pool:
+                outages=dict(zip(nodes,pool.map(interrupt,nodes)))
         for n in nodes:
             result=expect(n,"saved")
             checks[n]=dict(source=previous[n],downloadMs=result["ms"],
                            incoming=result["incoming"],outgoing=result["outgoing"])
+            if album:
+                checks[n].update(outages=outages[n],retryVisible=result["retryVisible"],liveMs=result["liveMs"],
+                                 liveWindows=result["liveWindows"],liveAudio=result["liveAudio"])
+                log(n, "album",checks[n])
         for n in nodes:
             send(n,op="close")
         for n in nodes:
@@ -133,7 +199,7 @@ def test(stages, profile):
             close(n)
         log(profile,"all clients closed, starting isolated network namespaces")
         for n in nodes:
-            workers[n]=guest(stages[n],homes[n],profile,"offline")
+            workers[n]=guest(stages[n],homes[n],profile,"offline",album,soak)
             send(n,cid=roots[previous[n]],hz=tones[previous[n]])
         for n in nodes:
             result=expect(n,"played")
@@ -148,25 +214,31 @@ def test(stages, profile):
 def main(args):
     cfg=json.loads(args.connections.read_text(encoding="utf-8-sig"))
     assert __debug__ and not args.out.exists()
-    files=lab["build"](args.dist.resolve())
+    assert not (args.soak or args.shared) or args.album
+    if args.album:
+        assert re.fullmatch("[0-9a-f]{64}",args.album)
+    files=lab["build"](args.dist.resolve(),installed=bool(args.album))
     for name in ("ubuntu-altwave-network.py","ubuntu-voice-room.py","ubuntu-identity-guest.py"):
         files[name]=(tests/name).read_bytes()
     for name in ("contact_air.py","contact_sync.py","voice_transport.py","fast_replicas.py"):
         files[name]=(tests.parent/"browser/tor-browser/linux"/name).read_bytes()
-    report={"build":hashlib.sha256(files["omni.ja"]).hexdigest(),"results":{}}
+    report={"build":args.album or hashlib.sha256(files["omni.ja"]).hexdigest(),"results":{}}
     log("built",report["build"][:10])
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=3) as pool:
         def prepare(n):
             client=ssh({**cfg[n],"authTimeout":45})
             stack.callback(client.close)
             assert command(client,"hostname").strip()==n
+            if args.album:
+                assert not command(client,"who").strip()
+                assert command(client,"cat /opt/altnet-browser/BUILD-SHA256").strip()==args.album
             stage=qa["Stage"](n,client,files)
             stack.callback(stage.cleanup)
             log(n,"staged")
             return stage
         stages=dict(zip(nodes,pool.map(prepare,nodes)))
         for profile in args.profiles:
-            report["results"][profile]=test(stages,profile)
+            report["results"][profile]=test(stages,profile,bool(args.album),args.soak,args.shared)
     with args.out.open("x", encoding="utf-8") as f:
         json.dump(report,f,indent=2)
 
@@ -176,4 +248,8 @@ if __name__=="__main__":
     for key in ("dist","connections","out"):
         parser.add_argument(key,type=Path)
     parser.add_argument("--profiles",choices=["anon","fast"],nargs="+",default=["fast","anon"])
+    parser.add_argument("--album",metavar="INSTALLED_SHA256",
+                        help="Idle lab only. Interrupt the selected transport for 16 seconds on all three guests.")
+    parser.add_argument("--soak",action="store_true",help="With --album: two interruptions and two complete playback cycles.")
+    parser.add_argument("--shared",action="store_true",help="With --album: import one AltWave link instead of three individual CIDs.")
     main(parser.parse_args())

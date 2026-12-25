@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import {useDownloads} from "../components/downloadContext";
 import {accountService,type Profile} from "../core/identity/accountService";
 import type {MusicStream} from "../core/sites/movieLibrary";
+import {musicRetries,waitForMusic} from "../core/sites/musicRecovery";
 import {TrafficGate,type DownloadQueue} from "../core/sites/downloadQueue";
 import {effectiveLimit,resourcePause} from "../core/sites/networkPlan";
 import {removeMusic,savedMusic,saveMusic,type SavedSong} from "../core/sites/offlineMusic";
@@ -10,7 +11,7 @@ import type {QueueClip} from "../core/communities/travel";
 function allowed(q:DownloadQueue,signal:AbortSignal){
   signal.throwIfAborted();
   const s=q.snapshot();
-  if(!navigator.onLine||!s.online||s.active||s.busy||s.call||s.outside||s.paused||s.budget?.blocked||
+  if(s.active||s.busy||s.call||s.outside||s.paused||s.budget?.blocked||
     !s.resources||resourcePause(s.resources)||s.resources.budget?.blocked)throw Error("pause");
 }
 export const size=(n:number)=>n<1024**2?Math.ceil(n/1024)+" КиБ":Number((n/1024**2).toFixed(1)).toLocaleString("ru")+" МиБ";
@@ -42,25 +43,48 @@ export function useOfflineMusic(profile:Profile,owner:string,cover:(cid:string)=
         if(remove)await removeMusic(vault,c.cid);
         else{
           if(!queue||queue.profile!==profile||!eligible(c))throw Error("blocked");
-          const fresh=await queue.sample(false);
-          if(!fresh){
-            await new Promise(r=>setTimeout(r,350));
-            if(!await queue.sample(false))throw Error("pause");
-          }
           const rate=()=>effectiveLimit(queue.snapshot().limit,queue.snapshot().resources);
           const gate=new TrafficGate(rate);
           const label="Скачиваем "+(count+1)+" из "+files.length;
+          let progress=label;
+          let lastSample=-Infinity;
+          const ready=async()=>{
+            for(let attempt=0;;attempt++){
+              signal.throwIfAborted();
+              vault.check();
+              if(!eligible(c))throw Error("blocked");
+              const s=queue.snapshot();
+              if(s.call||s.outside||s.paused||s.budget?.blocked||s.resources?.budget?.blocked)throw Error("pause");
+              if(navigator.onLine && s.online){
+                const refresh=performance.now()-lastSample>=3000;
+                if(!refresh || await queue.sample(false)){
+                  if(refresh)lastSample=performance.now();
+                  vault.check();
+                  if(!eligible(c))throw Error("blocked");
+                  allowed(queue,signal);
+                  set(progress);
+                  return;
+                }
+              }
+              if(attempt>=musicRetries)throw Error("pause");
+              set(label+" · Ждём сеть");
+              await waitForMusic(attempt,signal);
+            }
+          };
           set(label);
           await saveMusic(vault,c.cid,signal,{
-            musicStream,limited:()=>true,
+            music:true,musicStream,limited:()=>true,
             before:async bytes=>{
-              if(!eligible(c))throw Error("blocked");
-              allowed(queue,signal);await gate.charge(bytes,signal);allowed(queue,signal);
-              if(!eligible(c))throw Error("blocked");
+              await ready();
+              if(bytes){await gate.charge(bytes,signal);await ready();}
             },
-            retryBlock:async attempt=>{await new Promise(r=>setTimeout(r,350*2**attempt));allowed(queue,signal);},
-            verified:f=>set(label+" · "+Math.round(f*100)+"%"),
-            received:(_bytes,total)=>set(label+" · "+size(total))
+            retryBlock:async attempt=>{
+              lastSample=-Infinity;
+              set(label+" · Связь прервалась, продолжим автоматически");
+              await waitForMusic(attempt,signal);
+            },
+            verified:f=>set(progress=label+" · "+Math.round(f*100)+"%"),
+            received:(_bytes,total)=>set(progress=label+" · "+size(total))
           },cover(c.cid));
         }
         count++;

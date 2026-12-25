@@ -271,7 +271,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     top.current?.scrollIntoView({block:"start"});
     try{
       const film=offline?await playOffline(await accountService.offlineMusic(profile,owner.id),cid,controller.signal):
-        await (ready?.pending.catch(()=>watchMovie(cid,profile,controller.signal,false))??watchMovie(cid,profile,controller.signal,!keep));
+        await (ready?.pending.catch(()=>watchMovie(cid,profile,controller.signal,false))??watchMovie(cid,profile,controller.signal,!keep,!r&&!entry?.wave&&(entry?entry.kind==="music":music)));
       if(controller.signal.aborted)return;
       if(next&&!recheck(next.items[next.index])){deny();return;}
       const at=resumeAt(shelf?.history.find(c=>c.cid===film.cid));

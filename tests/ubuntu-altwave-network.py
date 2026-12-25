@@ -1,6 +1,8 @@
 """AltWave на одноразовых профилях. Приёмники получают только контакт и CID."""
+from contextlib import contextmanager
 from pathlib import Path
 import array
+import base64
 import json
 import os
 import re
@@ -16,7 +18,9 @@ src = Path(__file__).parent
 mail = runpy.run_path(str(src/"ubuntu-mailbox-guest.py"))
 ws, click, wait = mail["ws"], mail["click"], mail["wait"]
 folder = Path.home()
-profile, mode, node = sys.argv[1:]
+profile, mode, node = sys.argv[1:4]
+soak = sys.argv[4:] == ["soak"]
+album = soak or sys.argv[4:] == ["album"]
 assert profile in ("anon", "fast") and mode in ("online", "offline")
 assert folder == Path("/tmp/home") and folder.stat().st_uid == os.getuid() != 0
 assert re.fullmatch("node[123]", node) and socket.gethostname() == node
@@ -30,7 +34,7 @@ def emit(event, **fields):
 
 
 def receive():
-    line = sys.stdin.readline(300000)
+    line = sys.stdin.readline(3000000 if album else 300000)
     if not line:
         raise EOFError()
     return json.loads(line)
@@ -53,7 +57,7 @@ def see(selector, timeout=30):
     def visible():
         if shown(selector):
             return True
-        if selector.startswith("[data-video-player") and shown(".vh-page [role=alert]"):
+        if selector.startswith("[data-video-player") and shown(".vh-page > [role=alert]"):
             raise RuntimeError(diagnostic())
         return False
     wait(visible, selector, timeout)
@@ -86,7 +90,8 @@ def route(section):
 def put(selector, value):
     assert b.panel("""
         const el=win.document.querySelector(args[0]);
-        const obj=el.tagName==='SELECT'?content.HTMLSelectElement:content.HTMLInputElement;
+        const obj=el.tagName==='SELECT'?content.HTMLSelectElement:
+          el.tagName==='TEXTAREA'?content.HTMLTextAreaElement:content.HTMLInputElement;
         Object.getOwnPropertyDescriptor(obj.prototype,'value').set.call(el,args[1]);
         for(const kind of ['input','change'])el.dispatchEvent(new content.Event(kind,Cu.cloneInto({bubbles:true},content)));
         return el.value===args[1];
@@ -191,28 +196,32 @@ def music():
     see('[data-media-section=music][data-video-hub='+profile+']')
 
 
-def publish():
-    if profile == "anon":
+def publish(index=0):
+    if profile == "anon" and not index:
         tap("[data-tor-copies]")
         tap('[data-copy-preset="128"]')
         tap("[data-copy-apply]")
         wait(lambda: mail["replica_state"]()[0] == 128*1024**2, "quota", 20)
         tap("dialog[open] [data-copy-close]")
     music()
-    tap(".vh-page>header .vh-primary")
+    if not shown("[data-film-files]"):
+        tap(".vh-page>header .vh-primary")
     see("[data-film-files]")
     step("prepare-audio")
     raw = receive()["song"]
-    assert 5000 < len(raw) < 280000
-    put("[data-film-title]", "AltWave "+node+" "+profile)
+    assert 5000 < len(raw) < (2400000 if album else 280000)
+    put("[data-film-title]", "AltWave "+node+" "+profile+" "+str(index+1))
+    for pos in range(0,len(raw),100000):
+        assert b.panel("win.__audio=(win.__audio||'')+args[0];return true;",raw[pos:pos+100000])
     assert b.panel("""
         const el=win.document.querySelector("[data-film-files]"), dt=new content.DataTransfer();
-        const a=Uint8Array.from(atob(args[0]),x=>x.charCodeAt(0));
+        const a=Uint8Array.from(atob(win.__audio),x=>x.charCodeAt(0));
+        delete win.__audio;
         dt.items.add(new content.File(Cu.cloneInto([a],content),"music.webm",Cu.cloneInto({type:"audio/webm"},content)));
         el.files=dt.files;
         el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
         return el.files.length===1;
-    """, raw)
+    """)
     see("[data-film-encoding]")
     put("[data-film-encoding]", "source")
     tap("[data-film-prepare]:enabled")
@@ -240,7 +249,7 @@ def traffic():
     return info[1:]
 
 
-def download(cid):
+def check_remote(cid):
     music()
     assert re.fullmatch("b[a-z2-7]{58}", cid)
     step("check-empty")
@@ -248,6 +257,10 @@ def download(cid):
         const [u]=await win.altNetRecords.batch(args[0],Cu.cloneInto([{op:'status',key:''}],content));
         return !!u.items&&!u.items.some(r=>r.cid===args[1]);
     ""","tor-replica-settings" if profile=="anon" else "replica-settings",cid)
+
+
+def open_remote(cid):
+    check_remote(cid)
     tap("[data-video-link]")
     see("[data-video-address]")
     put("[data-video-address]", "ipfs://"+cid)
@@ -255,6 +268,11 @@ def download(cid):
     tap(".vh-page form button:enabled")
     deck = '[data-video-player="'+cid+'"]'
     see(deck, 120)
+    return deck,started
+
+
+def download(cid):
+    deck,started=open_remote(cid)
     btn = deck+" .aw-download button"
     see(btn)
     assert b.panel("return !win.document.querySelector(args[0]).disabled", btn)
@@ -277,30 +295,20 @@ def download(cid):
     emit("saved",ms=elapsed,incoming=incoming,outgoing=outgoing)
 
 
-def play(cid, hz):
-    assert socket.if_nameindex()==[(1,"lo")]
-    music()
-    tap('[data-video-tab="Офлайн"]')
-    see(".aw-offrow")
-    assert b.panel("return win.document.querySelectorAll('.aw-offrow').length===1")
-    step("pcm")
+@contextmanager
+def capture(name):
     assert os.environ["PULSE_SERVER"].endswith("/pa/socket") and os.environ["PULSE_SINK"]=="speakers"
-    target = folder/"signal"
+    target = folder/name
     with target.open("xb") as f:
         proc=subprocess.Popen(["parec","--device=speakers.monitor","--latency-msec=40","--raw","--format=s16le","--channels=1","--rate=16000"],stdout=f,stderr=subprocess.DEVNULL)
         try:
-            tap(".aw-authors .vh-primary")
-            deck = '[data-video-player="'+cid+'"]'
-            see(deck)
-            step("audio")
-            time.sleep(1.2)
-            if shown('.deck-main[aria-label="Воспроизвести"]'):
-                tap('.deck-main[aria-label="Воспроизвести"]')
-            wait(lambda:b.panel("return Number(win.document.querySelector('.deck-meter input')?.value)>=5.4;"),"playback position",20)
-            time.sleep(1.2)
+            yield target
         finally:
             proc.terminate()
             proc.wait(timeout=6)
+
+
+def tones(target):
     pcm = array.array("h",target.read_bytes())
     # Периоды на реальном выходе PulseAudio, без учёта тишины и краёв затухания.
     frames=[]
@@ -308,6 +316,169 @@ def play(cid, hz):
         xs=pcm[i:i+1600]
         if sum(v*v for v in xs)>1600*100**2:
             frames.append(10*sum(a<=0<c for a,c in zip(xs,xs[1:])))
+        else:
+            frames.append(0)
+    return frames
+
+
+def start_if_paused():
+    # A slow first segment can finish between testing the label and clicking it.
+    selector='.deck-main[aria-label="Воспроизвести"]'
+    if shown(selector):
+        deadline=time.monotonic()+(15 if mode=="online" else 2)
+        while time.monotonic()<deadline and shown(selector):
+            time.sleep(.35)
+        if shown(selector):
+            try:
+                tap(selector)
+            except RuntimeError:
+                if not shown('.deck-main[aria-label="Пауза"]'):
+                    raise
+
+
+def silence(frames):
+    # Include the time BETWEEN interruptions. A good window can hide a later stall.
+    longest = total = run = 0
+    for tone in frames:
+        if tone:
+            run = 0
+        else:
+            run += 100
+            total += 100
+            longest = max(longest, run)
+    return dict(observedMs=len(frames)*100,silentMs=total,longestSilenceMs=longest)
+
+
+def import_album(roots):
+    for cid in roots:
+        check_remote(cid)
+    tap('[data-video-tab="Плейлисты"]')
+    tap(".aw-share summary")
+    # Transfer the public playlist descriptor only. No media or account state in the fixture.
+    payload={"name":"Дорога","genre":"","tracks":[[cid,"Трек "+str(i+1)] for i,cid in enumerate(roots)]}
+    encoded=base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    put(".aw-share textarea","altwave:1.u"+encoded)
+    tap(".aw-share textarea + button:enabled")
+    see(".aw-share ol li:nth-child(3)")
+    tap(".aw-share ol + button:enabled")
+
+
+def assemble(roots):
+    for i,cid in enumerate(roots):
+        emit("progress",phase="opening track",paired=i+1)
+        deck,_=open_remote(cid)
+        tap(deck+" .ms-add summary")
+        if not i:
+            put(deck+" .ms-add input","Дорога")
+            tap(deck+" .ms-add form button:enabled")
+        else:
+            tap(deck+" .ms-add button[aria-pressed=false]")
+        see(deck+" .ms-add button[aria-pressed=true]")
+        tap("[data-video-close]")
+    tap('[data-video-tab="Плейлисты"]')
+
+
+def download_album(roots,hz,shared=False):
+    assert len(set(roots))==len(roots)==3
+    (import_album if shared else assemble)(roots)
+    btn=".ms-library .aw-download button"
+    see(btn)
+    tap("[data-download-center]")
+    field="dialog[open] [data-queue-limit]:enabled"
+    see(field)
+    put(field,"64")
+    tap("[data-queue-apply]:enabled")
+    wait(lambda:not shown("[data-queue-apply]"),"rate limit",15)
+    tap('[aria-label="Закрыть загрузки"]')
+    tap(".ms-library .vh-primary")
+    see('[data-video-player="'+roots[0]+'"]',120)
+    time.sleep(1.2)
+    start_if_paused()
+    def position():
+        return b.panel("return Number(win.document.querySelector('.deck-meter input')?.value)||0;")
+    wait(lambda:position()>=2,"online audio",45)
+    tap('[aria-label="Свернуть плеер"]')
+    see('[data-media-mode="mini"]')
+    emit("listening")
+    assert receive()=={"op":"download"}
+    started=time.monotonic()
+    tap(btn)
+    step("saving")
+    partial=[]
+    retry=False
+    live=position()
+    def saved():
+        nonlocal retry,live
+        label=b.panel("return win.document.querySelector(args[0])?.textContent||'';",btn)
+        if "КиБ" in label and len(partial)<(2 if soak else 1) and f"{len(partial)+1} из 3" in label:
+            partial.append(time.monotonic())
+            emit("partial",track=len(partial))
+        if "прервалась" in label or "Ждём сеть" in label:
+            retry=True
+        if label=="Доступно офлайн":
+            return True
+        if shown(".ms-library .aw-download small"):
+            raise RuntimeError(diagnostic())
+        live=max(live,position())
+        return False
+    with capture("live-pcm") as target:
+        recording=time.monotonic()
+        wait(saved,"save album",330)
+    assert len(partial)==(2 if soak else 1) and time.monotonic()-partial[-1]>=16 and live>17
+    frames=tones(target)
+    windows=[]
+    for stamp in partial:
+        # Measure actual output around each interruption, including link recovery.
+        start=max(0,round((stamp-recording)*10)-10)
+        window=frames[start:start+220]
+        heard=[i for i,v in enumerate(window) if any(abs(v-hz-40*j)<=15 for j in range(3))]
+        if len(window)<165 or len(heard)<.90*len(window):
+            raise RuntimeError("live signal "+str((len(heard),len(window))))
+        gap=max(b-a-1 for a,b in zip([-1]+heard,heard+[len(window)]))
+        windows.append(dict(windowMs=len(window)*100,signalMs=len(heard)*100,longestGapMs=gap*100))
+    incoming,outgoing=traffic()
+    assert min(incoming,outgoing)>1024**2
+    emit("saved",ms=round(1000*(time.monotonic()-started)),incoming=incoming,
+         outgoing=outgoing,retryVisible=retry,liveMs=round(live*1000),
+         liveWindows=windows,liveAudio=silence(frames))
+
+
+def play(cid, hz):
+    assert socket.if_nameindex()==[(1,"lo")]
+    music()
+    tap('[data-video-tab="Офлайн"]')
+    see(".aw-offrow")
+    assert b.panel("return win.document.querySelectorAll('.aw-offrow').length===args[0]",3 if album else 1)
+    if album:
+        tap('[data-video-tab="Плейлисты"]')
+        see(".ms-library .aw-download button:disabled")
+    step("pcm")
+    with capture("signal") as target:
+        tap(".ms-library .vh-primary" if album else ".aw-authors .vh-primary")
+        deck = '[data-video-player="'+(cid[0] if album else cid)+'"]'
+        see(deck)
+        step("audio")
+        time.sleep(1.2)
+        start_if_paused()
+        if soak:
+            tap('[aria-label="Повтор списка"][aria-pressed=false]')
+            see('[aria-label="Повтор списка"][aria-pressed=true]')
+        for i,root in enumerate(cid*2 if soak else cid if album else [cid]):
+            if i:
+                see('[data-video-player="'+root+'"]',30)
+                emit("progress",phase="next track",paired=i+1)
+            step("audio")
+            wait(lambda:b.panel("return Number(win.document.querySelector('.deck-meter input')?.value)>=args[0];",94 if album else 5.4),
+                 "playback position",135 if album else 20)
+        time.sleep(1.2)
+    frames=tones(target)
+    if album:
+        counts=[sum(abs(v-hz-40*i)<=15 for v in frames) for i in range(3)]
+        if min(counts)<860*(2 if soak else 1):
+            raise RuntimeError("PCM "+str(counts))
+        emit("played", signalMs=100*sum(counts), offlineAudio=silence(frames), cycles=2 if soak else 1, trackMs=[c*100 for c in counts], hz=hz, loopbackOnly=True)
+        return
+    frames=[v for v in frames if v]
     matches=sum(abs(v-hz)<=15 for v in frames)
     if matches<48 or matches<len(frames)*.85:
         raise RuntimeError("PCM "+str((matches,len(frames))))
@@ -348,8 +519,13 @@ def main():
             else:
                 connect(peers)
                 emit("ready")
-                publish()
-                download(receive()["cid"])
+                for i in range(3 if album else 1):
+                    publish(i)
+                request=receive()
+                if album:
+                    download_album(request["cid"],request["hz"],request["shared"])
+                else:
+                    download(request["cid"])
                 assert receive()=={"op":"close"}
             step("lock")
             mail["lock"]()
@@ -361,7 +537,7 @@ if __name__=="__main__":
         main()
     except Exception as exc:
         frames = [f.lineno for f in traceback.extract_tb(exc.__traceback__)]
-        details = str(exc)[:155] if isinstance(exc,RuntimeError) and stage in ("saving","audio") else ""
+        details = str(exc)[:155] if isinstance(exc,RuntimeError) and (stage in ("saving","audio") or stage.startswith("[data-video-player") or str(exc).startswith("hit ")) else ""
         try:
             details=b.panel("""return [...win.document.querySelectorAll('.aw-download small,.vh-page [role=alert],.tc-film [role=alert]')].map(e=>e.innerText).join(' ').slice(0,170)""")
         except Exception:
