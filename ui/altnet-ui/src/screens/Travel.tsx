@@ -20,7 +20,7 @@ import {news} from "../core/communities/subscriptions";
 import {Bell} from "lucide-react";
 import "./travel.css";
 
-export type TravelControls={lookup?:{cid:string;done:()=>void};directoryState:{view:NetworkView;warning?:string};data:Shelf;marks:ReputationEntry[];error:string;change:(a:Change)=>void;play:(items:QueueClip[],index:number)=>void};
+export type TravelControls={download?:(tracks:QueueClip[])=>React.ReactNode;lookup?:{cid:string;done:()=>void};directoryState:{view:NetworkView;warning?:string};data:Shelf;marks:ReputationEntry[];error:string;change:(a:Change)=>void;play:(items:QueueClip[],index:number)=>void};
 type Props={onSite?:OpenSite;hub:Communities;media:TravelControls;open:(id:string,channel?:number,agenda?:boolean)=>void;video:(tab?:MediaTab)=>void;profile:()=>void};
 const sections=[
   ["mix","Для вас",Sparkles],["news","Новинки",Bell],["servers","Сообщества",UsersRound],["network","Публикации",Search],["music","Музыка",Headphones],
@@ -180,7 +180,7 @@ export default function Travel({hub,media,open,video,profile,onSite}:Props){
       <p>{mode==="fast"?"Камеры и экран доступны в установленном клиенте через Yggdrasil.":"В анонимном профиле доступны кинозалы и афиша. Для прямого эфира нужен быстрый профиль."} Для входа откройте нужный канал и подтвердите подключение.</p>
       {hub.channels.error&&<button className="cm-btn" onClick={hub.channels.refresh}>Повторить загрузку каналов</button>}
     </div>}
-    {!hasQuery&&(tab==="music"||tab==="short"||tab==="film")&&<AltWave key={tab} owner={owner} sources={view.sources} marks={marks} data={data} kind={tab} change={change}
+    {!hasQuery&&(tab==="music"||tab==="short"||tab==="film")&&<AltWave download={media.download} key={tab} owner={owner} sources={view.sources} marks={marks} data={data} kind={tab} change={change}
       play={(tracks,index)=>{video(tab==="music"?"Музыка":tab==="short"?"Клипы":undefined);play(tracks,index);}}/>}
     {!!playlists.length&&<MixCards lists={playlists} data={data} change={change} play={begin}/>}
     {tab==="short"&&!!items.length&&<p className="ds-tip">Листайте вверх и вниз. Откройте клип для непрерывного просмотра.</p>}

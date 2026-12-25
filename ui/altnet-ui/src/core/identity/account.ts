@@ -281,6 +281,12 @@ export async function openAccountData(session:AccountSession,ciphertext:string) 
   try { return await open(DATA,ciphertext,key); } finally { key.fill(0); }
 }
 // Отдельный тип JWE. Между профилями и с адресной книгой записи невзаимозаменяемы.
+export async function offlineMusicData(session:AccountSession,scope:string,mode:"read"|"write",value:string){
+  const key=base64url.decode(owned(session).local.storageKey);
+  const type="altnet-offline-audio-v1-"+scope+"+jwe";
+  try{return await (mode==="read"?open(type,value,key):seal(type,value,key));}
+  finally{key.fill(0);}
+}
 export async function movieShelfData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string) {
   const key=base64url.decode(owned(session).local.storageKey);
   const type="altnet-movies-"+profile+"-v1+jwe";

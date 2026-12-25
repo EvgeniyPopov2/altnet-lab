@@ -76,7 +76,7 @@ export async function makeMovie(title:string, files:File[], progress:Progress, s
   return {...index,title,tracks,parts};
 }
 
-export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:AbortSignal):Promise<MoviePlan>{
+export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:AbortSignal,transfer?:MovieTransfer):Promise<MoviePlan>{
   const root=parseSiteRoot(address.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();
   const api=workspaceRecords();
   if(!api)throw Error("Откройте приложение AltNet.");
@@ -97,22 +97,31 @@ export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:A
     signal?.removeEventListener("abort",cancel);
   }
   if(!(raw instanceof ArrayBuffer))throw Error("Индекс недоступен.");
-  return fromIndex(root,profile,raw);
+  return fromIndex(root,profile,raw,transfer);
 }
 
 /** По нажатию зрителя. HTML публикации не передаётся плееру раздела «Видео». */
 export async function watchMovie(address:string,profile:PrivacyProfile,signal:AbortSignal){
   const plan=await fetchMovie(address,profile,signal);
-  const api=workspaceRecords();
-  if(!api)throw Error();
+  return watchPlan(plan,signal,async(select,media)=>{
+    const api=workspaceRecords();
+    if(!api)throw Error();
+    const [part]=await api.batch("site-transport",[{cid:plan.root,profile,select,...media}]);
+    if(!(part instanceof ArrayBuffer))throw Error();
+    return new Uint8Array(part);
+  });
+}
+
+export async function watchPlan(plan:Pick<MoviePlan,"root"|"title"|"tracks"|"car">,signal:AbortSignal,
+  volume:(select:string[],part:import("./film").PartRequest)=>Promise<Uint8Array>){
   const {openSitePage}=await import("./ipfsSitePackage");
   const {loadMedia}=await openSitePage(plan.root,"index.html",async(select,media)=>{
     signal.throwIfAborted();
     if(!media)return plan.car;
-    const [part]=await api.batch("site-transport",[{cid:plan.root,profile,select,...media}]);
+    if(!Array.isArray(select))throw Error();
+    const bytes=await volume(select,media);
     signal.throwIfAborted();
-    if(!(part instanceof ArrayBuffer))throw Error();
-    return new Uint8Array(part);
+    return bytes;
   });
   signal.throwIfAborted();
   if(!loadMedia?.film || loadMedia.film.id!==0)throw Error();
@@ -120,7 +129,7 @@ export async function watchMovie(address:string,profile:PrivacyProfile,signal:Ab
 }
 
 export type MovieTransfer={
-  ticket:number;
+  ticket?:number;
   limited:()=>boolean;
   before:(bytes:number)=>Promise<void>;
   retryBlock:(attempt:number)=>Promise<void>;
@@ -138,7 +147,7 @@ async function fromIndex(root:string,profile:PrivacyProfile,raw:ArrayBuffer,tran
     const volume=link.toString(), size=Math.min(VOLUME,t.size-n*VOLUME);
     const read=async(select?:string[])=>{
       const [data]=await api.batch("site-transport",[{cid:root,profile,volume,proof,
-        ...(select?{select}:{}),...(transfer?{queueTicket:transfer.ticket}:{})}]);
+        ...(select?{select}:{}),...(transfer?.ticket!==undefined?{queueTicket:transfer.ticket}:{})}]);
       if(!(data instanceof ArrayBuffer))throw Error("Часть недоступна.");
       return data;
     };

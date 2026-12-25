@@ -1,7 +1,7 @@
 /* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
-const BUCKETS = new Set(["localStorage", "altnet-published-sites", "altnet-ipfs-site-cache", "altnet-sitebuilder-drafts"]);
+const BUCKETS = new Set(["localStorage", "altnet-published-sites", "altnet-ipfs-site-cache", "altnet-sitebuilder-drafts", "altnet-offline-audio"]);
 const DB_NAME = "workspace-v1";
 const STORE = "records";
 const DATA_ORIGIN = "resource://altnet-client-data/";
@@ -3059,6 +3059,12 @@ const listenRecords = async msg => {
     } else {
     if (!role || !BUCKETS.has(bucket) || bucket === "localStorage" || !Array.isArray(changes)) throw new Error();
     if (role === "viewer" && (bucket === "altnet-sitebuilder-drafts" || changes.some(item => item?.op !== "read"))) throw new Error();
+    if(bucket==="altnet-offline-audio"){
+      const profile=confirmedViewerProfile();
+      if(role!=="panel"||!profile||!securityOwner(msg.target,inner)||changes.length>12||
+         changes.some(i=>!i||!["put","add","read","delete"].includes(i.op)||typeof i.key!=="string"||
+           !i.key.startsWith(profile+":")||!/^(fast|anon):[0-9a-f]{64}$/.test(i.key)))throw Error();
+    }
     if(bucket===CAR_BUCKET && changes.some(i=>i?.op==="metadata")){
       const profile=confirmedViewerProfile();
       if(role!=="panel"||!profile||!securityOwner(msg.target,inner)||changes.length!==1||

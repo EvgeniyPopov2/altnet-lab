@@ -16,7 +16,7 @@ await testPages(async({p,url,click,btn,width})=>{
       else external.push(location.hostname);
       return route.abort();
     }
-    if(!["/src/screens/VideoHub.tsx","/src/core/sites/movieLibrary.ts","/src/components/DownloadCenter.tsx","/src/core/sites/downloadQueue.ts"].includes(location.pathname))return route.continue();
+    if(!["/src/screens/VideoHub.tsx","/src/screens/OfflineMusic.tsx","/src/core/sites/movieLibrary.ts","/src/components/DownloadCenter.tsx","/src/core/sites/downloadQueue.ts"].includes(location.pathname))return route.continue();
     const response=await route.fetch();
     return route.fulfill({response,body:(await response.text()).replaceAll("workspaceRecords()","window.testRecords")});
   });
@@ -72,9 +72,29 @@ await testPages(async({p,url,click,btn,width})=>{
   await click("Добавить копию в плейлисты",share);
   await btn("Тепло внутри · 2").waitFor();
   if(!await share.evaluate(el=>el.open))await share.locator("summary").click();
+  const png=await p.evaluate(()=>{
+    const canvas=document.createElement("canvas");
+    canvas.width=128;canvas.height=96;
+    const g=canvas.getContext("2d");
+    g.fillStyle="#323767";g.fillRect(0,0,128,96);
+    g.fillStyle="#ff9a6d";g.beginPath();g.arc(64,42,27,0,Math.PI*2);g.fill();
+    g.fillStyle="#0c2641";g.fillRect(0,54,128,48);
+    g.fillStyle="#ffbc7e";for(let i=0;i<5;i++)g.fillRect(48+i*3,56+i*4,32-i*6,2);
+    return canvas.toDataURL().split(",")[1];
+  });
+  await p.getByLabel("Выбрать обложку").setInputFiles({name:"portrait.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});
+  await p.locator(".aw-design canvas").waitFor();
+  await p.locator(".aw-design select").selectOption("night");
+  await p.waitForFunction(()=>document.querySelector(".aw-design select").value==="night");
   await click("Скопировать ссылку на подборку",share);
   const link=await p.evaluate(()=>window.link);
   assert.match(link,/^altwave:1\./);
+  await p.evaluate(async()=>{
+    const {readShare}=await import("/src/core/communities/waveList.ts");
+    const mix=readShare(window.link);
+    if(!mix.cover||mix.mood!=="night")throw Error("Потеря оформления");
+    window.art=mix.cover;
+  });
   await share.getByLabel("Ссылка AltWave").fill(link);
   await click("Проверить ссылку",share);
   await share.getByLabel("Название копии").fill("Копия");
@@ -99,7 +119,7 @@ await testPages(async({p,url,click,btn,width})=>{
       return {...result,view:{...result.view,sources:(await networkView(dest,[])).sources}};
     };
     window.releaseMix=async count=>{
-      await announce(publisher,"anon","Орбита",window.clips,Date.now(),snapshot({name:"Вечер на крыше",items:window.files.slice(0,count)},"jazz"));
+      await announce(publisher,"anon","Орбита",window.clips,Date.now(),snapshot({name:"Вечер на крыше",cover:window.art,mood:"night",items:window.files.slice(0,count)},"jazz"));
       const send=prepareBatch(publisher,to,"c123456789012345",[]);
       if(!await receiveIndex(dest,"anon",src,send.packet))throw Error("Нет обновления");
       send.accept();
@@ -109,6 +129,12 @@ await testPages(async({p,url,click,btn,width})=>{
   });
   await tab("Музыка");
   const card=p.locator("[data-wave-author]");
+  await click("Исполнитель Орбита",card);
+  await card.getByRole("heading",{name:"Орбита"}).waitFor();
+  assert.equal(await card.locator(".aw-tracks button").count(),2);
+  assert.equal(await card.locator("canvas").evaluate(el=>el.getContext("2d").getImageData(12,9,1,1).data[0]>170),true);
+  if(out)await p.screenshot({path:join(out,"artist-"+width+".png"),animations:"disabled"});
+  await click("К моей волне");
   await click("Следить за автором",card);
   await btn("Отписаться от автора",card).waitFor();
   await click("Сохранить копию",card);
@@ -119,6 +145,8 @@ await testPages(async({p,url,click,btn,width})=>{
   await btn("Копия сохранена",card).waitFor();
   const panel=p.locator(".aw-panel");
   await click("Из подписок",panel);
+  await panel.getByRole("button",{name:/Поздний вечер/}).click();
+  assert.equal(await panel.locator(".aw-moods [aria-pressed=true]").count(),1);
   await panel.getByLabel("Жанр").selectOption("jazz");
   await panel.getByText(/В эфире · 3/).waitFor();
   assert.deepEqual(await p.evaluate(()=>window.reads),[]);
@@ -154,6 +182,14 @@ await testPages(async({p,url,click,btn,width})=>{
   const reads=await p.evaluate(()=>window.reads);
   assert.equal(reads.length,2);
   assert.notEqual(reads[0],initial);
+  await player.evaluate(v=>new Promise((resolve,reject)=>{
+    const start=v.volume;
+    setTimeout(()=>v.volume>start&&v.volume>.65?resolve():reject(Error("Нет нарастания "+start+" / "+v.volume)),830);
+  }));
+  await deck.getByLabel("Плавный переход").selectOption("3");
+  await player.evaluate(v=>{v.currentTime=v.duration-.93;});
+  await p.waitForTimeout(140);
+  assert.ok(await player.evaluate(v=>v.volume<.65&&!v.muted));
   await click("Выключить звук",deck);
   await btn("Включить звук",deck).waitFor();
   await player.evaluate(v=>{v.currentTime=v.duration-.3;});
@@ -179,6 +215,57 @@ await testPages(async({p,url,click,btn,width})=>{
   assert.equal(await moving(),next);
   assert.equal(await p.evaluate(cid=>window.reads.filter(r=>r===cid).length,next),1);
   await p.locator("[data-video-close]").click();
+  await tab("Плейлисты");
+  await click("Скачать подборку");
+  await p.locator(".aw-download").getByText("Доступно офлайн",{exact:true}).waitFor({timeout:15000});
+  await tab("Офлайн");
+  assert.equal(await p.locator(".aw-offrow").count(),2);
+  assert.deepEqual(await p.locator(".aw-offrow bdi").allTextContents(),["Лёд","Рассвет"]);
+  await p.evaluate(()=>{window.reads=[];});
+  await p.context().setOffline(true);
+  if(out)await p.screenshot({path:join(out,"offline-"+width+".png"),animations:"disabled"});
+  await click("Слушать офлайн");
+  const cached=await moving();
+  await click("Дальше",deck);
+  await p.locator('[data-video-player="'+cached+'"]').waitFor({state:"detached"});
+  assert.notEqual(await moving(),cached);
+  await p.locator("[data-video-close]").click();
+  assert.deepEqual(await p.evaluate(()=>window.reads),[]);
+  assert.equal(await p.evaluate(async()=>{
+    const store=await new Promise(r=>{const req=indexedDB.open("altnet-offline-audio");req.onsuccess=()=>r(req.result);});
+    const rows=await new Promise(r=>{const req=store.transaction("music").objectStore("music").getAll();req.onsuccess=()=>r(req.result);});
+    store.close();
+    return rows.length===5&&rows.every(row=>typeof row==="string"?!/Лёд|Рассвет|bafyr/.test(row):row instanceof ArrayBuffer&&!new TextDecoder().decode(row).includes("webm"));
+  }),true);
+  // Corrupt every encrypted volume but leave the encrypted table intact.
+  // The player must fail closed even after the network comes back.
+  await p.evaluate(async()=>{
+    const db=await new Promise(r=>{const req=indexedDB.open("altnet-offline-audio");req.onsuccess=()=>r(req.result);});
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction("music","readwrite"),cursor=tx.objectStore("music").openCursor();
+      tx.oncomplete=resolve;tx.onabort=reject;
+      cursor.onsuccess=()=>{
+        const c=cursor.result;
+        if(!c)return;
+        const buffer=c.value;
+        if(buffer instanceof ArrayBuffer){new Uint8Array(buffer)[13]^=1;c.update(buffer);}
+        c.continue();
+      };
+    });
+    db.close();
+  });
+  await p.context().setOffline(false);
+  await click("Слушать офлайн");
+  await p.getByText(/Локальная копия недоступна/).waitFor();
+  assert.deepEqual(await p.evaluate(()=>window.reads),[]);
+  assert.equal(await deck.count(),0);
+  for(let i=2;i>0;i--){
+    await p.locator(".aw-offrow").first().getByRole("button",{name:/Удалить копию/}).click();
+    await click("Подтвердить удаление копии");
+    await p.waitForFunction(n=>document.querySelectorAll(".aw-offrow").length===n,i-1);
+  }
+  await tab("Музыка");
+  await panel.getByLabel("Готовить следующую запись").check();
   await p.evaluate(()=>{
     const previous=window.queueStatus;
     window.queueStatus=()=>{window.measured=true;return {...previous(),call:true};};

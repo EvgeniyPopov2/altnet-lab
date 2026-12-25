@@ -1370,6 +1370,23 @@ export class AccountService {
     return work;
   }
   private shelfWrites:Promise<void>=Promise.resolve();
+  async offlineMusic(profile:Profile,owner:string){
+    checkProfile(profile);
+    const signal=this.begin();
+    const current=()=>{
+      this.guard(signal);
+      const live=this.requireLive();
+      if(live.session.personas[profile].id!==owner||this.syncProfile()!==profile)throw Error(closed);
+      return live.session;
+    };
+    const scope=await digest("altwave-v1|"+profile+"|"+owner+"|"+current().deviceIds[profile]);
+    current();
+    return {scope,profile,signal,check:()=>{current();},async cipher(mode:"read"|"write",text:string){
+      const result=await cryptoAccount.offlineMusicData(current(),scope,mode,text);
+      current();
+      return result;
+    }};
+  }
   movieShelf(profile:Profile,owner:string,change?:MovieChange) {
     checkProfile(profile);
     const signal=this.begin();

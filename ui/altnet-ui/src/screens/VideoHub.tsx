@@ -1,4 +1,8 @@
 import {useWaveBuffer} from "./useWaveBuffer";
+import {useOfflineMusic} from "./useOfflineMusic";
+import {DownloadMusic,OfflineMusic} from "./OfflineMusic";
+import {playOffline} from "../core/sites/offlineMusic";
+import {albumCover} from "../core/communities/waveList";
 import AltWave from "./AltWave";
 import WaveShare from "./WaveShare";
 import {genres,videoGenres} from "../core/communities/waveList";
@@ -32,7 +36,7 @@ import {news,station} from "../core/communities/subscriptions";
 import {useDiscovery} from "../core/communities/useDiscovery";
 import type {TravelControls} from "./Travel";
 type Props={music?:boolean;travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
-const musicTabs=["Музыка","Плейлисты","Каналы","Сохранённые","История"] as const;
+const musicTabs=["Музыка","Офлайн","Плейлисты","Каналы","Сохранённые","История"] as const;
 const tabs=["Для вас","Клипы","Плейлисты","Подписки","Каналы","Сохранённые","История"] as const;
 type Tab=typeof tabs[number]|typeof musicTabs[number];
 function time(t:number){
@@ -120,7 +124,7 @@ export default function VideoHub(props:Props){
     <button className="vh-action vh-primary" onClick={props.openProfile}>Открыть профиль <ChevronRight size={16}/></button></div>
   </div></div>;
   return <main ref={surface} className="h-full min-h-0" style={props.visible===false&&!props.travel?{display:"none"}:undefined}>
-    <Catalog {...props} owner={owner}/>
+    <Catalog key={props.profile+owner.id} {...props} owner={owner}/>
   </main>;
 }
 
@@ -134,6 +138,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   const [tab,setTab]=useState<Tab>(initialTab??"Для вас");
   const [queue,setQueue]=useState<{items:QueueClip[];index:number}>();
   const [repeat,loop]=useState(false);
+  const [fade,setFade]=useState(1.5);
   const [sound,setSound]=useState({volume:1,muted:false});
   const [query,search]=useState("");
   const [tag,filter]=useState(initialTag);
@@ -207,7 +212,11 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       default:return true;
     }
   }
-  const buffer=useWaveBuffer(profile,upcoming,eligible);
+  const coverFor=(cid:string)=>albumCover(cid,shelf?.playlists,sources.filter(s=>
+    !marks.some(m=>m.id===s.id&&m.mark!=="trusted")&&s.issued>Date.now()-259200000));
+  const library=useOfflineMusic(profile,owner.id,coverFor,recheck);
+  const download=(tracks:QueueClip[])=>workspaceRecords()?.linuxSites?<DownloadMusic library={library} tracks={tracks}/>:null;
+  const buffer=useWaveBuffer(profile,upcoming&&library.has(upcoming.cid)?undefined:upcoming,eligible);
   const retryWave=useMediaEvent((clip:QueueClip)=>{
     if(!clip.wave||!shelf||!pending.current||pending.current.signal.aborted)return;
     const failed=misses.current=[...misses.current,clip.cid];
@@ -241,7 +250,8 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   }
   async function open(address:string,next?:{items:QueueClip[];index:number},r?:WatchRequest,keep=false){
     const api=workspaceRecords();
-    if(!api||api.linuxSites===false){fail("Сетевое воспроизведение доступно в клиенте AltNet для Ubuntu. Для местных записей откройте «Музыка» → «С устройства».");return;}
+    const offline=!r&&(next?.items[next.index]?.offline||library.has(address.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")));
+    if(!offline&&(!api||api.linuxSites===false)){fail("Сетевое воспроизведение доступно в клиенте AltNet для Ubuntu. Для местных записей откройте «Музыка» → «С устройства».");return;}
     let cid;
     try{cid=parseSiteRoot(address.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();}
     catch{fail("Нужна ссылка ipfs:// или CID публикации AltNet.");return;}
@@ -253,14 +263,15 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       fail("Сеанс уже недоступен. Проверьте приглашение.");return;
     }
     const entry=next?.items[next.index];
-    const ready=keep&&entry?.wave?buffer.take(cid):undefined;
+    const ready=!offline&&keep&&entry?.wave?buffer.take(cid):undefined;
     stop();
     if(!keep)fold(false);
     const controller=pending.current=ready?.controller??new AbortController();
     load(true);
     top.current?.scrollIntoView({block:"start"});
     try{
-      const film=await (ready?.pending.catch(()=>watchMovie(cid,profile,controller.signal))??watchMovie(cid,profile,controller.signal));
+      const film=offline?await playOffline(await accountService.offlineMusic(profile,owner.id),cid,controller.signal):
+        await (ready?.pending.catch(()=>watchMovie(cid,profile,controller.signal))??watchMovie(cid,profile,controller.signal));
       if(controller.signal.aborted)return;
       if(next&&!recheck(next.items[next.index])){deny();return;}
       const at=resumeAt(shelf?.history.find(c=>c.cid===film.cid));
@@ -291,7 +302,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       setPanel(undefined);setAddress("");
     }catch{
       if(!controller.signal.aborted&&entry?.wave){retryWave(entry);return;}
-      if(!controller.signal.aborted)fail(r?"Не удалось войти в кинозал. Проверьте фильм и доступ к каналу.":
+      if(!controller.signal.aborted)fail(offline?"Локальная копия недоступна. Удалите её и скачайте трек заново.":r?"Не удалось войти в кинозал. Проверьте фильм и доступ к каналу.":
         !window.altNetRecords?.linuxSites?"Для потокового воспроизведения из хранилища нужен клиент AltNet для Ubuntu.":
         (music?"Трек недоступен. Проверьте CID записи":"Видео недоступно. Проверьте CID ролика")+" и подключение через "+network+".");
     }finally{if(!controller.signal.aborted)load(false);}
@@ -301,6 +312,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {error&&<button className="vh-action" onClick={()=>{fail("");refreshShelf(n=>n+1);}}>Попробовать снова</button>}</div>;
 
   const data=shelf;
+  const cover=(cid:string)=>coverFor(cid)??library.rows.find(r=>r.cid===cid)?.cover;
   const radio=!!active?.radio;
   function advance(manual=false){
     if(!queue)return;
@@ -338,13 +350,13 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   const seePaused=paused && !channel && !tag && !q && tab==="Для вас";
   const missing=data.following.filter(id=>!channels.some(c=>c.id===id));
   const result=directory?cards.length:found.length;
-  return <>{travel?travel({data,marks,change,play:playList,error,directoryState}):<div className="vh-page" ref={top} data-video-hub={profile} data-media-section={music?"music":"video"}>
-    <header className="vh-row">
+  return <>{travel?travel({data,marks,change,download,play:playList,error,directoryState}):<div className="vh-page" ref={top} data-video-hub={profile} data-media-section={music?"music":"video"}>
+    {tab!=="Офлайн"&&<header className="vh-row">
       <div className="vh-id"><ShieldCheck size={16}/> {network} · {owner.callsign}</div>
       <button className="vh-action" data-video-link aria-expanded={panel==="link"} onClick={()=>{setPanel(panel==="link"?undefined:"link");}}><Link2 size={16}/>По ссылке</button>
       <button className="vh-action vh-primary" aria-expanded={panel==="studio"} onClick={()=>{setPanel(panel==="studio"?undefined:"studio");}}><Plus size={17}/>Добавить медиа</button>
-    </header>
-    {music&&<div ref={setLocalSlot}/>}
+    </header>}
+    {music&&tab!=="Офлайн"&&<div ref={setLocalSlot}/>}
     {music&&hints&&!panel&&tab==="Музыка"&&<aside className="gs-pair">{workspaceRecords()?.linuxSites?
       "Записали свой подкаст? Добавьте аудио в медиатеку и поделитесь ссылкой. Перед поездкой сохраните треки на устройстве.":
       "Выберите «С устройства» и возьмите музыку в дорогу. Очередь останется до закрытия плеера или блокировки профиля. Публикация и воспроизведение из сети доступны в клиенте Ubuntu."}</aside>}
@@ -359,13 +371,16 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       <div className="vh-tabs">{(music?musicTabs:tabs).map(t=><button key={t} aria-label={t} title={t} aria-current={tab===t&&!channel?"page":undefined} data-video-tab={t} onClick={()=>show(t,"",t==="Музыка"||t==="Клипы"||t==="Для вас"?initialTag:"")}>
         {t==="История"?<History size={17}/>:t==="Сохранённые"?<Bookmark size={17}/>:null}<span>{t}</span>
       </button>)}</div>
-      <label><Search size={16}/><input aria-label={music?"Поиск музыки и каналов":"Поиск видео и каналов"} placeholder="Найти в подборке" type="search" value={query} onChange={e=>{search(e.target.value);more(24);}}/></label>
+      <label><Search size={16}/><input aria-label={music?"Поиск музыки и каналов":"Поиск видео и каналов"} placeholder={tab==="Офлайн"?"Поиск в скачанном":"Найти в подборке"} type="search" value={query} onChange={e=>{search(e.target.value);more(24);}}/></label>
     </nav>
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
     {!q&&!tag&&!channel&&(tab==="Музыка"||tab==="Для вас"||tab==="Клипы")&&
-      <AltWave key={"wave-"+tab} owner={owner} sources={sources} data={data} marks={marks} change={change} play={playList}
+      <AltWave download={download} key={"wave-"+tab} owner={owner} sources={sources} data={data} marks={marks} change={change} play={playList}
         kind={tab==="Музыка"?"music":tab==="Клипы"?"short":"film"}/>}
-    {collection?<Collection key={tab} share={list=><WaveShare key={list?.name} owner={owner} data={data} list={list} view={directoryState.view} change={change} profile={profile}/>} data={data} profile={profile} change={change} tab={tab} query={q}
+    {tab==="Офлайн"?<OfflineMusic library={library} query={q} play={playList} cover={cover}/>:
+    collection?<Collection key={tab} share={list=><>
+      {!!list?.items.length&&list.items.every(t=>t.kind==="music")&&download(list.items)}
+      <WaveShare key={list?.name} owner={owner} data={data} list={list} view={directoryState.view} change={change} profile={profile}/></>} data={data} profile={profile} change={change} tab={tab} query={q}
       rows={tab==="Плейлисты"?[]:rows.filter(c=>c.kind===media)} play={playList}/> : <>
     {tag && <><h1>{server?.title??"#"+tag}</h1><p>Видео с меткой #{movieTag} из вашей карточки и карточек контактов. Метку выбирает владелец канала. Она не подтверждает членство на сервере.</p></>}
     {person && <div className="vh-row vh-author"><ProfileMark person={person}/><div><h1>{person.displayName}</h1><p>{person.callsign} · {person.id.slice(0,10)}</p><p>{person.showcase?.bio}</p></div>{follow(person)}</div>}
@@ -412,7 +427,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     <LocalMusic slot={loading||playing?null:localSlot} suspended={!!playing}/>
     {playing&&<CinemaPlayer reel={!!queue?.items[queue.index]?.reel&&playing.kind==="short"} key={playing.cid+":"+playing.room?.session} film={playing} visible={visible} hub={hub}
       nextShow={r=>void open(r.cid,undefined,r)}
-      sound={sound} onSound={setSound}
+      fade={fade} sound={sound} onSound={setSound} cover={playing.kind==="music"?cover(playing.cid):undefined}
       stop={stop} mini={mini} fold={fold} radio={radio} repeat={repeat} toggle={()=>loop(!repeat)}
       count={queue&&((queue.index+1)+" / "+queue.items.length)} upNext={queue?.items[queue.index+1]?.title}
       wave={!!active?.wave} onPulse={active?.wave?remaining=>{misses.current=[];buffer.warm(remaining);}:undefined}
@@ -424,6 +439,12 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
         advance();
       }}
       progress={at=>change({op:"watch",clip:{cid:playing.cid,title:playing.title,kind:playing.kind,at,duration:playing.duration}})}>
+        {playing.kind==="music"&&<div className="vh-row">
+          {download([playing])}
+          <label className="aw-road">Плавный переход<select value={fade} onChange={e=>setFade(Number(e.target.value))}>
+            <option value="0">Выкл.</option><option value="1.5">1,5 с</option><option value="3">3 с</option>
+          </select></label>
+        </div>}
         <div className="vh-row">{save(playing)}<AddTrack data={data} change={change} clip={playing}/>
           <button className="vh-action" disabled={copied==="pending"} onClick={()=>void copyMovie(playing.cid,pending.current,copy)}><Copy size={16}/>{copied==="done"?"Скопировано":"Скопировать ссылку"}</button>
           <ReputationControl profile={profile} kind="content" id={playing.cid} label={playing.title}/></div>

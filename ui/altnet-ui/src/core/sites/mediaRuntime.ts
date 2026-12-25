@@ -45,12 +45,29 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       const stage=target.getAttribute("class")==="an-stage";
       const toolbar=stage&&document.querySelector(".an-tools");
       let changing=false, cueTrack, hold=false, speedMenu, lastSample=0;
+      // Music only. The envelope never feeds back into the user's volume setting.
+      let levelUser=1,fadeSeconds=0,fadeTimer;
+      const envelope=()=>{
+        clearTimeout(fadeTimer);
+        if(disposed||failed||!toolbar)return;
+        const t=target.currentTime,end=target.duration;
+        const span=Number.isFinite(end)?Math.min(fadeSeconds,end/3):fadeSeconds;
+        const remaining=Number.isFinite(end)?Math.max(0,end-t):Infinity;
+        const gain=span?Math.sin(Math.PI/2*Math.min(1,t/span,remaining/span)):1;
+        const volume=levelUser*gain;
+        if(Math.abs(target.volume-volume)>.0001)target.volume=volume;
+        if(span&&!target.paused&&!target.ended&&!target.seeking){
+          fadeTimer=setTimeout(envelope,gain===1?Math.max(25,Math.min(2000,(remaining-span)*1000/target.playbackRate)):25);
+        }
+      };
       const sample=event=>{
+        if(fadeSeconds&&["playing","pause","seeked","ratechange","ended","loadeddata"].includes(event.type))envelope();
+        if(event.type==="volumechange"&&fadeSeconds)return;
         if(!tracking||disposed||!started||!toolbar||target.seeking)return;
         if(event.type==="timeupdate"&&performance.now()-lastSample<500)return;
         lastSample=performance.now();
         parent.postMessage({type:"altnet.stage-state",id,at:target.currentTime,rate:target.playbackRate,
-          paused:target.paused,muted:target.muted,volume:target.volume,waiting:!target.paused&&target.readyState<3&&!target.ended,reason:event.type},"*");
+          paused:target.paused,muted:target.muted,volume:fadeSeconds?levelUser:target.volume,waiting:!target.paused&&target.readyState<3&&!target.ended,reason:event.type},"*");
       };
       const events = ["seeking","timeupdate","waiting","play","pause","ratechange"];
       let launchTimer, stalled = false;
@@ -253,14 +270,19 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         } catch { fallback(); }
       };
       let tracking = false;
-      const slot = { target, player, pending:false, control({op,at,rate,running,compact,volume,follow}){
+      const slot = { target, player, pending:false, control({op,at,rate,running,compact,volume,follow,seconds}){
         if(!tracking||!toolbar||disposed||failed)return;
         if(op==="compact"){document.body.classList.toggle("compact",compact===true);return;}
         if(op==="volume"&&Number.isFinite(volume)&&volume>=0&&volume<=1){
-          target.volume=volume;target.muted=volume===0;return;
+          levelUser=volume;target.muted=volume===0;envelope();
+          if(fadeSeconds)sample({type:"sound"});
+          return;
         }
         if(op==="follow"&&speedMenu){speedMenu.disabled=follow===true;return;}
-        if(op==="mute"){target.muted=!target.muted;return;}
+        if(op==="fade"&&[0,1.5,3].includes(seconds)){
+          fadeSeconds=seconds;envelope();return;
+        }
+        if(op==="mute"){target.muted=!target.muted;if(fadeSeconds)sample({type:"sound"});return;}
         if(op==="pause"){hold=true;cancelLaunch();target.pause();return;}
         if(op==="play"){
           hold=false;
@@ -410,4 +432,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "SpwZ7STpHFVzNE+YnhPurBI3O+C0fJXh6OJYLtcy1ZQ=";
+export const MEDIA_HASH = "z438B0VprN5kJwdGB373wpXZGaisotQItD6YEXmHLw8=";

@@ -1,3 +1,4 @@
+import {album,type Album} from "../communities/album";
 import {mediaLink} from "./mediaLinks";
 import {readAnnouncement,topics,type Topic} from "../communities/directory";
 import type {ContactPreview, ProfileView} from "../identity/accountService";
@@ -7,7 +8,7 @@ import {parseSiteRoot} from "./siteCid";
 
 export type MediaKind="music"|"short"|"film";
 export type Clip = {cid:string; title:string; kind?:MediaKind};
-export type Playlist={name:string;items:Clip[]};
+export type Playlist=Album & {name:string;items:Clip[]};
 export type Link={url:string;title:string};
 export type Viewed = Clip & {at:number; duration:number};
 export type Interests={personal:boolean;topics:Topic[];hidden:string[]};
@@ -25,7 +26,8 @@ export type Shelf = {news?:Arrival[];interests?:Interests;following:string[]; sa
 export type Change =
   | {op:"arrival";items:{author:string;cid:string}[]}
   | {op:"readNews";items:{author:string;cid:string}[]}
-  | {op:"mix";name:string;items:Clip[]}
+  | ({op:"mix"} & Playlist)
+  | ({op:"album";name:string} & Album)
   | {op:"personal";value:boolean}
   | {op:"topic";topic:Topic}
   | {op:"hide";id:string;undo?:boolean}
@@ -62,10 +64,10 @@ export function readShelf(value:unknown):Shelf {
   const {playlists=[],links=[]}=value as Shelf;
   if(!Array.isArray(playlists)||playlists.length>32||!Array.isArray(links)||links.length>100)throw Error();
   let total=0;
-  const lists=playlists.map(({name,items})=>{
+  const lists=playlists.map(({name,items,...extra})=>{
     if(!name.trim()||name.length>48||name!==movieTitle(name)||!Array.isArray(items)||(total+=items.length)>400||
        new Set(items.map(i=>i.cid)).size!==items.length)throw Error();
-    return {name,items:items.map(clean)};
+    return {name,items:items.map(clean),...album(extra)};
   });
   const bookmarks=links.map(({url,title})=>({url:mediaLink(url),title:movieTitle(title)}));
   if(new Set(lists.map(t=>t.name.toLowerCase())).size!==lists.length||
@@ -100,9 +102,14 @@ export function editShelf(previous:Shelf, change:Change):Shelf {
       if(!change.remove)next.links.unshift({...change.link,url});
       break;
     }
+    case "album":{
+      if(!previous.playlists?.some(l=>l.name===change.name))throw Error();
+      next.playlists=previous.playlists.map(l=>l.name===change.name?{name:l.name,items:l.items,...album(change)}:l);
+      break;
+    }
     case "mix":{
       if(!change.items.length||change.items.length>40||change.items.some(t=>t.kind!=="music"))throw Error();
-      next.playlists=[...(previous.playlists??[]),{name:change.name,items:change.items.map(clean)}];
+      next.playlists=[...(previous.playlists??[]),{name:change.name,items:change.items.map(clean),...album(change)}];
       break;
     }
     case "playlist":{

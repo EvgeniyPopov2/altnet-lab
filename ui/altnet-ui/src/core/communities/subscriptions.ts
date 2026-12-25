@@ -15,7 +15,7 @@ export function news(owner:ProfileView,sources:PublicSource[],marks:ReputationEn
     return {...h,read:stamp?.read??false,at:stamp?.at??Number.MAX_SAFE_INTEGER};
   }).sort((a,b)=>b.at-a.at||a.label.localeCompare(b.label,"ru"));
 }
-export type WaveRequest={kind:MediaKind;mode:"mine"|"following"|"discover"|"saved"|"channel";genre?:string;source?:string;tag?:string;warm?:boolean};
+export type WaveRequest={kind:MediaKind;mode:"mine"|"following"|"discover"|"saved"|"channel";genre?:string;mood?:string;source?:string;tag?:string;warm?:boolean};
 export const defaultWave:WaveRequest={kind:"music",mode:"mine"};
 const tags=new Map<string,string>();
 for(const [id,title] of Object.entries({...genres,...videoGenres})){
@@ -42,11 +42,30 @@ export function waveLibrary(owner:ProfileView,sources:PublicSource[],marks:Reput
     media.push({clip,kind,source:"",author:"Моя коллекция",reason:"Из своей коллекции",score:0,progress:0});
     known.add(clip.cid);
   }
+  if(kind==="music"){
+    const labels=new Map<string,string>();
+    for(const s of sources)if(s.wave?.mood)for(const [cid] of s.wave.tracks)labels.set(s.id+":"+cid,s.wave.mood);
+    for(const p of shelf.playlists??[])if(p.mood)for(const {cid} of p.items)labels.set(":"+cid,p.mood);
+    for(const item of media){
+      const mood=labels.get(item.source+":"+item.clip.cid)??labels.get(":"+item.clip.cid);
+      if(mood)item.mood=mood;
+    }
+  }
   return media;
+}
+// Explicit labels take priority. Genre suggestions stay on the device.
+const suggestions:Record<string,string[]>={
+  focus:["lofi","classic","ambient","soundtrack"],energy:["rock","metal","rap","techno"],
+  calm:["ambient","lofi","folk","classic"],dance:["electro","house","techno","pop"],
+  night:["jazz","blues","lofi","ambient"],sun:["indie","pop","folk","house"]
+};
+export function fitsMood(m:Picked,mood:string){
+  return m.kind==="music"&&(m.mood?m.mood===mood:Object.hasOwn(suggestions,mood)&&suggestions[mood].includes(genreOf(m.clip.title,m.tag)??""));
 }
 export function filterWave(media:Picked[],shelf:Shelf,request:WaveRequest){
   const following=new Set(shelf.following),saved=new Set(shelf.saved.map(c=>c.cid));
   return media.filter(m=>m.kind===request.kind&&
+    (!request.mood||fitsMood(m,request.mood))&&
     (!request.genre||genreOf(m.clip.title,m.tag)===request.genre)&&
     (request.mode==="mine"||
       request.mode==="following"&&following.has(m.source)||

@@ -1,4 +1,5 @@
 import {describe,expect,it} from "vitest";
+import {compressCover,edge,pixels} from "./album";
 import {fixture,tag} from "./groupFixture";
 import {announce,connectIndex,emptyIndex,inspectListing,maintain,networkView,prepareBatch,receiveIndex} from "./catalogue";
 import {genreOf,news,station} from "./subscriptions";
@@ -15,6 +16,37 @@ const day=86400000;
 const mark={kind:"content",id:a,label:"",mark:"caution"} as const;
 
 describe("AltWave",()=>{
+  it("сохраняет только палитру и номера цветов, отвергает ссылки и лишние поля",()=>{
+    const input=new Uint8ClampedArray(edge*edge*4);
+    for(let i=0;i<input.length;i+=4){input[i]=255;input[i+1]=88;input[i+2]=22;input[i+3]=255;}
+    const cover=compressCover(input);
+    expect(pixels(cover).slice(0,3)).toEqual(new Uint8Array([255,88,22]));
+    expect(pixels(cover).length).toBe(336);
+    expect(()=>readWave({...mix,cover:"https://example.invalid/x"})).toThrow();
+    expect(()=>readWave({...mix,cover:cover.slice(1)})).toThrow();
+    expect(()=>readWave({...mix,mood:"__proto__"})).toThrow();
+    expect(()=>readWave({...mix,mood:"night",cover,url:"file:///x"})).toThrow();
+    const row={...list,cover,mood:"calm"};
+    expect(readShare(shareWave(row))).toEqual(row);
+    const copy=editShelf(emptyShelf(),{op:"mix",...row});
+    const renamed=editShelf(copy,{op:"playlist",name:list.name,rename:"Новая"});
+    expect(renamed.playlists![0]).toEqual({...row,name:"Новая"});
+    expect(editShelf(copy,{op:"album",name:list.name}).playlists![0]).toEqual(list);
+  });
+  it("настроение автора важнее жанровой подсказки, блокировки важнее обоих",async()=>{
+    const me=(await fixture()).view(0),idx=emptyIndex(),dest=emptyIndex();
+    connectIndex(idx,peer("2"),false);connectIndex(dest,peer("1"),false);
+    await announce(idx,"anon","Орбита",[],Date.now(),{...mix,genre:"jazz",mood:"energy",cover:compressCover(new Uint8ClampedArray(edge*edge*4))});
+    expect(await receiveIndex(dest,"anon",peer("1"),prepareBatch(idx,peer("2"),tag,[]).packet)).toBe(true);
+    const sources=(await networkView(dest,[])).sources;
+    const selection={kind:"music",mode:"mine",genre:"jazz",mood:"energy"} as const;
+    expect(station(me,sources,[],emptyShelf(),[],selection)).toHaveLength(2);
+    expect(station(me,sources,[mark],emptyShelf(),[],selection).map(t=>t.cid)).toEqual([b]);
+    expect(station(me,sources,[],emptyShelf(),[],{...selection,mood:"night"})).toEqual([]);
+    const plain=editShelf(emptyShelf(),{op:"mix",...list,items:[{...list.items[0],title:"#jazz Луна"}]});
+    expect(station(me,[],[],plain,[],{...selection,mood:"night"})).toHaveLength(1);
+    expect(station(me,[],[],plain,[],{...selection,mood:"night",genre:"rock"})).toHaveLength(0);
+  });
   it("отправляет расширение отдельно от объявлений предыдущих версий",async()=>{
     const s=emptyIndex(),r=emptyIndex();
     await announce(s,"anon","Лёд",[],Date.now(),mix);

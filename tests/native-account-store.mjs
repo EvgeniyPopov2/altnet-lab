@@ -5,6 +5,15 @@ import test from "node:test";
 import vm from "node:vm";
 
 const source=await readFile(new URL("../browser/tor-browser/native/WorkspaceRecords.sys.mjs",import.meta.url),"utf8");
+class PanelObserver {
+  constructor(callback){this.callback=callback;}
+  observe(element,options){
+    assert.equal(typeof element.hidden,"boolean");
+    assert.equal(options.attributes,true);
+    assert.deepEqual([...options.attributeFilter],["hidden"]);
+  }
+  disconnect(){this.callback=null;}
+}
 function host() {
   const sqlite=new DatabaseSync(":memory:");
   const db={
@@ -20,7 +29,7 @@ function host() {
       };
     },
   };
-  const ctx=vm.createContext({createVoiceSession:()=>({}),setTimeout,clearTimeout,db,panic:"0"});
+  const ctx=vm.createContext({Services:{appinfo:{OS:"Linux"}},createVoiceSession:()=>({}),setTimeout,clearTimeout,db,panic:"0"});
   vm.runInContext(source.replace(/^import .+;$/gm,"").replace(/^export /gm,""),ctx);
   vm.runInContext("localDatabase = () => db; localOperation = () => panic;",ctx);
   return {sqlite,ctx,run: code=>vm.runInContext(code,ctx)};
@@ -123,7 +132,7 @@ test("native password change rejects stale gestures, waits for Tor and cancels b
     const bc={currentWindowGlobal:{innerWindowId:23,documentURI:{spec:"resource://altnet-workspace/index.html#section/profile"},
       documentPrincipal:{isSystemPrincipal:false,originNoSuffix:"resource://altnet-workspace"}}};
     bc.top=bc;
-    const panel={browsingContext:bc,isConnected:true,ownerDocument:{defaultView:{performance}},
+    const panel={browsingContext:bc,isConnected:true,parentElement:{hidden:false},ownerDocument:{defaultView:{performance,MutationObserver:PanelObserver}},
       addEventListener(){},removeEventListener(){},messageManager:{
         addMessageListener:(k,fn)=>handlers.set(k,fn), removeMessageListener:k=>handlers.delete(k),
         sendAsyncMessage:(name,row)=>{if(name==="AltNet:SecurityReply")replies.push(row);},
@@ -161,7 +170,7 @@ test("editing a protected profile needs a gesture and does not outlive its panel
     const bc={currentWindowGlobal:{innerWindowId:23,documentURI:{spec:"resource://altnet-workspace/index.html#section/profile"},
       documentPrincipal:{isSystemPrincipal:false,originNoSuffix:"resource://altnet-workspace"}}};
     bc.top=bc;
-    const panel={browsingContext:bc,isConnected:true,ownerDocument:{defaultView:{performance}},
+    const panel={browsingContext:bc,isConnected:true,parentElement:{hidden:false},ownerDocument:{defaultView:{performance,MutationObserver:PanelObserver}},
       addEventListener(){},removeEventListener(){},messageManager:{
         addMessageListener:(k,fn)=>handlers.set(k,fn), removeMessageListener:k=>handlers.delete(k),
         sendAsyncMessage:(name,row)=>{if(name==="AltNet:SecurityReply")replies.push(row);},
@@ -203,7 +212,7 @@ test("native sign-in cancels on lock, denies the wrong window, and checks the ow
     const bc={currentWindowGlobal:{innerWindowId:23,documentURI:{spec:"resource://altnet-workspace/index.html#section/profile"},
       documentPrincipal:{isSystemPrincipal:false,originNoSuffix:"resource://altnet-workspace"}}};
     bc.top=bc;
-    const panel={browsingContext:bc,isConnected:true,ownerDocument:{defaultView:{performance}},
+    const panel={browsingContext:bc,isConnected:true,parentElement:{hidden:false},ownerDocument:{defaultView:{performance,MutationObserver:PanelObserver}},
       addEventListener(){},removeEventListener(){},messageManager:{
         addMessageListener:(k,fn)=>handlers.set(k,fn), removeMessageListener:k=>handlers.delete(k),
         sendAsyncMessage:(name,row)=>{if(name==="AltNet:SecurityReply")replies.push(row);},
@@ -339,6 +348,36 @@ test("Фоновая синхронизация может только чита
     for(const key of [prefix+"24",prefix+"01",prefix+"1.extra",prefix+"-1","altnet.motion.v1.bad.1"]){
       ctx.key=key;
       assert.throws(()=>run("deviceReplicaRecord(key)"));
+    }
+  }finally{sqlite.close();}
+});
+
+test("offline music is private to the current native panel and profile",async()=>{
+  const {sqlite,ctx,run}=host();
+  try{
+    const replies=[];
+    const key="anon:"+"a".repeat(64);
+    ctx.role="viewer";ctx.profile="anon";ctx.current=true;
+    ctx.msg={target:{ownerDocument:{defaultView:{}},messageManager:{sendAsyncMessage:(_,reply)=>replies.push(reply)}},
+      data:{inner:5,id:1,bucket:"altnet-offline-audio",changes:[{op:"read",key}]}};
+    run("scope=()=>role;confirmedViewerProfile=()=>profile;securityOwner=()=>current;workspaceRecordBatch=async()=>['sealed'];");
+    async function check(ok){
+      await run("listenRecords(msg)");
+      const reply=replies.pop();
+      assert.equal(reply.ok,ok);
+      assert.equal(reply.value?.[0],ok?"sealed":undefined);
+    }
+    await check(false);
+    ctx.role="panel";
+    await check(true);
+    ctx.profile="fast";
+    await check(false);
+    ctx.profile="anon";ctx.current=false;
+    await check(false);
+    ctx.current=true;
+    for(const entry of [{op:"metadata",key},{op:"delete",key:"anon:outside"},{op:"put",key:"fast:"+key.slice(5)}]){
+      ctx.msg.data.changes=[{op:"read",key},entry];
+      await check(false);
     }
   }finally{sqlite.close();}
 });

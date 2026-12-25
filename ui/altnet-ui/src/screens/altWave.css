@@ -35,3 +35,55 @@
 .aw-road input {width:17px;height:17px;accent-color:var(--an-accent)}
 .aw-road select {min-width:0;max-width:100%;border-radius:8px;padding:7px;background:var(--an-panel);color:var(--an-ink);border:1px solid var(--an-line)}
 .aw-road {flex-wrap:wrap;max-width:100%}
+.aw-art {width:70px;aspect-ratio:1;display:block;flex:none;border-radius:12px;isolation:isolate;overflow:hidden;background:var(--an-line);box-shadow:0 6px 16px #0002}
+.aw-art :is(canvas,svg) {display:block;width:100%;height:100%;object-fit:cover;image-rendering:pixelated}
+.aw-hero .aw-art,.aw-design .aw-art {width:clamp(84px,16cqw,150px)}
+.aw-info>div,.aw-design>div {flex:1 1 165px;min-width:0;display:grid;gap:6px;overflow-wrap:anywhere}
+.aw-info.aw-hero {gap:18px;margin-block-end:12px}
+.aw-info h2 {margin:0;font-size:clamp(24px,4cqw,40px);line-height:1.15}
+.aw-artist {justify-self:start;cursor:pointer;background:transparent;color:var(--an-accent);padding:0;font:inherit;border:0;text-align:start}
+.aw-artist:hover {text-decoration:underline}
+.aw-tracks,.aw-offlist {display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}
+.aw-tracks .vh-action {justify-content:start;white-space:normal;text-align:start}
+.aw-design {display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:16px;border:1px solid var(--an-line);border-radius:16px;background:var(--an-panel)}
+.aw-design .aw-file {position:relative;cursor:pointer;overflow:hidden;flex:0 0 auto}
+.aw-file input[type=file] {position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+.aw-file:focus-within {outline:2px solid var(--an-accent)}
+.ms-form .aw-art {width:28px;border-radius:5px}
+.aw-moods {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:7px}
+.aw-moods button {--tone:#7fc8ff;display:flex;align-items:center;gap:7px;min-width:0;line-height:1.25;color:var(--an-ink);font-size:13px;font-weight:600;text-align:left;border-radius:12px;cursor:pointer;padding:12px 10px;border:1px solid var(--an-line);background:linear-gradient(112deg,color-mix(in srgb,var(--tone) 13%,var(--an-panel)),var(--an-panel))}
+.aw-moods button span {flex:none;width:15px;height:15px;border-radius:50%;background:radial-gradient(circle at 30% 25%,#fff9,transparent 55%),linear-gradient(140deg,var(--tone) 42%,#181922 45% 51%,var(--tone) 54%);box-shadow:0 0 12px color-mix(in srgb,var(--tone),transparent 65%)}
+.aw-moods button small {margin-inline-start:auto}
+.aw-moods button:nth-child(2) {--tone:#ff9067}
+.aw-moods button:nth-child(3) {--tone:#6dd5b7}
+.aw-moods button:nth-child(4) {--tone:#ff8ad7}
+.aw-moods button:nth-child(5) {--tone:#b29af8}
+.aw-moods button:nth-child(6) {--tone:#f7ce6b}
+.aw-moods button:disabled {color:var(--an-muted);cursor:default}
+.aw-moods button:disabled span {opacity:.45}
+.aw-moods button:is(:enabled:hover,[aria-pressed=true]) {border-color:var(--an-accent);box-shadow:inset 0 0 0 1px var(--an-accent)}
+
+.aw-offrow,.aw-download {display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
+.aw-offrow .vh-action:first-child {flex:1 1 152px;justify-content:flex-start;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:start}
+.aw-offrow small {margin-inline-start:auto;flex:none}
+.aw-offrow .aw-art {width:40px;border-radius:7px}
+.aw-authors progress {width:min(280px,100%);accent-color:var(--an-accent)}
+.cinema-deck .aw-art {width:37px;border-radius:6px}
+.aw-download small {font-size:13px;overflow-wrap:anywhere}
+
+.aw-wrap {scroll-margin-block-start:12px}
+.aw-authors article:has(.aw-hero) {padding:clamp(12px,2.4cqw,26px);background:radial-gradient(ellipse at 86% 0%,color-mix(in srgb,var(--an-accent) 11%,transparent),transparent 60%),var(--an-panel)}
+.aw-info.aw-hero {padding-block:10px;gap:clamp(18px,5cqw,64px)}
+.aw-info.aw-hero h2 {font-size:clamp(28px,5cqw,48px);font-weight:760;letter-spacing:-.04em}
+.aw-info.aw-hero strong {font-size:17px}
+.aw-info.aw-hero .aw-art {position:relative;overflow:visible;margin-inline-end:30px}
+.aw-info.aw-hero .aw-art :is(canvas,svg) {border-radius:inherit}
+.aw-info.aw-hero .aw-art::before {content:"";position:absolute;inset:3% -28% 3% 34%;border-radius:50%;z-index:-1;background:repeating-radial-gradient(circle,#1014238a 1px 2px,transparent 2.5px 4px),conic-gradient(#101321,#777892,#171626,#080b11,#565977,#101321);box-shadow:0 6px 12px #0003}
+.aw-key[open] p {margin-block-start:6px}
+.aw-tracks .vh-action {background:color-mix(in srgb,var(--an-panel) 78%,transparent);padding:11px 14px;gap:15px}
+.aw-tracks .vh-action:hover {background:color-mix(in srgb,var(--an-accent) 10%,var(--an-panel))}
+@container(max-width:400px){
+  .aw-moods {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .aw-moods button {font-size:12px;padding:8px;gap:4px;line-height:1.3}
+  .aw-moods button span {width:9px;height:9px}
+}

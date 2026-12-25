@@ -6,7 +6,7 @@ import {topics,readAnnouncement,type Community,type Topic} from "./directory";
 import {live} from "./cinema";
 import type {Board,Store} from "./rooms";
 
-export type QueueClip=Clip & {sourceId?:string;tag?:string;network?:boolean;reel?:boolean;radio?:boolean;wave?:import("./subscriptions").WaveRequest};
+export type QueueClip=Clip & {offline?:boolean;sourceId?:string;tag?:string;network?:boolean;reel?:boolean;radio?:boolean;wave?:import("./subscriptions").WaveRequest};
 export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[],shelf?:Shelf,sources:PublicSource[]=[]){
   if(!item.sourceId)return !marks.some(m=>m.id===item.cid&&(m.mark==="blocked"||!!item.wave&&m.mark==="caution"))&&
     (!item.wave||!shelf?.interests?.hidden.includes(item.cid));
@@ -18,7 +18,7 @@ export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[
     source?.devices.some(d=>!d.revoked)?channelClips(source):[];
   return clips.some(c=>c.cid===item.cid&&c.tag===item.tag&&(!item.wave||c.title===item.title));
 }
-export type Picked={network?:boolean;clip:Clip;kind:MediaKind;source:string;author:string;tag?:string;topic?:Topic;reason:string;score:number;progress:number};
+export type Picked={mood?:string;network?:boolean;clip:Clip;kind:MediaKind;source:string;author:string;tag?:string;topic?:Topic;reason:string;score:number;progress:number};
 export type Showtime={row:Community;channel:number;channelName:string;session:number;kind:"broadcast"|"cinema"|"event";title:string;start:number;detail:string};
 export type TravelIndex={media:Picked[];servers:{row:Community;reason:string;score:number}[]};
 export function terms(input:string){

@@ -1057,10 +1057,10 @@ index 0000000..afe46c1
 +}
 diff --git a/browser/components/abouttor/AccountRecordsFrame.js b/browser/components/abouttor/AccountRecordsFrame.js
 new file mode 100644
-index 0000000..8131e83
+index 0000000..a0c3127
 --- /dev/null
 +++ b/browser/components/abouttor/AccountRecordsFrame.js
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,126 @@
 +/* Настройки обеих платформ и хранилище учётной записи Windows. */
 +if (!this.altNetAccountFrameLoaded) {
 +  this.altNetAccountFrameLoaded = true;
@@ -1080,7 +1080,7 @@ index 0000000..8131e83
 +    const call = (op, expected, next, security=false) => new win.Promise((resolve, reject) => {
 +      if (!current(doc) || jobs.size >= 8) { reject(new win.Error("Хранилище недоступно")); return; }
 +      const id = ++sequence;
-+      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail","contactCar","torCopies"].includes(op)?180000:10000);
++      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail","contactCar","torCopies","meshCar","meshStart"].includes(op)?180000:op==="desktopAir"?13000:10000);
 +      jobs.set(id, {inner, doc, resolve, reject, timer,security});
 +      const gesture=win.windowUtils.isHandlingUserInput===true&&win.navigator.userActivation?.isActive===true;
 +      try { sendAsyncMessage(security?"AltNet:Security":"AltNet:Account", {inner,id,op,expected,gesture,next:next && typeof next==="object" ? Cu.waiveXrays(next) : next}); }
@@ -1137,10 +1137,21 @@ index 0000000..8131e83
 +        Cu.exportFunction(cid=>call("contactCar",undefined,cid,true),policy,{defineAs:"contactCar"});
 +      }
 +    }
++    Cu.exportFunction((op,value)=>{
++      if(typeof op!=="string"||op.length>16||typeof value!=="string"||value.length>4096)throw new win.Error("Команда недоступна");
++      return call("desktopAir",undefined,{op,value},true);
++    },policy,{defineAs:"desktopAir"});
++    Object.defineProperty(page,"altNetDesktopRole",{value:Services.appinfo.OS==="WINNT"?"guest":"host",configurable:false});
 +    Cu.exportFunction(()=>call("lock",undefined,undefined,true),policy,{defineAs:"lock"});
 +    Object.defineProperty(page,"altNetSecurity",{value:policy,configurable:false});
 +    win.addEventListener("pagehide",()=>sendAsyncMessage("AltNet:SecurityDetach",{inner}),{once:true});
 +    if(Services.appinfo.OS!=="WINNT")return;
++    Cu.exportFunction((op,key,value)=>call("web",undefined,{op,key,value:value && typeof value==="object"?Cu.waiveXrays(value):value},true),policy,{defineAs:"torWeb"});
++    Cu.exportFunction((op,cid)=>{
++      if(!["meshState","meshStart","meshStop","meshCar"].includes(op)||
++          op==="meshCar" && (typeof cid!=="string"||cid.length!==59))throw new win.Error("Команда недоступна");
++      return call(op,undefined,cid,true);
++    },policy,{defineAs:"windowsMesh"});
 +    Cu.exportFunction(() => call("read"), api, {defineAs:"read"});
 +    Cu.exportFunction((expected,next) => call("put",expected,next), api, {defineAs:"write"});
 +    Object.defineProperty(page, "altNetAccount", {value:api, configurable:false});
@@ -1206,14 +1217,14 @@ index 0000000..8184a09
 +}
 diff --git a/browser/components/abouttor/WorkspaceRecords.sys.mjs b/browser/components/abouttor/WorkspaceRecords.sys.mjs
 new file mode 100644
-index 0000000..a3de7a6
+index 0000000..0109e1c
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecords.sys.mjs
-@@ -0,0 +1,3114 @@
+@@ -0,0 +1,3120 @@
 +/* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 +import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 +import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
-+const BUCKETS = new Set(["localStorage", "altnet-published-sites", "altnet-ipfs-site-cache", "altnet-sitebuilder-drafts"]);
++const BUCKETS = new Set(["localStorage", "altnet-published-sites", "altnet-ipfs-site-cache", "altnet-sitebuilder-drafts", "altnet-offline-audio"]);
 +const DB_NAME = "workspace-v1";
 +const STORE = "records";
 +const DATA_ORIGIN = "resource://altnet-client-data/";
@@ -4271,6 +4282,12 @@ index 0000000..a3de7a6
 +    } else {
 +    if (!role || !BUCKETS.has(bucket) || bucket === "localStorage" || !Array.isArray(changes)) throw new Error();
 +    if (role === "viewer" && (bucket === "altnet-sitebuilder-drafts" || changes.some(item => item?.op !== "read"))) throw new Error();
++    if(bucket==="altnet-offline-audio"){
++      const profile=confirmedViewerProfile();
++      if(role!=="panel"||!profile||!securityOwner(msg.target,inner)||changes.length>12||
++         changes.some(i=>!i||!["put","add","read","delete"].includes(i.op)||typeof i.key!=="string"||
++           !i.key.startsWith(profile+":")||!/^(fast|anon):[0-9a-f]{64}$/.test(i.key)))throw Error();
++    }
 +    if(bucket===CAR_BUCKET && changes.some(i=>i?.op==="metadata")){
 +      const profile=confirmedViewerProfile();
 +      if(role!=="panel"||!profile||!securityOwner(msg.target,inner)||changes.length!==1||
@@ -4326,16 +4343,17 @@ index 0000000..a3de7a6
 +}
 diff --git a/browser/components/abouttor/WorkspaceRecordsFrame.js b/browser/components/abouttor/WorkspaceRecordsFrame.js
 new file mode 100644
-index 0000000..1c9d10a
+index 0000000..fd87fce
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecordsFrame.js
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,154 @@
 +/* Внутренний код Gecko. Страницы сайтов и вложенные документы не получают интерфейс приложения. */
 +if (!this.altNetRecordsFrameLoaded) {
 +  this.altNetRecordsFrameLoaded = true;
 +  let next = 0;
 +  const pending = new Map();
 +  function install(doc) {
++    if(Services.appinfo.OS!=="Linux")return; // Windows uses the separate account interface.
 +    const win = doc?.defaultView;
 +    if (!win || win !== content || win !== win.top || doc.nodePrincipal.isSystemPrincipal ||
 +        doc.nodePrincipal.originNoSuffix !== "resource://altnet-workspace" ||

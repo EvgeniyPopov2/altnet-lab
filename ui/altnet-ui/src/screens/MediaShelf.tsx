@@ -1,3 +1,4 @@
+import AlbumArt from "./AlbumArt";
 import {useId,useState} from "react";
 import {ArrowDown,ArrowUp,AudioLines,Check,Clapperboard,Disc3,ExternalLink,Headphones,Link2,ListMusic,Music2,Pencil,Play,Plus,Shuffle,Trash2,X} from "lucide-react";
 import {mediaLink,openMediaTab,destinations} from "../core/sites/mediaLinks";
@@ -107,7 +108,7 @@ export function Collection({data,change,rows,profile,play,query,tab,share}:Shelf
     </div>
     {tab==="Плейлисты"?<>
       <div className="ms-form">{lists.map(l=><button key={l.name} className="vh-action" disabled={busy} aria-pressed={l===list} onClick={()=>{select(l.name);confirm(false);editing(false);setName("");}}>
-        <ListMusic size={16}/>{l.name} · {l.items.length}</button>)}</div>
+        {l.cover&&l.items[0]?<AlbumArt cid={l.items[0].cid} cover={l.cover}/>:<ListMusic size={16}/>}{l.name} · {l.items.length}</button>)}</div>
       <form className="ms-form" onSubmit={async e=>{
         e.preventDefault();
         confirm(false);

@@ -7,6 +7,7 @@ import {currentCinema,useMediaEvent} from "./cinemaSession";
 import {lease,position,type Screening,type Watching} from "../core/communities/cinema";
 import {accountService} from "../core/identity/accountService";
 import type {watchMovie} from "../core/sites/movieLibrary";
+import AlbumArt from "./AlbumArt";
 import {stageHtml} from "../core/sites/stage";
 import LocalSiteFrame from "../components/LocalSiteFrame";
 import CinemaAudience from "./CinemaAudience";
@@ -17,7 +18,7 @@ export type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number;kind:"f
 type Sample={at:number;rate:number;paused:boolean;muted:boolean;volume:number;waiting:boolean;reason:string};
 type Sound={muted:boolean;volume:number};
 type Props={
-  sound:Sound;onSound:(value:Sound)=>void;
+  fade?:number;cover?:string;sound:Sound;onSound:(value:Sound)=>void;
   reel?:boolean;radio?:boolean;wave?:boolean;onPulse?:(remaining:number)=>void;onFault?:()=>void;
   nextShow:(r:WatchRequest)=>void;film:Playing;hub?:Communities;visible:boolean;children:ReactNode;stop:(reason?:string)=>void;
   progress:(s:number)=>void;ended:()=>void;mini:boolean;fold:(v:boolean)=>void;
@@ -29,7 +30,7 @@ function time(t:number){
     .map((v,i)=>String(v).padStart(i?2:1,"0")).join(":");
 }
 
-export default function CinemaPlayer({film,reel,radio,sound,onSound,wave,onPulse,onFault,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
+export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,wave,onPulse,onFault,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
   const frame=useRef<HTMLIFrameElement>(null),box=useRef<HTMLElement>(null);
   const swipe=useRef<{x:number;y:number}>(null);
   const lastStep=useRef(0);
@@ -122,7 +123,7 @@ export default function CinemaPlayer({film,reel,radio,sound,onSound,wave,onPulse
       if(!Number.isFinite(volume)||volume<0||volume>1)return;
       if(!Number.isFinite(at)||at<0||at>duration+.3||![.5,.75,1,1.25,1.5,2].includes(rate)||
         [paused,muted,waiting].some(v=>typeof v!=="boolean")||typeof reason!=="string")return;
-      if(reason==="volumechange")onSound({volume,muted});
+      if(reason==="volumechange"||reason==="sound")onSound({volume,muted});
       if(!paused&&!waiting&&at>0&&reason==="timeupdate")onPulse?.(duration-at);
       update({at,paused,muted,volume,waiting,reason,rate});
       if(room&&!guest&&["seeked","pause","playing","waiting","ratechange","ended"].includes(reason)){
@@ -134,6 +135,9 @@ export default function CinemaPlayer({film,reel,radio,sound,onSound,wave,onPulse
     return ()=>window.removeEventListener("message",read);
   },[duration,room,guest,publish,togglePlay,onPulse,onFault,onSound]);
   const audio=film.kind==="music";
+  useEffect(()=>{
+    if(audio&&ready)send("fade",{seconds:fade??0});
+  },[audio,ready,fade]);
   const controls=(op:string,at?:number)=>{
     if(guest)detach(true);
     send(op,{at});
@@ -153,7 +157,7 @@ export default function CinemaPlayer({film,reel,radio,sound,onSound,wave,onPulse
           const rect=box.current.getBoundingClientRect();
           place({left:Math.max(4,Math.min(innerWidth-rect.width-4,e.clientX-drag.current.x)),
             top:Math.max(4,Math.min(innerHeight-rect.height-4,e.clientY-drag.current.y))});
-        }} onLostPointerCapture={()=>drag.current=null}>{mini?<GripHorizontal/>:audio?<Music2/>:<Clapperboard/>}</span>
+        }} onLostPointerCapture={()=>drag.current=null}>{mini?<GripHorizontal/>:audio&&cover?<AlbumArt cid={film.cid} cover={cover}/>:audio?<Music2/>:<Clapperboard/>}</span>
         <div><small>{room?(guest?"Вместе · ":"Ведущий · ")+label:radio?"ALT / РАДИО":wave?"ALT / WAVE":audio?"ALT / SOUND":vertical?"ALT / КЛИПЫ":"ALT / КИНО"}</small>
           <strong dir="auto" title={film.title}>{film.title}</strong></div>
         <button aria-label={mini?"Развернуть плеер":"Свернуть плеер"} onClick={()=>mini?fold(false):minimize()}>{mini?<Maximize2/>:<ChevronDown/>}</button>
@@ -164,6 +168,7 @@ export default function CinemaPlayer({film,reel,radio,sound,onSound,wave,onPulse
         title={film.title} frameRef={frame} className="vh-frame" autoplay onEnded={ended}
         movie={{start:film.start,duration,progress,ready:()=>{
           // Сообщения доставляются по порядку, между установкой позиции и стартом.
+          if(audio&&fade)send("fade",{seconds:fade});
           if(sound.volume!==1)send("volume",{volume:sound.volume});
           if(sound.muted!==(sound.volume===0))send("mute");
           setReady(true);
