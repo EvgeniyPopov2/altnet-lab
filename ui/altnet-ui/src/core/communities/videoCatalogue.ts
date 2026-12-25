@@ -19,7 +19,7 @@ export function seriesTitle(name:string,season:number,number:number,title:string
 }
 export type VideoRow=Picked&{edition?:Edition;label:string;genre?:string;episode?:ReturnType<typeof episodeName>;item:QueueClip};
 export function videoCatalogue(owner:ProfileView,shelf:Shelf,marks:ReputationEntry[],sources:PublicSource[]){
-  const authors=new Map<string,{name:string;bio?:string;network?:boolean}>();
+  const authors=new Map<string,{name:string;bio?:string;network?:boolean;art?:PublicSource['art']}>();
   const announcements=new Set<string>();
   for(const a of [owner,...owner.contacts]){
     if(!a.devices.some(d=>!d.revoked)||marks.some(m=>m.id===a.id&&m.mark!=="trusted"))continue;
@@ -28,7 +28,7 @@ export function videoCatalogue(owner:ProfileView,shelf:Shelf,marks:ReputationEnt
   }
   for(const s of sources){
     if(s.issued<=Date.now()-3*86400000||marks.some(m=>m.id===s.id&&m.mark!=="trusted"))continue;
-    authors.set(s.id,{name:s.alias,network:true});
+    authors.set(s.id,{name:s.alias,network:true,art:s.art,bio:s.art?.bio});
     for(const i of s.items)if(readAnnouncement(i))announcements.add(s.id+":"+i.cid);
   }
   const editions=new Map(sources.flatMap(s=>(s.films??[]).map(f=>[s.id+":"+f.cid,f] as const)));
@@ -44,6 +44,36 @@ export function videoCatalogue(owner:ProfileView,shelf:Shelf,marks:ReputationEnt
       episode:edition?ep&&{...ep,title:edition.video.title}:episodeName(label)});
   }
   return {authors,videos};
+}
+// Оценка строится только по доступным выпускам. Дубликат CID у другого
+// издателя не должен переносить интерес пользователя к первому каналу.
+export function forViewer(rows:VideoRow[],shelf:Shelf):VideoRow[]{
+  if(shelf.interests?.personal===false)return rows;
+  const watched=new Map(shelf.history.filter(h=>h.kind!=="music").map(h=>[h.cid,h]));
+  const later=new Set(shelf.later?.map(c=>c.cid));
+  const saved=new Set(shelf.saved.map(c=>c.cid));
+  const genres=new Map<string,number>(),seen=new Set<string>(),next=new Set<VideoRow>();
+  for(const r of rows){
+    if(!r.genre||seen.has(r.item.cid))continue;
+    const h=watched.get(r.item.cid);
+    const weight=(saved.has(r.item.cid)?3:0)+(later.has(r.item.cid)?2:0)+(h&&h.at>=Math.min(30,h.duration*.25)?1:0);
+    if(!weight)continue;
+    seen.add(r.item.cid);
+    genres.set(r.genre,Math.min(6,(genres.get(r.genre)??0)+weight));
+  }
+  for(const list of seriesGroups(rows)){
+    for(let i=1;i<list.length;i++){
+      const prior=watched.get(list[i-1].item.cid);
+      if(prior&&prior.at>=prior.duration*.9&&!watched.has(list[i].item.cid))next.add(list[i]);
+    }
+  }
+  return rows.map(r=>{
+    const h=watched.get(r.item.cid);
+    const affinity=r.genre?genres.get(r.genre)??0:0;
+    const boost=next.has(r)?14:!h&&affinity?affinity:h&&h.at>=h.duration*.9?-10:0;
+    const reason=next.has(r)?"Следующая серия":boost>0?"Похожий жанр":r.reason;
+    return {...r,score:r.score+boost,reason};
+  }).sort((a,b)=>b.score-a.score);
 }
 export function seriesGroups(rows:VideoRow[]){
   // Псевдонимы не уникальны. Подписанные карточки разных издателей никогда не образуют общую очередь.

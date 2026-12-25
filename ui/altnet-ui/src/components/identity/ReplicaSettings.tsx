@@ -41,6 +41,14 @@ export function ReplicaSettings({profile,persona}:Props){
       }catch(e){set(message(e));}
     }}/>Синхронизировать переписку, почту и оформление</label>
     <small>{devices.length?"Включите на обоих устройствах. Уведомления о входах придут при обмене.":"Подключите своё устройство, чтобы видеть его входы."}</small>
+    {profile==="fast"&&<>
+      <label className="id-check"><input type="checkbox" data-video-sync disabled={!data?.enabled} checked={!!data?.videoSync}
+        onChange={async e=>{
+          const enabled=e.currentTarget.checked;
+          try{await account.deviceSpace(profile,s=>{s.videoSync=enabled;});set("");}catch(e){set(message(e));}
+        }}/>Продолжать фильмы и сериалы на других устройствах</label>
+      <small>Включите на обоих устройствах. Только новые позиции и удаления, до 40 записей с устройства. Передаются название, CID, длительность и позиция. Файлы остаются на месте. Отключение убирает здесь позиции других устройств.</small>
+    </>}
     <label className="id-check"><input type="checkbox" data-media-switch="" disabled={!data?.enabled} checked={!!data?.enabled&&data.media}
       onChange={async e=>{
         const enabled=e.currentTarget.checked;

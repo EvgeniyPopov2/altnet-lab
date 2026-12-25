@@ -278,6 +278,25 @@ def open_remote(cid):
     return open_link(cid)
 
 
+def artwork(section):
+    selector=section+' input[type="file"]'
+    see(selector)
+    assert b.panel("""
+        const el=win.document.querySelector(args[0]), dt=new content.DataTransfer();
+        const canvas=win.document.createElement('canvas');
+        canvas.width=480;canvas.height=270;
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='#336688';ctx.fillRect(0,0,480,270);
+        ctx.fillStyle='#ffaa44';ctx.fillRect(210,0,60,270);
+        const a=Uint8Array.from(atob(canvas.toDataURL('image/png').split(',')[1]),x=>x.charCodeAt(0));
+        dt.items.add(new content.File(Cu.cloneInto([a],content),"poster.png",Cu.cloneInto({type:"image/png"},content)));
+        el.files=dt.files;
+        el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+        return true;
+    """,selector)
+    see(section+" canvas.vc-poster")
+
+
 def channel_exchange(own,cid):
     # Отдельные одноразовые профили. Адрес получателя и файл не передаются в форму поиска.
     deck,_=open_link(own)
@@ -289,11 +308,21 @@ def channel_exchange(own,cid):
     see(form+" [data-video-alias]")
     put(form+" [data-video-alias]","Канал "+node)
     put(form+" [data-video-description]","Премьера "+own[-8:])
+    artwork(form)
     tap(form+" [data-video-submit]:enabled")
     see(form+" [role=status]")
     assert b.panel("return win.document.querySelector(args[0]).innerText.startsWith('Выпуск подписан')",form+" [role=status]")
     tap(form+" summary")
     tap("[data-video-close]")
+    tap('[data-video-tab="Мои выпуски"]')
+    editor="[data-channel-art]"
+    tap(editor+" summary")
+    put(editor+" textarea","Видео "+own[-8:])
+    put(editor+" select",own)
+    artwork(editor)
+    tap(editor+" .vh-primary:enabled")
+    see(editor+" [role=status]")
+    assert b.panel("return win.document.querySelector(args[0]).innerText.startsWith('Оформление подписано')",editor+" [role=status]")
     route("explore")
     tap('[data-tr-tab="network"]')
     if not shown("[data-network-settings]"):
@@ -302,21 +331,35 @@ def channel_exchange(own,cid):
     see(select)
     peers=b.panel("return Array.from(win.document.querySelector(args[0]).options,o=>o.value).filter(Boolean)",select)
     assert len(set(peers))==len(peers)==2
+    retries=0
     for p in peers:
         see(select+":enabled")
         put(select,p)
-        tap("[data-network-settings]>div:first-child .tr-choices button:first-child:enabled")
-        consent="[data-network-settings]>div:first-child .tr-choices .tr-play:enabled"
-        see(consent)
-        assert b.panel("return win.document.querySelector(args[0]).textContent",consent)=="Разрешить обмен"
-        if profile=="anon":
-            # Подтверждение в нативном окне Gecko паролем одноразового профиля стенда.
-            mail["action"]("directory",{},selector=consent)
-        else:
-            tap(consent)
-        step("catalog-consent")
-        wait(lambda:b.panel("return win.document.querySelector(args[0]).selectedOptions[0]?.textContent.startsWith('✓')",select),
-             "catalog-consent",55)
+        for attempt in range(3):
+            tap("[data-network-settings]>div:first-child .tr-choices button:first-child:enabled")
+            consent="[data-network-settings]>div:first-child .tr-choices .tr-play:enabled"
+            see(consent)
+            assert b.panel("return win.document.querySelector(args[0]).value===args[1]",select,p)
+            assert b.panel("return win.document.querySelector(args[0]).textContent",consent)=="Разрешить обмен"
+            if profile=="anon":
+                mail["action"]("directory",{},selector=consent)
+            else:
+                tap(consent)
+            step("catalog-consent")
+            def status():
+                return b.panel("""
+                    const el=win.document.querySelector(args[0]);
+                    if(!el||el.disabled||el.value!==args[1])return "";
+                    if(el.selectedOptions[0]?.textContent.startsWith('✓'))return "ok";
+                    const note=win.document.querySelector('[data-network-settings]>p[role=status]')?.textContent;
+                    return note?.startsWith('Каталог изменился')?'stale':note?.startsWith('Изменения не подтверждены')?'error':'';
+                """,select,p)
+            wait(status,"catalog-consent",55)
+            result=status()
+            if result=="ok":break
+            # Reconfirm only a stale preview, never a denial or a different device.
+            assert result=="stale" and attempt<2
+            retries+=1
     emit("progress",phase="channel-published",paired=len(peers))
     check_remote(cid)
     tap('[data-video-tab="Фильмы"]')
@@ -325,20 +368,29 @@ def channel_exchange(own,cid):
     see(entry+" .vc-synopsis",200)
     assert b.panel("return win.document.querySelector(args[0]).textContent",entry+" .vc-synopsis")=="Премьера "+cid[-8:]
     delay=round((time.monotonic()-since)*1000)
-    emit("progress",phase="channel-received",paired=len(peers))
+    see(entry+" canvas.vc-poster")
+    tap(entry+" [data-video-later]")
+    see(entry+' [data-video-later][aria-pressed=true]')
+    tap(entry+" .vc-name")
+    see(".vc-studio .vc-banner canvas",200)
+    art_ms=round((time.monotonic()-since)*1000)
+    see("[data-channel-featured]")
+    assert b.panel("return win.document.querySelector('.vc-studio p').textContent")=="Видео "+cid[-8:]
+    assert b.panel("return win.document.querySelector('[data-channel-featured] p').textContent")=="Премьера "+cid[-8:]
+    emit("progress",phase="channel-received",paired=len(peers),banner=True,poster=True,featured=True,later=True)
     started=time.monotonic()
     tap(entry+" [data-video-open]")
     deck='[data-video-player="'+cid+'"]'
     see(deck,120)
-    return deck,started,delay
+    return deck,started,delay,art_ms,retries
 
 
 def watch_video(cid,hz,own=None):
     if own:
-        deck,started,channel_ms=channel_exchange(own,cid)
+        deck,started,channel_ms,art_ms,retries=channel_exchange(own,cid)
     else:
         deck,started=open_remote(cid)
-        channel_ms=None
+        channel_ms=art_ms=retries=None
     start_if_paused()
     def state():
         return b.panel("""
@@ -390,7 +442,7 @@ def watch_video(cid,hz,own=None):
     pressed=time.monotonic()
     wait(saved_video,"video copy",160)
     assert b.panel("return win.document.querySelector(args[0]).textContent",btn)=="Доступно офлайн"
-    emit("played",channelMs=channel_ms,ms=start_ms,until=at,seen=seen,maxStepMs=round(worst*1000),height=height,
+    emit("played",channelMs=channel_ms,artMs=art_ms,consentRefreshes=retries,ms=start_ms,until=at,seen=seen,maxStepMs=round(worst*1000),height=height,
          liveAudio=silence(frames),silentWindowsMs=[i*100 for i,v in enumerate(frames) if not v][:30],
          signalMs=heard*100,incoming=incoming,outgoing=outgoing)
 
@@ -567,9 +619,13 @@ def download_album(roots,hz,shared=False):
          liveWindows=windows,liveAudio=silence(frames))
 
 
-def play(cid, hz):
+def play(cid, hz, channels=False):
     assert socket.if_nameindex()==[(1,"lo")]
     media_section()
+    if channels:
+        tap('[data-video-tab="Посмотреть позже"]')
+        see('[data-video-later="'+cid+'"][aria-pressed=true]')
+        see('[data-video-open="'+cid+'"]')
     tap('[data-video-tab="Офлайн"]')
     if cinema:
         ready='[data-video-copy="ready"]'

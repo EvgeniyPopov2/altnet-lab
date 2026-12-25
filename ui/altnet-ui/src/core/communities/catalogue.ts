@@ -19,7 +19,7 @@ type RecordRow={token:string;ad:Listing;via:string};
 type Link=TalkLink&{peer:string;last:number;paused?:boolean;hash?:string;sent:{key:string;issued:number;at:number}[]};
 export type Index=Discussion&VideoArchive&{renewUntil?:number;key?:SecretKey;mine?:RecordRow;rows:RecordRow[];links:Link[];water:{peer:string;seq:number}[]};
 export type CatalogueBatch={kind:"discovery";tag:string;seq:number;epoch:1;hello:boolean;end:boolean;ads:string[];talk?:boolean;posts?:string[]};
-export type PublicSource=Listing&{id:string;films?:Edition[]};
+export type PublicSource=Listing&{id:string;films?:Edition[];art?:import("./videoEditions").ChannelArt};
 export type NetworkView=TalkState&LibraryView&{renewUntil?:number;sources:PublicSource[];own?:PublicSource;links:string[];pending:number};
 export const emptyIndex=():Index=>({rows:[],links:[],water:[]});
 export function parseBatch(raw:unknown):CatalogueBatch{
@@ -143,10 +143,27 @@ function batchRows(index:Index,link:Link,marks:ReputationEntry[],now:number){
   const plain=ads.filter(row=>!row.ad.wave);
   // Отдельные пакеты сохраняют работоспособность старых карточек и AltWave.
   const films=link.paused?[]:(index.films??[]).filter(r=>r.via!==link.peer&&r.body.issued>now-ttl&&
-    (!r.body.video||visibleVideo(r,marks,now))&&
+    (!(r.body.video||r.body.art)||visibleVideo(r,marks,now))&&
     !link.sent.some(s=>s.key===r.key&&s.issued===r.body.issued&&s.at>now-day/2))
-    .sort((a,b)=>Number(!!a.body.video)-Number(!!b.body.video)||b.body.issued-a.body.issued);
-  if(films.length&&(!films[0].body.video||!ads.length))return {ads:[],notes:[],films};
+    .sort((a,b)=>Number(!!(a.body.video||a.body.art))-Number(!!(b.body.video||b.body.art))||b.body.issued-a.body.issued);
+  if(films.length&&(!(films[0].body.video||films[0].body.art)||!ads.length)){
+    // Оформление поставляется отдельным пакетом для совместимости с первыми видеоканалами.
+    const first=films[0].body;
+    const brand=first.cid==="channel";
+    // A new viewer cannot use artwork until at least one signed edition arrives.
+    // Send the pinned or newest playable item first. Never delay a withdrawal.
+    if(first.art){
+      const available=films.filter(f=>f.body.video);
+      const same=available.filter(f=>f.body.publisher===first.publisher);
+      const sent=index.films?.some(f=>f.body.publisher===first.publisher&&f.body.video&&
+        link.sent.some(s=>s.key===f.key&&s.at>now-day/2));
+      if(same.length&&!sent){
+        const lead=same.find(f=>f.body.cid===first.art?.featured)??same[0];
+        return {ads:[],notes:[],films:[lead,...available.filter(f=>f!==lead)]};
+      }
+    }
+    return {ads:[],notes:[],films:films.filter(f=>(f.body.cid==="channel")===brand)};
+  }
   return {ads:plain.length?plain:ads,notes:films.length?[]:notes,films:[]};
 }
 export function ready(index:Index,peer:string,marks:ReputationEntry[],now=Date.now()){
@@ -183,7 +200,7 @@ export function prepareBatch(index:Index,peer:string,tag:string,marks:Reputation
     const sent=[...rows.map(r=>({key:r.ad.publisher,issued:r.ad.issued,at:now})),
       ...videos.map(v=>({key:v.key,issued:v.body.issued,at:now})),
       ...posts.map(n=>({key:n.key,issued:n.body.issued,at:now}))];
-    link.sent=[...sent,...link.sent.filter(s=>!sent.some(r=>r.key===s.key))].slice(0,369);
+    link.sent=[...sent,...link.sent.filter(s=>!sent.some(r=>r.key===s.key))].slice(0,401);
   }};
 }
 

@@ -6,15 +6,15 @@ import {announce,connectIndex,emptyIndex,maintain,networkView,prepareBatch,purge
 import {visibleRoots} from "./discussion";
 import {fixture,tag} from "./groupFixture";
 import {playable,type QueueClip} from "./travel";
-import {seriesGroups,videoCatalogue} from "./videoCatalogue";
+import {forViewer,seriesGroups,videoCatalogue} from "./videoCatalogue";
 import {posterPixels,publishVideo,readVideo,type VideoAction} from "./videoEditions";
-import {emptyShelf,videoSelection} from "../sites/movieShelf";
+import {editShelf,emptyShelf,readShelf,videoSelection} from "../sites/movieShelf";
 
 const day=86400000,now=Date.now()-5000;
 const peer=(i:number)=>i.toString().padStart(64,"0")+":"+"a".repeat(64);
 const root=async(i:number)=>CID.createV1(0x71,await sha256.digest(new Uint8Array([i]))).toString();
 const cover=compressPalette(new Uint8ClampedArray(48*27*4),48*27);
-async function release(i:number):Promise<VideoAction>{
+async function release(i:number):Promise<Extract<VideoAction,{op:"video"}>>{
   return {op:"video",alias:"Море",issued:0,cid:await root(i),video:{
     title:"Маяк "+i,genre:"drama",short:false,cover,description:"Открытие",trailer:await root(100),
     episode:{name:"Путь",season:1+Math.floor(i/4),number:1+i%4}}};
@@ -33,6 +33,53 @@ async function transmit(a:Index,b:Index,n=1){
   return batch.packet;
 }
 describe("Библиотека автора",()=>{
+  it("доставляет оформление за два перехода и снимает только закрепление при отзыве выпуска",async()=>{
+    const {a,b,c}=pair(),featured=await root(1);
+    const art={banner:compressPalette(new Uint8ClampedArray(80*16*4),80*16),bio:"Новые фильмы",featured};
+    const brand={op:"branding",issued:0,alias:"Кинозал",art} as const;
+    await expect(publishVideo(a,"anon",brand,[],now)).rejects.toThrow();
+    for(let i=0;i<2;i++)await publishVideo(a,"anon",await release(i),[],now+i);
+    await expect(publishVideo(a,"anon",{...brand,art:{...art,banner:cover}},[],now+2)).rejects.toThrow();
+    await publishVideo(a,"anon",brand,[],now+3);
+    await expect(publishVideo(a,"anon",brand,[],now+4)).rejects.toThrow();
+    // Channel and edition are independently signed and delivered in separate batches.
+    await transmit(a,b);await transmit(b,c,2);
+    const early=(await networkView(c,[])).sources[0];
+    expect(early.films?.map(f=>f.cid)).toContain(featured);
+    expect(early.art).toBeUndefined();
+    await transmit(a,b);await transmit(b,c,2);
+    const view=async()=> (await networkView(c,[])).sources[0];
+    expect((await view()).art).toEqual(art);
+    expect((await view()).alias).toBe("Кинозал");
+    expect((await view()).films?.length).toBe(2);
+    expect(visibleRoots(c,[],now+201).has("channel")).toBe(false);
+    await publishVideo(a,"anon",{...await release(1),issued:now+1,video:null},[],now+5);
+    await transmit(a,b);await transmit(b,c,2);
+    expect((await view()).art).toEqual({bio:art.bio,banner:art.banner});
+    await publishVideo(a,"anon",{...brand,art:null,issued:now+3},[],now+6);
+    await transmit(a,b);await transmit(b,c,2);
+    expect((await view()).art).toBeUndefined();
+    expect((await view()).films).toHaveLength(1);
+  });
+  it("хранит отдельную очередь и рекомендует следующую серию только при персонализации",async()=>{
+    const {a}=pair();
+    for(let i=0;i<3;i++)await publishVideo(a,"anon",await release(i),[],now+i);
+    const channel=(await networkView(a,[])).channel!;
+    const {videos}=videoCatalogue((await fixture()).view(0),emptyShelf(),[],[channel]);
+    const clip={kind:"film" as const,cid:await root(0),title:"Первая серия"};
+    const add={op:"later",clip,value:true} as const;
+    const queued=readShelf(editShelf(editShelf(emptyShelf(),add),add));
+    expect(queued.saved).toEqual([]);
+    expect(queued.later).toEqual([clip]);
+    expect(()=>editShelf(emptyShelf(),{...add,clip:{...clip,kind:"music"}})).toThrow();
+    expect(forViewer(videos,queued).some(v=>v.reason==="Похожий жанр")).toBe(true);
+    const watched=editShelf(queued,{op:"watch",clip:{...clip,at:915,duration:1000}});
+    const ranked=forViewer(videos,watched);
+    expect(ranked[0].reason).toBe("Следующая серия");
+    expect(ranked[0].item.cid).toBe(await root(1));
+    expect(forViewer(videos,editShelf(watched,{op:"personal",value:false}))).toEqual(videos);
+    expect(editShelf(watched,{...add,value:false}).later??[]).toEqual([]);
+  });
   it("передаёт 12 эпизодов с обложками через два перехода независимо от старой витрины",async()=>{
     const {a,b,c}=pair();
     await announce(a,"anon","Море",[videoSelection({cid:await root(60),title:"Дебют",kind:"film"},"")],now);

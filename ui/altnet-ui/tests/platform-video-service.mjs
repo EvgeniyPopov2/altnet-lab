@@ -6,6 +6,7 @@ import {testPages} from "./qa-test-pages.mjs";
 
 const [raw]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--hd","--continuity"],{windowsHide:true,maxBuffer:36000000}));
 const film=Buffer.from(raw,"base64");
+const [long]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--cinema"],{windowsHide:true,maxBuffer:16000000}));
 assert.ok(film.length>8*1024**2);
 await testPages(async({p,url,click,btn,width})=>{
   p.setDefaultTimeout(20000);
@@ -20,6 +21,7 @@ await testPages(async({p,url,click,btn,width})=>{
       return route.abort();
     }
     if(location.pathname==="/tests/closed")return route.fulfill({contentType:"text/html",body:"<!doctype html>"});
+    if(location.pathname==="/tests/linked.webm")return route.fulfill({contentType:"video/webm",body:Buffer.from(long,"base64")});
     if(location.pathname==="/tests/controlled.webm")return route.fulfill({contentType:"video/webm",body:film});
     if(!["/src/screens/VideoHub.tsx","/src/screens/OfflineMusic.tsx","/src/screens/OfflineVideo.tsx","/src/core/sites/movieLibrary.ts","/src/components/DownloadCenter.tsx","/src/core/sites/downloadQueue.ts"].includes(location.pathname))return route.continue();
     const response=await route.fetch();
@@ -79,9 +81,22 @@ await testPages(async({p,url,click,btn,width})=>{
         send.accept();
         const {publishVideo}=await import("/src/core/communities/videoEditions.ts");
         const {compressPalette}=await import("/src/core/communities/album.ts");
-        const pixels=new Uint8ClampedArray(48*27*4);
-        for(let i=0;i<48*27;i++)pixels.set([10+i%48*4,50+Math.floor(i/48)*6,150,255],i*4);
-        const cover=compressPalette(pixels,48*27);
+        // Two separate aspect ratios and off-centre subjects expose cropping and transposition.
+        const dusk=(width,height,sun)=>{
+          const pixels=new Uint8ClampedArray(width*height*4);
+          for(let x=0;x<width;x++)for(let y=0;y<height;y++){
+            const t=y/height,r=Math.hypot(x-width*sun,y-height*.47)/height;
+            const glow=Math.max(0,1-r*.95);
+            let rgb=[27+116*t+100*glow,26+37*t+37*glow,83+64*t-22*glow];
+            if(r<.205)rgb=[255,227,147];
+            if(t>.63+.14*Math.sin(x*.17)+.055*Math.cos(x*.65))rgb=[99,55,120];
+            if(t>.73+.09*Math.sin(x*.32)+.06*Math.cos(x*.7))rgb=[42,38,86];
+            if(t>.81+.08*Math.cos(x*.15))rgb=[17,22,50];
+            pixels.set([...rgb,255],4*(y*width+x));
+          }
+          return compressPalette(pixels,width*height);
+        };
+        const cover=dusk(48,27,.73);
         for(const [i,title] of ["Старт","Эхо","Сигнал","Отклик"].entries()){
           const cid=(await makeMovie(title,[file],()=>{},new AbortController().signal)).root;
           sessionStorage.setItem("testPreview",cid);
@@ -92,6 +107,12 @@ await testPages(async({p,url,click,btn,width})=>{
         const update=prepareBatch(publisher,to,"c123456789012345",[]);
         if(!await receiveIndex(dest,"anon",src,update.packet))throw Error("Нет подписанных выпусков");
         update.accept();
+        const featured=publisher.films[0].body.cid;
+        await publishVideo(publisher,"anon",{op:"branding",issued:0,alias:"Орбита",
+          art:{bio:"Кино о море и космосе",featured,banner:dusk(80,16,.33)}},[]);
+        const art=prepareBatch(publisher,to,"c123456789012345",[]);
+        if(!await receiveIndex(dest,"anon",src,art.packet))throw Error("Нет оформления");
+        art.accept();
         if(!(await networkView(dest,[])).sources[0]?.items?.length)throw Error("Нет источника");
         a.discovery=async(mode,id,command)=>{
           if(mode!=="anon")throw Error("Смешение профилей");
@@ -116,6 +137,17 @@ await testPages(async({p,url,click,btn,width})=>{
   await p.evaluate(()=>dispatchEvent(new Event("altnet:directory")));
 
   await p.locator("[data-video-channel]").filter({hasText:"Орбита"}).click();
+  await p.getByText("Кино о море и космосе").waitFor();
+  await p.locator(".vc-studio .vc-banner canvas").waitFor();
+  await p.locator("[data-channel-featured]").getByText("Отклик").waitFor();
+  await p.locator(".vc-studio").evaluate(el=>el.scrollIntoView({block:"start"}));
+  await screenshot("channel");
+  await click("Сериалы",p.locator(".vc-sections"));
+  assert.equal(await p.locator("[data-video-entry]").count(),6);
+  await p.getByLabel("Порядок выпусков").selectOption("recommended");
+  await click("Все",p.locator(".vc-sections"));
+  await entry.locator("[data-video-later]").click();
+  await entry.locator('[data-video-later][aria-pressed=true]').waitFor();
   await click("Подписаться на автора Орбита");
   await btn("Отписаться от автора Орбита").waitFor();
   await tab("Подписки");
@@ -166,6 +198,10 @@ await testPages(async({p,url,click,btn,width})=>{
   assert.equal(await p.evaluate(()=>window.stats.invalid),0,JSON.stringify(await p.evaluate(()=>window.stats)));
   await p.goto(url+"tests/closed");
   assert.equal(await setup(false),cid);
+  await tab("Посмотреть позже");
+  await p.locator('[data-video-open="'+cid+'"]').waitFor();
+  await p.locator("[data-video-later]").click();
+  await p.locator("[data-video-later]").waitFor({state:"detached"});
   await tab("Офлайн");
   // Успех в окне загрузки не должен зависеть от события для остальных подписчиков.
   await p.evaluate(()=>window.addEventListener("altnet:offline-music",e=>e.stopImmediatePropagation(),{once:true,capture:true}));
@@ -235,6 +271,24 @@ await testPages(async({p,url,click,btn,width})=>{
   await own.locator("p").filter({hasText:"Море и скалы"}).waitFor();
   await own.locator("canvas").first().waitFor();
   await screenshot("publisher");
+  const editor=p.locator("[data-channel-art]");
+  await editor.locator("summary").click();
+  await editor.getByLabel("Название канала").fill("Полярная звезда");
+  await editor.getByLabel("О канале").fill("Истории Севера");
+  await editor.getByLabel("Баннер канала").setInputFiles({name:"banner.png",mimeType:"image/png",buffer:Buffer.from(poster,"base64")});
+  await editor.getByText("Убрать баннер").waitFor();
+  await editor.getByLabel("Закреплённое видео").selectOption(cid);
+  await click("Сохранить оформление",editor);
+  await editor.getByText(/Оформление подписано/).waitFor();
+  await tab("Каналы");
+  await p.locator("[data-video-channel]").filter({hasText:"Полярная звезда"}).click();
+  await p.locator(".vc-studio").getByText("Истории Севера").waitFor();
+  await p.locator("[data-channel-featured]").waitFor();
+  await tab("Мои выпуски");
+  await editor.locator("summary").click();
+  await click("Сбросить оформление",editor);
+  await click("Подтвердить сброс",editor);
+  await editor.getByText(/Оформление снято/).waitFor();
   await own.locator("summary").click();
   await own.getByLabel("Описание").fill("Продолжение");
   await click("Сохранить выпуск",own);
@@ -246,5 +300,97 @@ await testPages(async({p,url,click,btn,width})=>{
   await click("Удалить копию");
   await click("Подтвердить удаление");
   await ready.waitFor({state:"detached"});
+  await p.evaluate(()=>{location.hash="#section/profile";});
+  await p.locator(".an-profile-options button",{hasText:"Быстрый"}).click();
+  const consent=p.locator("[data-video-sync]");
+  await consent.waitFor();
+  assert.equal(await consent.isChecked(),false);
+  if(!await p.locator("[data-space-switch]").isChecked())await p.locator("[data-space-switch]").click();
+  await consent.click();
+  await p.locator("[data-video-sync]:checked").waitFor();
+  const second=await p.evaluate(async()=>{
+    const {makeMovie}=await import("/src/core/sites/movieLibrary.ts");
+    const {mergeVolumes}=await import("/src/core/sites/film.ts");
+    const file=new File([await (await fetch("/tests/linked.webm")).blob()],"episode.webm",{type:"video/webm"});
+    const plan=await makeMovie("Путь к морю",[file],()=>{},new AbortController().signal);
+    const store=new Map();
+    for(const [key,read] of plan.parts)store.set(key,(await read()).slice().buffer);
+    const status=window.queueStatus;
+    window.queueStatus=()=>({...status(),profile:"fast"});
+    window.testRecords.batch=async(bucket,[{cid,volume,profile,select,op}])=>{
+      if(bucket==="site-transport"&&op==="cancel")return [true];
+      if(bucket==="media-storage")return [window.queueStatus()];
+      if(bucket!=="site-transport"||profile!=="fast"||cid!==plan.root)throw Error("Неверный профиль или видео");
+      if(!volume)return [plan.car.slice().buffer];
+      return [await mergeVolumes([store.get(volume)],volume,select)];
+    };
+    return plan.root;
+  });
+  // Independent origin storage and lock notifications, as on a separate device.
+  const peer=await p.context().browser().newContext();
+  try{
+    const tablet=await peer.newPage();
+    await tablet.route(/^https?:/,route=>new URL(route.request().url()).origin===new URL(url).origin?
+      route.continue():route.abort());
+    await tablet.goto(url+"tests/fixtures/platform-dialog.html");
+    const request=await tablet.evaluate(async()=>{
+      const {AccountService}=await import("/src/core/identity/accountService.ts");
+      window.linked=new AccountService(undefined,undefined,()=>"fast");
+      window.password=crypto.randomUUID();
+      const {pending,request,pairingCode}=await window.linked.createEnrollment({password:window.password,deviceName:"Планшет"});
+      window.pending=pending;
+      return {request,pairingCode};
+    });
+    const main=await p.evaluate(async({request,pairingCode})=>{
+      const {accountService:a}=await import("/src/core/identity/accountService.ts");
+      const token=await a.approveEnrollment(request,pairingCode);
+      const {id,deviceId}=a.getSnapshot().profiles.fast;
+      return {token,id,deviceId};
+    },request);
+    const sender=await tablet.evaluate(async({main,second})=>{
+      const {captureCinema}=await import("/src/core/identity/deviceCinema.ts");
+      const b=window.linked;
+      await b.finishEnrollment(window.pending,window.password,main.token,main.id);
+      await b.deviceSpace("fast",(s,by)=>{
+        s.enabled=s.videoSync=true;
+        captureCinema(s,by,{op:"watch",clip:{cid:second,title:"Путь к морю",duration:180,kind:"film",at:47}});
+      });
+      return b.getSnapshot().profiles.fast.deviceId;
+    },{main,second});
+    const hello=await p.evaluate(async id=>(await import("/src/core/identity/accountService.ts")).accountService.prepareOwnDevicePacket("fast",id),sender);
+    const packet=await tablet.evaluate(async({id,hello})=>{
+      await window.linked.receiveOwnDevicePacket("fast",id,hello);
+      return window.linked.prepareOwnDevicePacket("fast",id);
+    },{id:main.deviceId,hello});
+    await p.evaluate(async({sender,packet})=>{
+      const {accountService:a}=await import("/src/core/identity/accountService.ts");
+      await a.receiveOwnDevicePacket("fast",sender,packet);
+      location.hash="#section/video";
+    },{sender,packet});
+    const resume=p.locator("[data-video-resume]").filter({hasText:"с другого устройства"});
+    await resume.waitFor();
+    await screenshot("resume");
+    await resume.click();
+    await p.locator('[data-video-player="'+second+'"]').waitFor();
+    await p.locator('.deck-main[aria-label="Пауза"]').waitFor();
+    await v.evaluate(v=>new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error("Нет движения после переноса позиции "+v.currentTime)),14000);
+      v.addEventListener("timeupdate",()=>{
+        if(v.videoHeight===180&&v.currentTime>49.5&&v.currentTime<55&&!v.paused){clearTimeout(timer);resolve();}
+      });
+    }));
+    await p.locator("[data-video-close]").click();
+    await p.waitForFunction(async cid=>{
+      const {accountService:a}=await import("/src/core/identity/accountService.ts");
+      const view=await a.deviceSpace("fast");
+      return view.cueOrder.includes(cid)&&!view.remote.some(r=>r.cid===cid);
+    },second);
+    const back=await p.evaluate(async id=>(await import("/src/core/identity/accountService.ts")).accountService.prepareOwnDevicePacket("fast",id),sender);
+    const position=await tablet.evaluate(async({id,back,cid})=>{
+      await window.linked.receiveOwnDevicePacket("fast",id,back);
+      return (await window.linked.deviceSpace("fast")).remote.find(r=>r.cid===cid)?.at;
+    },{id:main.deviceId,back,cid:second});
+    assert.ok(position>47&&position<60);
+  }finally{await peer.close();}
   assert.deepEqual(external,[]);
 });

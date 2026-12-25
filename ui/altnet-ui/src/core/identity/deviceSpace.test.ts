@@ -1,3 +1,4 @@
+import {captureCinema,cinemaPage,cinemaView} from "./deviceCinema";
 import {base64url} from "jose";
 import {blankSlide} from "./storySeries";
 import {prepareMessage,transcribe} from "../security/cdr";
@@ -61,6 +62,74 @@ function empty():MailBook{
   return {v:1,owner:contact,device:contact,routes:[],searches:[],pins:[],settings:defaults(),drafts:[],plans:[],answered:{},rows:[],deleted:{}};
 }
 describe("личные устройства",()=>{
+  it("переносит позицию фильма между связанными устройствами только после взаимного согласия",async()=>{
+    const a=client(),b=client(),c=client();
+    await a.register(opts);await join(a,b);await join(a,c);
+    for(const x of [a,b,c])await enable(x);
+    const cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+    const watch=(x:AccountService,at:number)=>x.deviceSpace(current,(s,by)=>captureCinema(s,by,
+      {op:"watch",clip:{cid,title:"Скрытое название",kind:"film",duration:900,at}}));
+    const sync=(x:AccountService,on=true)=>x.deviceSpace(current,s=>{s.videoSync=on;});
+    await sync(a);await watch(a,47);
+    await send(a,b);await send(b,a);await send(a,b);
+    expect((await b.deviceSpace(current)).remote).toEqual([]);
+    await sync(b);await send(b,a);
+    const token=await send(a,b);
+    expect(token).not.toContain(cid);
+    expect(JSON.stringify([...fake])).not.toContain("Скрытое название");
+    expect((await b.deviceSpace(current)).remote[0]?.at).toBe(47);
+    await expect(c.receiveOwnDevicePacket(current,id(a),token)).rejects.toThrow();
+    await send(a,c);await send(c,a);await send(a,c);
+    expect((await c.deviceSpace(current)).remote).toEqual([]);
+    await watch(b,201);await send(b,a);
+    expect((await a.deviceSpace(current)).remote[0]?.at).toBe(201);
+    await watch(a,12);await send(a,b);
+    expect((await b.deviceSpace(current)).remote[0]?.at).toBe(12);
+    await b.deviceSpace(current,(s,by)=>captureCinema(s,by,{op:"forget",cid}));
+    await send(b,a);
+    expect((await a.deviceSpace(current)).remote).toEqual([]);
+    expect((await a.deviceSpace(current)).replaced).toEqual([cid]);
+    await watch(b,98);await send(b,a);await send(a,b);
+    // Both toggles happen offline. A never receives the disabled packet.
+    await sync(b,false);await sync(b);await send(b,a);await send(a,b);
+    expect((await a.deviceSpace(current)).remote).toEqual([]);
+    await watch(b,113);await send(b,a);
+    expect((await a.deviceSpace(current)).remote[0]?.at).toBe(113);
+    await sync(b,false);await send(b,a);
+    expect((await a.deviceSpace(current)).remote).toEqual([]);
+    current="anon";
+    expect((await sync(a)).videoSync).toBe(false);
+  });
+  it("не отправляет лишнее при паузе, недостатке места или повторе квитанции",()=>{
+    const s:Space={v:1,epoch:"b".repeat(43),enabled:true,videoSync:true,rev:1,login:1,clock:0,records:{},peers:{}};
+    const by="1".repeat(64),other="2".repeat(64);
+    const cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+    const clip={cid,title:"Путь",kind:"film" as const,at:444,duration:900};
+    captureCinema(s,by,{op:"watch",clip:{...clip,kind:"short"}});
+    expect(s.videoCues).toBeUndefined();
+    captureCinema(s,by,{op:"watch",clip});
+    expect(cinemaPage(s,other,"fast",1000)?.copy).toBeUndefined();
+    const update={...page(s,by,other),epoch:"c".repeat(43),forEpoch:s.epoch,forRev:s.rev,cinema:{ack:0}};
+    accept(s,other,update,"fast");
+    expect(cinemaPage(s,other,"anon",1000)).toBeUndefined();
+    expect(cinemaPage(s,other,"fast",100)?.copy).toBeUndefined();
+    s.paused=[by];
+    expect(cinemaPage(s,other,"fast",1000)?.copy).toBeUndefined();
+    delete s.paused;
+    expect(cinemaPage(s,other,"fast",1000)?.copy?.rows).toHaveLength(1);
+    accept(s,other,{...update,cinema:{ack:1}},"fast");
+    expect(cinemaPage(s,other,"fast",1000)?.copy).toBeUndefined();
+    const copy={version:2,rows:[{n:2,cid,value:{title:clip.title,at:999,duration:900}}]};
+    expect(()=>accept(s,other,{...update,cinema:{ack:1,copy}},"fast")).toThrow();
+    copy.rows[0].value.at=101;
+    accept(s,other,{...update,cinema:{ack:1,copy}},"fast");
+    expect(cinemaView(s,by).remote[0]?.at).toBe(101);
+    expect(cinemaView(s,by,()=>false).remote).toEqual([]);
+    captureCinema(s,by,{op:"forget",cid});
+    accept(s,other,{...update,cinema:{ack:1,copy}},"fast");
+    expect(cinemaView(s,by).remote).toEqual([]);
+    expect(cinemaPage(s,other,"fast",1000)?.copy?.rows[0].value).toBeNull();
+  });
   it("три устройства, один пароль, адресные пакеты, согласие, вход, отзыв двух карточек",async()=>{
     const a=client(),b=client(),c=client();
     await a.register(opts);await join(a,b);await join(a,c);
@@ -429,6 +498,14 @@ describe("Личная медиатека",()=>{
       throw Error("Очередь не остановилась");
     }
     await drain();
+    if(route==="fast"){
+      const cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+      for(const src of [a,b])await src.deviceSpace(route,s=>{s.videoSync=true;});
+      await drain();
+      await a.deviceSpace(route,(s,by)=>captureCinema(s,by,{op:"watch",clip:{cid,title:"Авто",kind:"film",duration:192,at:22}}));
+      await drain();
+      expect((await b.deviceSpace(route)).remote[0]?.at).toBe(22);
+    }
     const draft={slides:[{...blankSlide(),text:"Архив"}],volume:35,melody:1};
     const [item]=(await a.storyArchive(route,{op:"add",draft,status:"Запись"})).items;
     await drain();

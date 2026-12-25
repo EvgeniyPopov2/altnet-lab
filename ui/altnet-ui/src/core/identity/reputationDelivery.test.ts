@@ -90,7 +90,13 @@ describe("Защищённая доставка оценок",()=>{
       };
       vi.stubGlobal("window",Object.assign(new EventTarget(),{localStorage,location:{protocol:"http:"}}));
       const peer=q.id+":"+q.deviceId;
-      await permit(a,p.id,peer);
+      const stale=await a.discovery("fast",p.id,{op:"prepare",peer,end:false});
+      await a.discovery("fast",p.id,{op:"publish",alias:"Первый выпуск",cids:[cid]});
+      await expect(stale.send!()).rejects.toThrow("Подготовьте обмен заново");
+      const fresh=await a.discovery("fast",p.id,{op:"prepare",peer,end:false});
+      await fresh.send!();
+      await expect(fresh.send!()).rejects.toThrow("Подготовьте обмен заново");
+      expect(state.requests.filter(r=>r.op==="airReputationSend")).toHaveLength(1);
       await permit(b,q.id,p.id+":"+p.deviceId);
       await a.discovery("fast",p.id,{op:"publish",alias:"Зелёный маяк",cids:[cid]});
       expect([...values.values()].join("")).not.toContain("Зелёный маяк");

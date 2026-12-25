@@ -12,26 +12,30 @@ const type="altnet-channel-video-v1+jws",day=86400000,ttl=3*day;
 export type Episode={name:string;season:number;number:number};
 export type VideoDetails={title:string;description:string;genre:string;short:boolean;trailer?:string;cover?:string;episode?:Episode};
 export type Edition={cid:string;issued:number;alias:string;video:VideoDetails};
-export type VideoAction={op:"video";cid:string;issued:number;alias:string;video:VideoDetails|null;renew?:boolean};
-type Signed={profile:Profile;publisher:string;issued:number;alias:string;cid:string;video:VideoDetails|null};
+export type ChannelArt={bio:string;banner?:string;featured?:string};
+type ArtAction={op:"branding";issued:number;alias:string;art:ChannelArt|null;renew?:boolean};
+export type VideoAction=ArtAction|{op:"video";cid:string;issued:number;alias:string;video:VideoDetails|null;renew?:boolean};
+type Signed={art?:ChannelArt|null;profile:Profile;publisher:string;issued:number;alias:string;cid:string;video:VideoDetails|null};
 export type VideoRecord={token:string;body:Signed;via:string;key:string;id:string;renewUntil?:number};
 export type VideoArchive={films?:VideoRecord[]};
-export type LibraryView={channel?:PublicSource;withdrawn?:Record<string,number>;library?:Array<Edition&{renewUntil?:number}>};
+export type LibraryView={brand?:{alias:string;issued:number;art:ChannelArt|null;renewUntil?:number};channel?:PublicSource;withdrawn?:Record<string,number>;library?:Array<Edition&{renewUntil?:number}>};
 
-export function posterPixels(cover:string){
-  const length=48+posterWidth*posterHeight/2;
+export function dimensions(wide=false){return wide?[80,16]:[posterWidth,posterHeight];}
+export function posterPixels(cover:string,wide=false){
+  const [width,height]=dimensions(wide);
+  const length=48+width*height/2;
   requireValue(typeof cover==="string"&&cover.length===1+Math.ceil(length*4/3));
   const raw=base64url.decode(cover);
   requireValue(raw.length===length&&base64url.encode(raw)===cover);
   return raw;
 }
-export async function makePoster(file:File){
+export async function makePoster(file:File,wide=false){
   const {cdrSanitizeUpload}=await import("../security/cdr");
   const clean=await cdrSanitizeUpload(file);
   const image=await createImageBitmap(clean.file);
   try{
     const canvas=document.createElement("canvas");
-    canvas.width=posterWidth;canvas.height=posterHeight;
+    [canvas.width,canvas.height]=dimensions(wide);
     const ctx=canvas.getContext("2d")!;
     ctx.fillStyle="#151922";ctx.fillRect(0,0,canvas.width,canvas.height);
     const scale=Math.min(image.width/canvas.width,image.height/canvas.height);
@@ -72,6 +76,18 @@ export function readVideo(raw:unknown,cid:string):VideoDetails{
   }
   return video;
 }
+function readArt(raw:unknown):ChannelArt{
+  requireValue(record(raw));
+  fields(raw,["bio",...["banner","featured"].filter(k=>Object.hasOwn(raw,k))]);
+  const art:ChannelArt={bio:raw.bio===""?"":text(raw.bio,220)};
+  if(raw.banner!==undefined){
+    requireValue(typeof raw.banner==="string");
+    posterPixels(raw.banner,true);
+    art.banner=raw.banner;
+  }
+  if(raw.featured!==undefined)art.featured=root(raw.featured);
+  return art;
+}
 export function videoToken(token:string){
   const raw=readUnverified(token);
   return record(raw)&&Object.hasOwn(raw,"video");
@@ -79,32 +95,50 @@ export function videoToken(token:string){
 async function inspect(token:string,profile:Profile,via:string,now:number):Promise<VideoRecord>{
   requireValue(token.length<=3200);
   const raw=readUnverified(token);
-  fields(raw,["publisher","profile","issued","alias","cid","video"]);
+  const branding=record(raw)&&Object.hasOwn(raw,"art");
+  fields(raw,["publisher","profile","issued","alias","cid","video",...(branding?["art"]:[])]);
   const {publisher,issued}=raw;
   requireValue(raw.profile===profile&&typeof publisher==="string"&&typeof issued==="number"&&
     Number.isSafeInteger(issued)&&issued>now-ttl&&issued<=now+120000);
   await verify(type,token,publisher);
-  const cid=root(raw.cid);
+  if(branding)requireValue(raw.cid==="channel"&&raw.video===null);
+  const cid=branding?"channel":root(raw.cid);
+  const art=branding?raw.art===null?null:readArt(raw.art):undefined;
   const video=raw.video===null?null:readVideo(raw.video,cid);
-  if(!video)requireValue(raw.alias==="");
-  const body={publisher,profile,issued,cid,video,alias:video?text(raw.alias,32):""};
+  if(!video&&!art)requireValue(raw.alias==="");
+  const body={publisher,profile,issued,cid,video,...(branding?{art}:{}),alias:video||art?text(raw.alias,32):""};
   return {token,via,body,id:await fingerprint(publisher),key:"video:"+publisher+":"+cid};
 }
 export function visibleVideo(row:VideoRecord,marks:ReputationEntry[],now:number){
-  const {cid,video,issued}=row.body;
-  return issued>now-ttl&&issued<=now+120000&&!!video&&!marks.some(m=>m.mark!=="trusted"&&
-    [cid,video.trailer,row.id,row.via.slice(0,64)].includes(m.id));
+  const {cid,video,issued,art}=row.body;
+  return issued>now-ttl&&issued<=now+120000&&!!(video||art)&&!marks.some(m=>m.mark!=="trusted"&&
+    [cid,video?.trailer,art?.featured,row.id,row.via.slice(0,64)].includes(m.id));
 }
 export function purgeVideos(index:Index,now:number){
   // Истёкшие собственные выпуски остаются редактируемыми только на устройстве автора.
-  if(index.films)index.films=index.films.filter(r=>r.body.issued>now-ttl||(!r.via&&r.body.video));
+  if(index.films)index.films=index.films.filter(r=>r.body.issued>now-ttl||(!r.via&&(r.body.video||r.body.art)));
 }
 export function unlinkVideos(index:Index,peer:string){
-  if(index.films)index.films=index.films.filter(r=>r.via!==peer||!r.body.video);
+  if(index.films)index.films=index.films.filter(r=>r.via!==peer||!(r.body.video||r.body.art));
 }
 export async function publishVideo(index:Index,profile:Profile,cmd:VideoAction,marks:ReputationEntry[],now=Date.now()){
   const key=index.key??await keypair();
-  const mine=(index.films??[]).filter(r=>!r.via);
+  if(cmd.op==="branding"){
+    const old=index.films?.find(r=>!r.via&&r.body.cid==="channel");
+    requireValue(cmd.issued===(old?.body.issued??0),"Оформление уже изменено. Откройте канал заново.");
+    const art=cmd.art===null?null:readArt(cmd.art);
+    requireValue(art||old?.body.art);
+    if(art?.featured)requireValue(index.films?.some(r=>!r.via&&r.body.cid===art.featured&&visibleVideo(r,marks,now)),
+      "Выберите действующий выпуск своего канала.");
+    const issued=Math.max(now,(old?.body.issued??0)+1);
+    const token=await sign(type,{profile,publisher:key.x,issued,alias:art?text(cmd.alias,32):"",cid:"channel",video:null,art},key);
+    const row=await inspect(token,profile,"",now);
+    if(art&&cmd.renew)row.renewUntil=now+30*day;
+    index.key=key;
+    index.films=[row,...(index.films??[]).filter(r=>r!==old)];
+    return;
+  }
+  const mine=(index.films??[]).filter(r=>!r.via&&r.body.cid!=="channel");
   const old=mine.find(r=>r.body.cid===cmd.cid);
   requireValue(cmd.issued===(old?.body.issued??0),"Выпуск уже изменён. Откройте его заново.");
   requireValue(!!old||mine.length<libraryCapacity,"Нет свободных мест. Снятые выпуски резервируют место до трёх суток.");
@@ -132,7 +166,19 @@ export async function publishVideo(index:Index,profile:Profile,cmd:VideoAction,m
 export async function maintainVideos(index:Index,profile:Profile,primary:boolean,marks:ReputationEntry[],now:number){
   for(const row of index.films??[]){
     const {issued,video,cid,alias}=row.body;
-    if(row.via||!video||issued<=now-ttl)continue;
+    if(row.via||issued<=now-ttl)continue;
+    if(row.body.art){
+      const art=row.body.art,remove=!primary||!visibleVideo(row,marks,now);
+      const unpin=art.featured&&!index.films?.some(r=>!r.via&&r.body.cid===art.featured&&visibleVideo(r,marks,now));
+      if(remove||row.renewUntil&&row.renewUntil>now&&issued<=now-2*day){
+        const next=remove?null:{...art};
+        if(unpin&&next)delete next.featured;
+        await publishVideo(index,profile,{op:"branding",issued,alias,art:next},marks,now);
+        if(next)index.films![0].renewUntil=row.renewUntil;
+      }
+      continue;
+    }
+    if(!video)continue;
     if(!primary||!visibleVideo(row,marks,now)){
       await publishVideo(index,profile,{op:"video",issued,cid,alias:"",video:null},marks,now);
     }else if(row.renewUntil&&row.renewUntil>now&&issued<=now-2*day){
@@ -149,9 +195,11 @@ export async function receivedVideos(index:Index,profile:Profile,peer:string,tok
     if(row.body.publisher===index.key?.x)continue;
     const at=next.findIndex(r=>r.key===row.key);
     if(at>=0&&next[at].body.issued>=row.body.issued)continue;
-    if(at<0&&next.filter(r=>r.via).length>=96)continue;
-    if(next[at]?.via!==peer&&next.filter(r=>r.via===peer).length>=libraryCapacity&&
-      (at<0||row.body.video))continue;
+    const brand=row.body.cid==="channel";
+    const same=next.filter(r=>r.via&&(r.body.cid==="channel")===brand);
+    if(at<0&&same.length>=(brand?32:96))continue;
+    if(next[at]?.via!==peer&&same.filter(r=>r.via===peer).length>=(brand?16:libraryCapacity)&&
+      (at<0||row.body.video||row.body.art))continue;
     if(at>=0)next[at]=row;else next.push(row);
   }
   return next;
@@ -161,6 +209,10 @@ export function videoSources(index:Index,sources:PublicSource[],marks:Reputation
   const items=(index.films??[]).slice().sort((a,b)=>b.body.issued-a.body.issued);
   for(const row of items){
     const {alias,publisher,profile,issued,cid,video}=row.body;
+    if(cid==="channel"){
+      if(!row.via)result.brand={alias,issued,art:row.body.art??null,renewUntil:row.renewUntil};
+      continue;
+    }
     if(!video){
       if(!row.via&&issued>now-ttl)(result.withdrawn??={})[cid]=issued;
       continue;
@@ -181,6 +233,15 @@ export function videoSources(index:Index,sources:PublicSource[],marks:Reputation
     // В старом формате начальные маркеры #, ♫ и ▸ означают иной канал или вид медиа.
     const safeTitle=/^▶ (?:#|♫ |▸ )/.test(title)&&!video.short?"▶ «"+label+"»":title;
     channel.items=[...channel.items.filter(i=>i.cid!==cid),{cid,title:safeTitle}];
+  }
+  for(const row of items){
+    const {alias,art}=row.body;
+    if(!art||!visibleVideo(row,marks,now))continue;
+    const channel=row.via?sources.find(s=>s.id===row.id):result.channel;
+    if(!channel?.films?.length)continue;
+    channel.art={...art};
+    if(!channel.films.some(f=>f.cid===art.featured))delete channel.art.featured;
+    channel.alias=alias;
   }
   return result;
 }

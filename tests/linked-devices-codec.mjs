@@ -6,6 +6,7 @@ import {readFileSync} from "node:fs";
 import {movieIndex} from "../ui/altnet-ui/src/core/identity/privateFilm";
 import {joinLanes} from "../ui/altnet-ui/src/core/identity/stripes";
 import {fileExchange,createAccount,checkRead,unlockAccount,lockAccount} from "../ui/altnet-ui/src/core/identity/account";
+import {captureCinema} from "../ui/altnet-ui/src/core/identity/deviceCinema";
 import {space} from "../ui/altnet-ui/src/core/identity/deviceSpace";
 import {createInterface} from "node:readline";
 import {blankSlide} from "../ui/altnet-ui/src/core/identity/storySeries";
@@ -72,6 +73,18 @@ async function run(q){
       await s.finishEnrollment(pending,password,q.token,q.owner);
       pending=null;
       return identity();
+    case "cinemaOn":
+      await s.deviceSpace(profile,state=>{state.enabled=true;state.videoSync=q.enabled;});
+      return true;
+    case "cinemaWatch":{
+      const cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+      await s.deviceSpace(profile,(state,by)=>captureCinema(state,by,q.at===null?
+        {op:"forget",cid}:{op:"watch",clip:{cid,kind:"film",title:"Lab video",at:q.at,duration:900}}));
+      return true;
+    }
+    case "cinemaRead":
+      if(q.reopen){s.lock();await s.unlock(password);}
+      return (await s.deviceSpace(profile)).remote.map(v=>v.at);
     case "write":{
       const id=String(q.index).repeat(64),expires=Date.now()+86400000;
       const png=spawnSync("ffmpeg",["-v","error","-f","lavfi","-i","color=c="+["red","blue","green"][q.index-1]+":s=48x48","-frames:v","1","-threads","1","-c:v","png","-f","image2pipe","pipe:1"]);

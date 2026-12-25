@@ -252,11 +252,37 @@ with subprocess.Popen(["./node","codec.cjs"],stdin=subprocess.PIPE,stdout=subpro
  assert proc.wait(timeout=15)==0
 """
 
-def main(out,big=False,video=False,mode="test"):
+def check_cinema(cmd,transfer):
+    for i in range(3):
+        assert cmd(i,"cinemaOn",enabled=i!=2)
+    assert cmd(0,"cinemaWatch",at=47)
+    for j in (1,2):
+        transfer(0,j)
+        transfer(j,0)
+        transfer(0,j)
+    assert cmd(1,"cinemaRead",reopen=True)==[47]
+    assert cmd(2,"cinemaRead")==[]
+    assert cmd(2,"cinemaOn",enabled=True)
+    transfer(2,0)
+    transfer(0,2)
+    assert cmd(2,"cinemaRead",reopen=True)==[47]
+    assert cmd(2,"cinemaWatch",at=12)
+    transfer(2,0)
+    assert cmd(0,"cinemaRead")==[12]
+    assert cmd(2,"cinemaWatch",at=None)
+    transfer(2,0)
+    assert cmd(0,"cinemaRead")==[]
+    for i in range(3):
+        assert cmd(i,"cinemaOn",enabled=False)
+        assert cmd(i,"cinemaRead")==[]
+    return dict(resumeSeconds=47,consentRequired=True,reopen=True,seekBackSeconds=12,forgotten=True)
+
+
+def main(out,big=False,video=False,mode="test",cinema=False):
     assert mode in ("test","mkv","mp3")
-    assert not (big and video)
+    assert not (big and video) and not (cinema and (big or video))
     manifest=json.loads((out/"manifest.json").read_text())
-    report=out/(mode+"-ygg.json" if mode!="test" else "video-ygg.json" if video else "linked-ygg.json")
+    report=out/("cinema-ygg.json" if cinema else mode+"-ygg.json" if mode!="test" else "video-ygg.json" if video else "linked-ygg.json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
         path=Path(d)
@@ -297,82 +323,85 @@ def main(out,big=False,video=False,mode="test"):
             assert port==17938
             assert cmd(i,"send",local=ips[i],peer=ips[j],port=port,to=identity[j]["device"])
             assert expect(agents[j].read(),j,mode)
-        for i in range(3):assert cmd(i,"write")
-        if video:
-            movie=out/{"test":"fixture/test.film","mkv":"media-fixture1/mkv.film","mp3":"media-fixture3/mp3.film"}[mode]
-            assert movie.is_file() and not movie.is_symlink() and movie.stat().st_size<16*1024**2
-            with connections[0].open_sftp() as files:files.put(str(movie),homes[0]+"/test.film")
-        if big or video:obj=cmd(0,"prepare",video=video)
-        for _ in range(5):
-            for i,j in [(0,1),(1,0),(0,2),(2,0),(1,2),(2,1)]:transfer(i,j)
-        for i in range(3):assert cmd(i,"restart",big=big or video,video=video)==identity[i]
-        checks["threeWayChatMailDraftSettingsAndSignIns"]=True
-        checks["unlockAndIsolation"]=True
-        checks["allThreePinWrongCorrectFullLock"]=True
-        checks["allThreeChannelsTwoPartsDigestFailClosed"]=True
-        if video:
-            data=dict(file=obj,owner=identity[0]["id"],source=identity[0]["device"],reader=identity[2]["device"])
-            agents[1].send(dict(op="keep",local=ips[1],peer=ips[0],**data))
-            assert agents[1].read()==17938
-            size=cmd(0,"deposit",local=ips[0],peer=ips[1],**data)
-            assert size==expect(agents[1].read(),1,"keep")
-            agents[1].send(dict(op="serveVideo",local=ips[1],peer=ips[2],**data))
-            assert agents[1].read()==17938
-            checks["video"]=cmd(2,"play",local=ips[2],peer=ips[1],mode=mode,**data)
-            assert expect(agents[1].read(),1,"serveVideo")
-            print("Checked video",checks["video"],flush=True)
-        for i,agent in enumerate(agents):agent.send(dict(op="scan",index=i+1))
-        for i,agent in enumerate(agents):assert expect(agent.read(),i,"scan")
-        checks["installedCdrAndClamAVAllThree"]=True
-        checks["personalShelfThreeWayAfterLockAndScan"]=True
-        if big:
-            print("Preparing two surviving lanes",flush=True)
-            data=dict(file=obj,owner=identity[0]["id"],source=identity[0]["device"],reader=identity[2]["device"])
-            for agent in agents:agent.stdout.channel.settimeout(650)
-            agents[1].send(dict(op="split",lane=1,local=ips[1],peer=ips[0],**data))
-            assert agents[1].read()==17938
-            size=cmd(0,"split",lane=0,local=ips[0],peer=ips[1],**data)
-            assert size==expect(agents[1].read(),1,"split") and size>1024**3
-            checks["bytesPerSurvivingHolder"]=size
-            checks["encryptedSourceBytes"]=obj["size"]
-            print("Both lanes stored",size,flush=True)
-            last=(obj["size"]-1)//196608
-            blocks=[]
-            for pos in (0,last,last//2,1):
-                for i in (0,1):
-                    agents[i].send(dict(op="serveRange",lane=i,local=ips[i],peer=ips[2],pos=pos,**data))
-                    assert agents[i].read()==17938
-                read=cmd(2,"getRange",local=ips[2],hosts=ips[:2],pos=pos,**data)
-                assert read==min(196608,obj["size"]-pos*196608)
-                for i in (0,1):assert expect(agents[i].read(),i,"serveRange")
-                blocks.append([pos,read])
-            checks["verifiedRandomAccess"]=blocks
-            checks["wrongReaderIdEnumerationAndTamperingRejected"]=True
-        for i in range(3):assert cmd(i,"albumEnable")
-        for _ in range(6):
-            for i,j in [(0,1),(1,0),(0,2),(2,0),(1,2),(2,1)]:transfer(i,j)
-        for i,agent in enumerate(agents):agent.send(dict(op="albumScan",index=i+1))
-        for i,agent in enumerate(agents):assert expect(agent.read(),i,"albumScan")
-        checks["pinnedArchivesAfterLockIsolatedAndScanned"]=True
-        assert cmd(0,"albumRemove")
-        for i in (1,2):
-            transfer(0,i)
-            assert cmd(i,"albumGone",by=identity[0]["device"])
-        checks["archiveRemovedOnTwoMirrors"]=True
-        for i in (0,1):transfer(2,i,"delayed")
-        lost=identity[2]["device"]
-        assert cmd(0,"revoke",id=lost)
-        assert cmd(0,"deny",id=lost,both=True,other=identity[2]["other"])
-        transfer(0,1)
-        assert cmd(1,"deny",id=lost,both=False)
-        transfer(1,0)
-        checks["bothProfilesRevokedByPrimary"]=True
-        checks["delayedDataRejectedOnTwoVms"]=True
-        checks["remainingPairStillWorks"]=True
+        if cinema:
+            checks["cinema"]=check_cinema(cmd,transfer)
+        else:
+            for i in range(3):assert cmd(i,"write")
+            if video:
+                movie=out/{"test":"fixture/test.film","mkv":"media-fixture1/mkv.film","mp3":"media-fixture3/mp3.film"}[mode]
+                assert movie.is_file() and not movie.is_symlink() and movie.stat().st_size<16*1024**2
+                with connections[0].open_sftp() as files:files.put(str(movie),homes[0]+"/test.film")
+            if big or video:obj=cmd(0,"prepare",video=video)
+            for _ in range(5):
+                for i,j in [(0,1),(1,0),(0,2),(2,0),(1,2),(2,1)]:transfer(i,j)
+            for i in range(3):assert cmd(i,"restart",big=big or video,video=video)==identity[i]
+            checks["threeWayChatMailDraftSettingsAndSignIns"]=True
+            checks["unlockAndIsolation"]=True
+            checks["allThreePinWrongCorrectFullLock"]=True
+            checks["allThreeChannelsTwoPartsDigestFailClosed"]=True
+            if video:
+                data=dict(file=obj,owner=identity[0]["id"],source=identity[0]["device"],reader=identity[2]["device"])
+                agents[1].send(dict(op="keep",local=ips[1],peer=ips[0],**data))
+                assert agents[1].read()==17938
+                size=cmd(0,"deposit",local=ips[0],peer=ips[1],**data)
+                assert size==expect(agents[1].read(),1,"keep")
+                agents[1].send(dict(op="serveVideo",local=ips[1],peer=ips[2],**data))
+                assert agents[1].read()==17938
+                checks["video"]=cmd(2,"play",local=ips[2],peer=ips[1],mode=mode,**data)
+                assert expect(agents[1].read(),1,"serveVideo")
+                print("Checked video",checks["video"],flush=True)
+            for i,agent in enumerate(agents):agent.send(dict(op="scan",index=i+1))
+            for i,agent in enumerate(agents):assert expect(agent.read(),i,"scan")
+            checks["installedCdrAndClamAVAllThree"]=True
+            checks["personalShelfThreeWayAfterLockAndScan"]=True
+            if big:
+                print("Preparing two surviving lanes",flush=True)
+                data=dict(file=obj,owner=identity[0]["id"],source=identity[0]["device"],reader=identity[2]["device"])
+                for agent in agents:agent.stdout.channel.settimeout(650)
+                agents[1].send(dict(op="split",lane=1,local=ips[1],peer=ips[0],**data))
+                assert agents[1].read()==17938
+                size=cmd(0,"split",lane=0,local=ips[0],peer=ips[1],**data)
+                assert size==expect(agents[1].read(),1,"split") and size>1024**3
+                checks["bytesPerSurvivingHolder"]=size
+                checks["encryptedSourceBytes"]=obj["size"]
+                print("Both lanes stored",size,flush=True)
+                last=(obj["size"]-1)//196608
+                blocks=[]
+                for pos in (0,last,last//2,1):
+                    for i in (0,1):
+                        agents[i].send(dict(op="serveRange",lane=i,local=ips[i],peer=ips[2],pos=pos,**data))
+                        assert agents[i].read()==17938
+                    read=cmd(2,"getRange",local=ips[2],hosts=ips[:2],pos=pos,**data)
+                    assert read==min(196608,obj["size"]-pos*196608)
+                    for i in (0,1):assert expect(agents[i].read(),i,"serveRange")
+                    blocks.append([pos,read])
+                checks["verifiedRandomAccess"]=blocks
+                checks["wrongReaderIdEnumerationAndTamperingRejected"]=True
+            for i in range(3):assert cmd(i,"albumEnable")
+            for _ in range(6):
+                for i,j in [(0,1),(1,0),(0,2),(2,0),(1,2),(2,1)]:transfer(i,j)
+            for i,agent in enumerate(agents):agent.send(dict(op="albumScan",index=i+1))
+            for i,agent in enumerate(agents):assert expect(agent.read(),i,"albumScan")
+            checks["pinnedArchivesAfterLockIsolatedAndScanned"]=True
+            assert cmd(0,"albumRemove")
+            for i in (1,2):
+                transfer(0,i)
+                assert cmd(i,"albumGone",by=identity[0]["device"])
+            checks["archiveRemovedOnTwoMirrors"]=True
+            for i in (0,1):transfer(2,i,"delayed")
+            lost=identity[2]["device"]
+            assert cmd(0,"revoke",id=lost)
+            assert cmd(0,"deny",id=lost,both=True,other=identity[2]["other"])
+            transfer(0,1)
+            assert cmd(1,"deny",id=lost,both=False)
+            transfer(1,0)
+            checks["bothProfilesRevokedByPrimary"]=True
+            checks["delayedDataRejectedOnTwoVms"]=True
+            checks["remainingPairStillWorks"]=True
     report.write_text(json.dumps(dict(package=manifest["package"],transport="Yggdrasil test sockets",
                                       synthetic=True,vmByParticipant=nodes,checks=checks),indent=2))
     print(checks)
 
 if __name__=="__main__":
     mode=next((x for x in ("mkv","mp3") if "--"+x in sys.argv[2:]),"test")
-    main(Path(sys.argv[1]).resolve(strict=True),"--large" in sys.argv[2:],mode!="test" or "--video" in sys.argv[2:],mode)
+    main(Path(sys.argv[1]).resolve(strict=True),"--large" in sys.argv[2:],mode!="test" or "--video" in sys.argv[2:],mode,"--cinema" in sys.argv[2:])

@@ -22,7 +22,7 @@ function interests(raw:Interests):Interests{
   return {personal,topics:[...choices],hidden:[...hidden]};
 }
 export type Arrival={author:string;cid:string;at:number;read:boolean};
-export type Shelf = {news?:Arrival[];interests?:Interests;following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
+export type Shelf = {later?:Clip[];news?:Arrival[];interests?:Interests;following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
 export type Change =
   | {op:"arrival";items:{author:string;cid:string}[]}
   | {op:"readNews";items:{author:string;cid:string}[]}
@@ -37,6 +37,7 @@ export type Change =
   | {op:"link";link:Link;remove?:boolean}
   | {op:"follow"; id:string; value:boolean}
   | {op:"save"; clip:Clip; value:boolean}
+  | {op:"later"; clip:Clip; value:boolean}
   | {op:"watch"; clip:Viewed}
   | {op:"forget"; cid?:string; section?:"music"|"video"};
 export type Listing = Clip & {channel?:ContactPreview; reason?:string; tag?:string};
@@ -61,7 +62,8 @@ export function readShelf(value:unknown):Shelf {
      !Array.isArray(saved)||saved.length>200||!Array.isArray(history)||history.length>80 ||
      new Set(following).size!==following.length || new Set(saved.map(c=>c.cid)).size!==saved.length ||
      new Set(history.map(c=>c.cid)).size!==history.length)throw Error();
-  const {playlists=[],links=[]}=value as Shelf;
+  const {playlists=[],links=[],later=[]}=value as Shelf;
+  if(!Array.isArray(later)||later.length>200||later.some(c=>c.kind==="music")||new Set(later.map(i=>i.cid)).size!==later.length)throw Error();
   if(!Array.isArray(playlists)||playlists.length>32||!Array.isArray(links)||links.length>100)throw Error();
   let total=0;
   const lists=playlists.map(({name,items,...extra})=>{
@@ -80,7 +82,7 @@ export function readShelf(value:unknown):Shelf {
     return {author,cid,at,read};
   });
   const prefs=(value as Shelf).interests;
-  return {...(receipts.length?{news:receipts}:{}),...(prefs===undefined?{}:{interests:interests(prefs)}),following:[...following],saved:saved.map(clean),history:history.map(viewed),
+  return {...(later.length?{later:later.map(clean)}:{}),...(receipts.length?{news:receipts}:{}),...(prefs===undefined?{}:{interests:interests(prefs)}),following:[...following],saved:saved.map(clean),history:history.map(viewed),
     ...(lists.length?{playlists:lists}:{}),...(links.length?{links:bookmarks}:{})};
 }
 export function editShelf(previous:Shelf, change:Change):Shelf {
@@ -158,6 +160,10 @@ export function editShelf(previous:Shelf, change:Change):Shelf {
     case "save":
       next.saved=previous.saved.filter(c=>c.cid!==change.clip.cid);
       if(change.value)next.saved.unshift(clean(change.clip));
+      break;
+    case "later":
+      next.later=previous.later?.filter(c=>c.cid!==change.clip.cid)??[];
+      if(change.value)next.later.unshift(clean(change.clip));
       break;
     case "watch":
       next.history=[viewed(change.clip),...previous.history.filter(c=>c.cid!==change.clip.cid)].slice(0,80);

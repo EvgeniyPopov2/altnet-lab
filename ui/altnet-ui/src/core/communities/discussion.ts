@@ -26,7 +26,7 @@ export function visibleRoots(state:Index,marks:ReputationEntry[],now:number){
     if(items.some(i=>hidden.has(i.cid)))continue;
     for(const item of items)roots.add(item.cid);
   }
-  for(const row of state.films??[])if(visibleVideo(row,marks,now))roots.add(row.body.cid);
+  for(const row of state.films??[])if(row.body.video&&visibleVideo(row,marks,now))roots.add(row.body.cid);
   return roots;
 }
 async function inspect(token:string,profile:Profile,via:string,now:number):Promise<NoteRow>{

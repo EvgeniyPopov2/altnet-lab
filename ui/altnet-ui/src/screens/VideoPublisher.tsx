@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {Clapperboard,ImagePlus,Play,Radio,Trash2} from "lucide-react";
 import {accountService,type Profile,type ProfileView} from "../core/identity/accountService";
-import {libraryCapacity,makePoster,posterHeight,posterPixels,posterWidth,type VideoDetails} from "../core/communities/videoEditions";
+import {dimensions,libraryCapacity,makePoster,posterPixels,type VideoDetails} from "../core/communities/videoEditions";
 import type {NetworkView} from "../core/communities/catalogue";
 import type {Clip,Shelf} from "../core/sites/movieShelf";
 import {parseSiteRoot} from "../core/sites/siteCid";
@@ -9,11 +9,12 @@ import {videoGenres} from "../core/communities/waveList";
 import MovieCover from "./MovieCover";
 
 type Props={profile:Profile;owner:ProfileView;view:NetworkView;data:Shelf};
-export function VideoPoster({cover,cid}:{cover?:string;cid:string}){
+export function VideoPoster({cover,cid,wide=false}:{cover?:string;cid:string;wide?:boolean}){
+  const [posterWidth,posterHeight]=dimensions(wide);
   const ref=useRef<HTMLCanvasElement>(null);
   useEffect(()=>{
     if(!cover||!ref.current)return;
-    const raw=posterPixels(cover),ctx=ref.current.getContext("2d")!;
+    const raw=posterPixels(cover,wide),ctx=ref.current.getContext("2d")!;
     const img=ctx.createImageData(posterWidth,posterHeight);
     for(let i=0;i<posterWidth*posterHeight;i++){
       const colour=(raw[48+(i>>1)]>>((i&1)*4))&15;
@@ -21,7 +22,7 @@ export function VideoPoster({cover,cid}:{cover?:string;cid:string}){
       img.data[4*i+3]=255;
     }
     ctx.putImageData(img,0,0);
-  },[cover]);
+  },[cover,wide,posterWidth,posterHeight]);
   return cover?<canvas aria-hidden="true" ref={ref} className="vc-poster" width={posterWidth} height={posterHeight}/>:<MovieCover cid={cid}/>;
 }
 function address(input:string){
@@ -116,6 +117,67 @@ export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
     {note&&<p role="status">{note}</p>}
   </details>;
 }
+function ChannelEditor({profile,owner,view}:Props){
+  const old=view.brand;
+  const [name,rename]=useState(old?.alias||view.channel?.alias||"");
+  const [bio,describe]=useState(old?.art?.bio??"");
+  const [banner,paint]=useState(old?.art?.banner);
+  const [featured,pin]=useState(old?.art?.featured??"");
+  const [renew,extend]=useState(!!old?.renewUntil&&old.renewUntil>Date.now());
+  const [busy,wait]=useState(false),[note,tell]=useState(""),[remove,confirm]=useState(false);
+  const [stamp,version]=useState(old?.issued??0);
+  if(!owner.primary)return null;
+  const choices=view.channel?.films??[];
+  async function picture(file:File){
+    wait(true);tell("");
+    try{paint(await makePoster(file,true));}
+    catch{tell("Не удалось обработать баннер. Выберите изображение PNG или JPEG.");}
+    finally{wait(false);}
+  }
+  async function submit(reset=false){
+    if(busy)return;
+    if(reset&&!remove){confirm(true);return;}
+    wait(true);tell("");
+    try{
+      const result=await accountService.discovery(profile,owner.id,{op:"branding",issued:stamp,alias:name.trim(),renew,
+        art:reset?null:{bio:bio.trim(),...(banner?{banner}:{}),...(featured?{featured}:{})}});
+      version(result.view.brand!.issued);
+      if(reset){describe("");paint(undefined);pin("");extend(false);}
+      confirm(false);
+      tell(reset?"Оформление снято. Выпуски сохранены.":"Оформление подписано. Обновится у зрителей при следующем обмене.");
+    }catch{tell("Проверьте название, описание без ссылок и выбранный выпуск. Если канал изменился, откройте его заново.");}
+    finally{wait(false);}
+  }
+  return <details className="vc-form" data-channel-art onToggle={e=>{if(!e.currentTarget.open)confirm(false);}}>
+    <summary><ImagePlus size={18}/>Оформление канала</summary>
+    <div className="vc-editor">
+      <fieldset disabled={busy}>
+        <label>Название канала<input maxLength={32} value={name} onChange={e=>rename(e.target.value)}/></label>
+        <label>О канале<textarea rows={3} maxLength={220} value={bio} onChange={e=>describe(e.target.value.replace(/[\r\n]+/g," "))}/></label>
+        <label>Закреплённое видео<select value={featured} onChange={e=>pin(e.target.value)}>
+          <option value="">Не закреплять</option>
+          {choices.map(r=><option key={r.cid} value={r.cid}>{r.video.title}</option>)}
+          {featured&&!choices.some(v=>v.cid===featured)&&<option disabled value={featured}>Выпуск недоступен</option>}
+        </select></label>
+      </fieldset>
+      <fieldset disabled={busy}>
+        <div className="vc-banner">{banner&&<VideoPoster cid="" cover={banner} wide/>}</div>
+        <label>Баннер · 5∶1<input type="file" aria-label="Баннер канала" accept="image/png,image/jpeg"
+          onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f)void picture(f);}}/></label>
+        {banner&&<button className="vh-action" onClick={()=>paint(undefined)}>Убрать баннер</button>}
+      </fieldset>
+    </div>
+    <p>Видно другим участникам сети. В каталог передаются имя, описание, миниатюра баннера и ссылка на закреплённый выпуск. Изображение обрезается по центру.</p>
+    <label className="vc-check"><input type="checkbox" checked={renew} onChange={e=>extend(e.target.checked)}/>Продлевать оформление до 30 дней при открытом профиле</label>
+    {old?.art&&<small>Оформление {old.issued+259200000>Date.now()?"до "+new Date(old.issued+259200000).toLocaleString("ru-RU"):"истекло"}</small>}
+    <div className="vh-row">
+      <button className="vh-action vh-primary" disabled={busy||!name.trim()||remove||!choices.length} onClick={()=>void submit()}>Сохранить оформление</button>
+      {old?.art&&<button className="vh-action" disabled={busy} onClick={()=>void submit(true)}>{remove?"Подтвердить сброс":"Сбросить оформление"}</button>}
+      {remove&&<button className="vh-action" onClick={()=>confirm(false)}>Отмена</button>}
+    </div>
+    {note&&<p role="status">{note}</p>}
+  </details>;
+}
 export function MyVideos({query,open,download,...props}:Props&{query:string;open:(cid:string)=>void;download:(items:Clip[])=>ReactNode}){
   const rows=props.view.library??[];
   const reserved=Object.keys(props.view.withdrawn??{}).length;
@@ -127,6 +189,7 @@ export function MyVideos({query,open,download,...props}:Props&{query:string;open
       <p>Откройте видео и выберите «Добавить в видеоканал». Выпуски хранятся отдельно от трёх избранных материалов визитки.</p>
       <p>{props.view.links.length?"Обмен включён · устройств "+props.view.links.length:"Для передачи выберите устройство в «Путешествиях» → «Публикации» → «Обмен каталогом»."}</p>
     </div></div>
+    {!!(props.view.channel||props.view.brand)&&<ChannelEditor {...props}/>}
     {!items.length&&<p>{query?"Ничего не найдено.":"Начните с кнопки «Добавить медиа» или откройте запись по ссылке."}</p>}
     {items.map(row=>{
       const v=row.video,ep=v.episode,clip:Clip={cid:row.cid,title:v.title,kind:v.short?"short":"film"};

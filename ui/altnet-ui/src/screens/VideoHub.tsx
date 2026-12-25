@@ -1,3 +1,6 @@
+import {Clock3} from "lucide-react";
+import {useReplica} from "../components/identity/useReplica";
+import {captureCinema} from "../core/identity/deviceCinema";
 import {useWaveBuffer} from "./useWaveBuffer";
 import {useOfflineMusic} from "./useOfflineMusic";
 import {DownloadMusic,OfflineMusic} from "./OfflineMusic";
@@ -43,7 +46,7 @@ import {useDiscovery} from "../core/communities/useDiscovery";
 import type {TravelControls} from "./Travel";
 type Props={music?:boolean;travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
 const musicTabs=["Музыка","Офлайн","Плейлисты","Каналы","Сохранённые","История"] as const;
-const tabs=["Для вас","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Сохранённые","История"] as const;
+const tabs=["Для вас","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Посмотреть позже","Сохранённые","История"] as const;
 type Tab=typeof tabs[number]|typeof musicTabs[number];
 function time(t:number){
   const n=Math.floor(t);
@@ -149,7 +152,16 @@ export default function VideoHub(props:Props){
 }
 
 function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,back,hub,visible=true,request,consume,travel}:Props&{owner:ProfileView}){
-  const [shelf,setShelf]=useState<Shelf>();
+  const [localShelf,setShelf]=useState<Shelf>();
+  const replica=useReplica(profile);
+  const remote=profile==="fast"&&!replica.error&&replica.data?.videoSync?replica.data:undefined;
+  const shelf=useMemo(()=>{
+    if(!localShelf||!remote||music)return localShelf;
+    const history=localShelf.history.filter(h=>!remote.replaced.includes(h.cid));
+    const order=new Map(remote.cueOrder.map((cid,i)=>[cid,i]));
+    const merged=[...remote.remote,...history].sort((a,b)=>(order.get(a.cid)??Infinity)-(order.get(b.cid)??Infinity));
+    return {...localShelf,history:merged.slice(0,80)};
+  },[localShelf,remote,music]);
   const [retry,refreshShelf]=useState(0);
   const [error,fail]=useState("");
   const hints=useHints();
@@ -195,6 +207,12 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     const message="Изменения списка не сохранены. Проверьте профиль и свободное место.";
     return accountService.movieShelf(profile,owner.id,action).then(result=>{
       setShelf(result);
+      if(remote&&(action.op==="forget"||action.op==="watch"&&action.clip.kind==="film")){
+        void accountService.deviceSpace(profile,(s,by)=>{
+          if(by!==owner.deviceId)throw Error();
+          captureCinema(s,by,action);
+        }).catch(()=>fail("Позиция сохранена только здесь. Проверьте обмен в настройках устройств."));
+      }
       fail(prev=>prev===message?"":prev);
       return true;
     },()=>{fail(message);return false;});
@@ -365,19 +383,24 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   };
   const save=(c:Clip)=>{
     const on=data.saved.some(row=>row.cid===c.cid);
-    return <button className="vh-action" aria-pressed={on} data-video-save onClick={()=>change({op:"save",clip:c,value:!on})}>
-      <Bookmark size={16} fill={on?"currentColor":"none"}/>{on?"Убрать из сохранённых":"Сохранить ссылку"}</button>;
+    const queued=!!data.later?.some(row=>row.cid===c.cid);
+    const later=c.kind!=="music"&&<button className="vh-action" data-video-later={c.cid} aria-pressed={queued}
+      onClick={()=>{if(!queued&&(data.later?.length??0)>=200){fail("В списке уже 200 видео. Освободите место в «Посмотреть позже».");return;}
+        void change({op:"later",clip:c,value:!queued});}}>
+      <Clock3 size={15}/>{queued?"Убрать из «Позже»":"Посмотреть позже"}</button>;
+    return <>{later}<button className="vh-action" aria-pressed={on} data-video-save onClick={()=>change({op:"save",clip:c,value:!on})}>
+      <Bookmark size={16} fill={on?"currentColor":"none"}/>{on?"Убрать из сохранённых":"Сохранить ссылку"}</button></>;
   };
   const q=query.toLocaleLowerCase("ru").trim();
   const matches=(s:string)=>s.toLocaleLowerCase("ru").includes(q);
-  const rows:Listing[]=person?channelClips(person):channel?[]:tab==="Сохранённые"?data.saved:tab==="История"?data.history:
+  const rows:Listing[]=person?channelClips(person):channel?[]:tab==="Посмотреть позже"?data.later??[]:tab==="Сохранённые"?data.saved:tab==="История"?data.history:
     recommendations(owner,data,marks,{tag:movieTag,host:server?.community?.person.id,following:tab==="Подписки"});
   const collection=tab==="Музыка"||tab==="Клипы"||tab==="Плейлисты";
   const media=tab==="Музыка"?"music":"short";
   const found=rows.filter(c=>(music?c.kind==="music":c.kind!=="music")&&matches([c.title,c.tag,c.channel?.displayName,c.channel?.callsign,c.cid].join(" ")));
   const directory=tab==="Каналы"&&!channel;
   const cards=channels.filter(c=>matches(c.displayName+" "+c.callsign) && (directory||data.following.includes(c.id)));
-  const paused=data.history.find(c=>c.kind!=="music"&&resumeAt(c)>0 && !marks.some(m=>m.id===c.cid && m.mark!=="trusted"));
+  const paused=data.history.find(c=>c.kind!=="music"&&resumeAt(c)>0&&!data.interests?.hidden.includes(c.cid)&& !marks.some(m=>m.id===c.cid && m.mark!=="trusted"));
   const seePaused=paused && !channel && !tag && !q && tab==="Для вас";
   const missing=data.following.filter(id=>!channels.some(c=>c.id===id));
   const catalogue=!travel&&!music&&!tag&&["Для вас","Фильмы","Сериалы","Каналы","Подписки"].includes(tab)?
@@ -410,7 +433,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
     {seePaused && <button className="vh-resume" onClick={()=>void open(paused.cid)} data-video-resume>
       <span className="vh-still"><MovieCover cid={paused.cid}/><Play size={20} fill="currentColor"/></span>
-      <span className="vh-return"><span className="vh-kicker"><History size={15}/>Продолжить просмотр</span>
+      <span className="vh-return"><span className="vh-kicker"><History size={15}/>Продолжить просмотр{remote?.remote.some(c=>c.cid===paused.cid)?" · с другого устройства":""}</span>
         <strong dir="auto">{paused.title}</strong>
         <progress value={paused.at} max={paused.duration} aria-label="Просмотрено"/>
       </span>
@@ -432,8 +455,13 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       rows={tab==="Плейлисты"?[]:rows.filter(c=>c.kind===media)} play={playList}/> : <>
     {tag && <><h1>{server?.title??"#"+tag}</h1><p>Видео с меткой #{movieTag} из вашей карточки и карточек контактов. Метку выбирает владелец канала. Она не подтверждает членство на сервере.</p></>}
     {person && <div className="vh-row vh-author"><ProfileMark person={person}/><div><h1>{person.displayName}</h1><p>{person.callsign} · {person.id.slice(0,10)}</p><p>{person.showcase?.bio}</p></div>{follow(person)}</div>}
-    {tab==="История" && <div className="vh-row"><p>{profile==="anon"?"Просмотры доступны до блокировки профиля.":"Последние 80 просмотров хранятся на этом устройстве в зашифрованном виде."}</p>
+    {tab==="История" && <div className="vh-row"><p>{profile==="anon"?"Просмотры доступны до блокировки профиля.":remote&&!music?"Позиции фильмов доступны на связанных устройствах с разрешением на обмен.":"Последние 80 просмотров хранятся на этом устройстве в зашифрованном виде."}</p>
       {data.history.some(c=>(c.kind==="music")===!!music)&&<button className="vh-action" title={music?"Очистить только историю музыки":"Очистить только историю видео"} onClick={()=>change({op:"forget",section:music?"music":"video"})}><Trash2 size={15}/>Очистить историю</button>}</div>}
+    {tab==="Посмотреть позже"&&<div className="vh-row">
+      <p>Личный список на этом устройстве · {data.later?.length??0} из 200. Для поездки скачайте видео отдельно.</p>
+      {found.length>0&&<button className="vh-action vh-primary" onClick={()=>playList(found,0)}><Play size={16}/>По порядку</button>}
+      {found.length>1&&download(found)}
+    </div>}
     {tab==="Сохранённые" && <p>Ссылки на этом устройстве. Для постоянной раздачи закрепите ролик в медиатеке.</p>}
     {(directory||tab==="Подписки")&&!person && <>
       <p>Подписки видны только вам. Новые ролики появляются при обновлении подписанной карточки контакта.</p>
@@ -453,6 +481,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
             <span className="vh-cover"><MovieCover cid={c.cid}/><span><Play size={16} fill="currentColor"/>{resumeAt(entry)?time(resumeAt(entry)):c.kind==="music"?"Слушать":"Смотреть"}</span>
             {entry&&<progress value={entry.at} max={entry.duration} aria-label="Просмотрено"/>}</span>
             <b dir="auto">{c.title}</b>
+            {remote?.remote.some(v=>v.cid===c.cid)&&<small>С другого устройства</small>}
           </button>
           {author && <button className="vh-channel" onClick={()=>show("Каналы",author.id)}><ProfileMark person={author}/><span>{author.displayName}</span></button>}
           <div className="vh-row"><small>{mark?.mark==="blocked"?"Избегать":mark?.mark==="caution"?"Осторожно":c.reason}</small>

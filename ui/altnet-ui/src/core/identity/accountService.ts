@@ -965,7 +965,7 @@ export class AccountService {
         window.dispatchEvent(new Event("altnet:directory"));
       };
       if(command?.op==="unlink")api.connectIndex(state,command.peer,true);
-      if(command?.op==="video"){
+      if(command?.op==="video"||command?.op==="branding"){
         if(!this.snapshot.profiles?.[profile]?.primary)throw Error("Откройте основное устройство.");
         const {publishVideo}=await import("../communities/videoEditions");
         await publishVideo(state,profile,command,marks);
@@ -1038,7 +1038,18 @@ export class AccountService {
         await save();
       };
       check();
-      if(manual)return {view,send};
+      if(manual){
+        // Keep the approval bound to the exact prepared archive, session and peer.
+        // Do not let an incoming catalogue write race the final local commit.
+        let used=false;
+        return {view,send:()=>{
+          if(used)return Promise.reject(Error("Подготовьте обмен заново."));
+          used=true;
+          const queued=this.directoryWrites.then(send);
+          this.directoryWrites=queued.then(()=>{},()=>{});
+          return queued;
+        }};
+      }
       await send();
       return {view:await api.networkView(state,marks)};
     };
