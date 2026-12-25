@@ -1,24 +1,49 @@
-import {useState} from "react";
+import {useId,useState} from "react";
 import {ArrowDown,ArrowUp,AudioLines,Check,Clapperboard,Disc3,ExternalLink,Headphones,Link2,ListMusic,Music2,Pencil,Play,Plus,Shuffle,Trash2,X} from "lucide-react";
 import {mediaLink,openMediaTab,destinations} from "../core/sites/mediaLinks";
-import type {Change,Clip,Listing,Shelf} from "../core/sites/movieShelf";
+import {movieTitle,type Change,type Clip,type Listing,type Shelf} from "../core/sites/movieShelf";
 import type {Profile} from "../core/identity/accountService";
 import "./mediaShelf.css";
 
-type Edit={data:Shelf;change:(action:Change)=>void};
+type Edit={data:Shelf;change:(action:Change)=>Promise<boolean>};
+function usePlaylistForm({data,change}:Edit){
+  const [name,update]=useState(""),[error,fail]=useState(""),[busy,wait]=useState(false);
+  const id=useId();
+  function set(value:string){update(value);fail("");}
+  async function save(previous?:string,first?:Clip){
+    const lists=data.playlists??[],label=name.trim();
+    if(busy||!label)return;
+    if(movieTitle(label)!==label){fail("Уберите скрытые символы из названия.");return;}
+    if(lists.some(l=>l.name!==previous&&l.name.toLowerCase()===label.toLowerCase())){
+      fail("Такой плейлист уже есть. Выберите его выше или измените название.");
+      return;
+    }
+    if(!previous&&lists.length>=32){fail("Уже создано 32 плейлиста. Выберите один из них.");return;}
+    if(first&&lists.reduce((n,l)=>n+l.items.length,0)>=400){fail("В плейлистах уже 400 записей. Сначала уберите ненужные.");return;}
+    wait(true);
+    try{
+      const saved=await change(previous?{op:"playlist",name:previous,rename:label}:{op:"playlist",name:label,first});
+      if(!saved){fail("Сохранить не удалось. Название осталось в поле, попробуйте ещё раз.");return;}
+      set("");
+      return label;
+    }finally{wait(false);}
+  }
+  return {name,set,busy,save,field:{value:name,readOnly:busy,"aria-invalid":!!error,"aria-describedby":error?id:undefined},
+    notice:error&&<span className="ms-issue" role="alert" id={id}>{error}</span>};
+}
 export type MediaTab="Музыка"|"Клипы"|"Плейлисты";
 export function AddTrack({clip,data,change}:Edit&{clip:Clip}){
-  const [name,set]=useState("");
+  const form=usePlaylistForm({data,change});
   return <details className="ms-add"><summary><ListMusic size={17}/>В плейлист</summary>
     <div className="ms-form">{data.playlists?.map(p=>{
       const on=p.items.some(c=>c.cid===clip.cid);
       return <button className="vh-action" key={p.name} aria-pressed={on}
         onClick={()=>change({op:"track",name:p.name,clip,remove:on})}>{on?<Check size={16}/>:<Plus size={16}/>}{p.name}</button>;
     })}</div>
-    <form className="ms-form" onSubmit={e=>{e.preventDefault();if(!name.trim())return;
-      change({op:"playlist",name:name.trim(),first:clip});set("");}}>
-      <input aria-label="Название нового плейлиста" autoComplete="off" maxLength={48} value={name} onChange={e=>set(e.target.value)} placeholder="Новый плейлист"/>
-      <button className="vh-action" disabled={!name.trim()}>Создать и добавить</button>
+    <form className="ms-form" onSubmit={e=>{e.preventDefault();void form.save(undefined,clip);}}>
+      <input aria-label="Название нового плейлиста" autoComplete="off" maxLength={48} {...form.field} onChange={e=>form.set(e.target.value)} placeholder="Новый плейлист"/>
+      <button className="vh-action" disabled={form.busy||!form.name.trim()}>Создать и добавить</button>
+      {form.notice}
     </form>
   </details>;
 }
@@ -56,7 +81,9 @@ export function Launchpad({open}:{open:(url:string)=>void}){
 
 type ShelfProps=Edit&{profile:Profile;rows:Listing[];query:string;play:(rows:Clip[],index:number)=>void;tab:MediaTab};
 export function Collection({data,change,rows,profile,play,query,tab}:ShelfProps){
-  const [selected,select]=useState(""),[name,setName]=useState(""),[edit,editing]=useState(false),[ask,confirm]=useState(false);
+  const form=usePlaylistForm({data,change});
+  const {name,set:setName,busy}=form;
+  const [selected,select]=useState(""),[edit,editing]=useState(false),[ask,confirm]=useState(false);
   const [only,filter]=useState(false);
   const lists=data.playlists??[],list=tab==="Плейлисты"?lists.find(p=>p.name===selected)??lists[0]:undefined;
   const items:Listing[]=list?list.items:rows.filter(c=>!only||data.following.includes(c.channel?.id??""));
@@ -79,16 +106,20 @@ export function Collection({data,change,rows,profile,play,query,tab}:ShelfProps)
       </div>
     </div>
     {tab==="Плейлисты"?<>
-      <div className="ms-form">{lists.map(l=><button key={l.name} className="vh-action" aria-pressed={l===list} onClick={()=>{select(l.name);confirm(false);editing(false);setName("");}}>
+      <div className="ms-form">{lists.map(l=><button key={l.name} className="vh-action" disabled={busy} aria-pressed={l===list} onClick={()=>{select(l.name);confirm(false);editing(false);setName("");}}>
         <ListMusic size={16}/>{l.name} · {l.items.length}</button>)}</div>
-      <form className="ms-form" onSubmit={e=>{e.preventDefault();const label=name.trim();if(!label)return;
-        change(edit&&list?{op:"playlist",name:list.name,rename:label}:{op:"playlist",name:label});
-        select(label);editing(false);confirm(false);setName("");}}>
-        <input aria-label="Плейлист" maxLength={48} autoComplete="off" value={name} onChange={e=>setName(e.target.value)} placeholder="Название плейлиста"/>
-        <button disabled={!name.trim()} className="vh-action">{edit?"Сохранить":"Создать"}</button>
-        {list&&<><button type="button" className="vh-action" aria-label={edit?"Отменить":"Переименовать"} onClick={()=>{editing(!edit);setName(edit?"":list.name);confirm(false);}}>{edit?<X size={15}/>:<Pencil size={15}/>}</button>
-        <button type="button" className="vh-action" aria-label="Удалить плейлист" onClick={()=>{if(ask){change({op:"playlist",name:list.name,remove:true});confirm(false);editing(false);setName("");}else confirm(true);}}><Trash2 size={16}/>{ask?"Подтвердить удаление":""}</button>
+      <form className="ms-form" onSubmit={async e=>{
+        e.preventDefault();
+        confirm(false);
+        const label=await form.save(edit?list?.name:undefined);
+        if(label){select(label);editing(false);}
+      }}>
+        <input aria-label="Плейлист" maxLength={48} autoComplete="off" {...form.field} onChange={e=>{setName(e.target.value);confirm(false);}} placeholder="Название плейлиста"/>
+        <button disabled={busy||!name.trim()} className="vh-action">{edit?"Сохранить":"Создать"}</button>
+        {list&&<><button type="button" className="vh-action" disabled={busy} aria-label={edit?"Отменить":"Переименовать"} onClick={()=>{editing(!edit);setName(edit?"":list.name);confirm(false);}}>{edit?<X size={15}/>:<Pencil size={15}/>}</button>
+        <button type="button" className="vh-action" disabled={busy} aria-label="Удалить плейлист" onClick={()=>{if(ask){change({op:"playlist",name:list.name,remove:true});confirm(false);editing(false);setName("");}else confirm(true);}}><Trash2 size={16}/>{ask?"Подтвердить удаление":""}</button>
         {ask&&<button type="button" className="vh-action" onClick={()=>confirm(false)}>Отмена</button>}</>}
+        {form.notice}
       </form>
     </>:<div className="ms-form"><button className="vh-action" aria-pressed={!only} onClick={()=>filter(false)}>Все каналы</button>
       <button className="vh-action" aria-pressed={only} onClick={()=>filter(true)}>Мои подписки</button></div>}

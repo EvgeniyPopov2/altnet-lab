@@ -155,8 +155,12 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     return ()=>{live=false;pending.current?.abort();};
   },[profile,owner.id,retry]);
   function change(action:Change){
-    void accountService.movieShelf(profile,owner.id,action).then(setShelf,
-      ()=>fail("Изменения списка не сохранены. Проверьте профиль и свободное место."));
+    const message="Изменения списка не сохранены. Проверьте профиль и свободное место.";
+    return accountService.movieShelf(profile,owner.id,action).then(result=>{
+      setShelf(result);
+      fail(prev=>prev===message?"":prev);
+      return true;
+    },()=>{fail(message);return false;});
   }
   const record=useMediaEvent((items:{author:string;cid:string}[])=>change({op:"arrival",items}));
   useEffect(()=>{
@@ -365,7 +369,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {tab==="Для вас" && !tag && <p className="vh-foot"><Clapperboard size={16}/> Вверху — ролики и каналы с вашей отметкой доверия и подписки. Владелец карточки выбирает подборку, авторство материала проверяйте отдельно.</p>}
     </>}
   </div>}
-    {!playing&&<LocalMusic slot={loading?null:localSlot}/>}
+    <LocalMusic slot={loading||playing?null:localSlot} suspended={!!playing}/>
     {playing&&<CinemaPlayer reel={!!queue?.items[queue.index]?.reel&&playing.kind==="short"} key={playing.cid+":"+playing.room?.session} film={playing} visible={visible} hub={hub}
       nextShow={r=>void open(r.cid,undefined,r)}
       stop={stop} mini={mini} fold={fold} radio={radio} repeat={repeat} toggle={()=>loop(!repeat)}

@@ -75,6 +75,19 @@ try {
       await page.mouse.move(x-60,y+30,{steps:10});await page.mouse.up();
       const key="altnet.ui.securityCoach.pos.v1";
       await page.waitForFunction(k=>Math.abs(JSON.parse(localStorage.getItem(k)||"{}").x)>20,key,{timeout:3500});
+      // Движение за границу и уменьшение рабочего окна не должны прятать заголовок.
+      const current=await handle.boundingBox();
+      await page.mouse.move(current.x+10,current.y+6);
+      await page.mouse.down();
+      await page.mouse.move(-400,-900,{steps:10});
+      await page.mouse.up();
+      await page.setViewportSize({width:680,height:460});
+      await page.waitForFunction(()=>{
+        const el=document.querySelector(".security-coach-header");
+        if(!el)return false;
+        const r=el.getBoundingClientRect();
+        return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight;
+      });
       await page.getByTitle("Сбросить позицию").click();
       assert.deepEqual(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key),{x:0,y:0});
       await page.getByRole("button",{name:"Закрыть все",exact:true}).click();

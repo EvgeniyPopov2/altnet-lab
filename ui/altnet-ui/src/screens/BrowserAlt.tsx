@@ -680,7 +680,7 @@ export default function BrowserAlt({
   const renderHome = () => {
     return (
       <div className="browser-home">
-        <StartPage profile={privacyProfile} marks={bookmarks} submit={submit} links={sections} open={setActiveUrl}
+        <StartPage localSites={publishedSites} profile={privacyProfile} marks={bookmarks} submit={submit} links={sections} open={setActiveUrl}
           downloads={()=>showDownloads(true)} bookmarks={()=>setBookmarksOpen(true)} discover={onDiscover}/>
         {winMesh && <section className="browser-integration" aria-label="Быстрая сеть Windows">
           <div><strong>Yggdrasil · {checking?"Проверяем связь":connected?"Узел отвечает":"Нет подключения"}</strong>

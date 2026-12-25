@@ -104,6 +104,8 @@
 .lm-deck button{justify-content:center;width:34px;height:34px;color:var(--an-accent)}
 .lm-deck button:disabled{color:var(--an-muted)}
 .lm-deck audio{width:100%;height:40px}
+.lm-deck[hidden],.lm-deck audio[hidden]{display:none}
+.lm-deck:has(audio[hidden]){width:min(300px,calc(100vw - 32px));padding:4px 8px}
 .lm-deck p{font-size:13px;padding:4px 0}
 .altnet-shell:is([data-section=messages],[data-section=servers]) .lm-deck{bottom:112px}
 @media(max-width:767px){.lm-deck{bottom:calc(78px + env(safe-area-inset-bottom))}.altnet-shell:is([data-section=messages],[data-section=servers]) .lm-deck{bottom:calc(165px + env(safe-area-inset-bottom))}}

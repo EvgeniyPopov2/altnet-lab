@@ -25,7 +25,7 @@ for(const engine of [chromium,firefox]){
       const home=p.locator(".bd-grid");
       await click("Загрузки",home);
       await click("Закрыть список загрузок");
-      await p.getByLabel("Поиск на стартовой странице").fill("alpha");
+      await p.getByLabel("Поиск на стартовой странице").fill(width===1440?"alpha":"  ALPHA  ");
       await click("Открыть со стартовой страницы");
       const frame=p.frameLocator(".browser-page-frame");
       await frame.getByText("alpha",{exact:true}).waitFor();

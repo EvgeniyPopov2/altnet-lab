@@ -6,7 +6,10 @@ lab=runpy.run_path(str(tests/'verify-mailbox-3vm.py'))
 qa=lab['qa']
 nodes=lab['nodes']
 
-def main(dist,out,installed_manifest=None,linked=False,sections=False):
+def main(dist,out,installed_manifest=None,linked=False,sections=False,day=False,day_pair=False):
+    if day_pair and (not day or linked or installed_manifest):
+        raise ValueError("--day-pair requires --day and a candidate build")
+    nodes=lab['nodes'][1:] if day_pair else lab['nodes']
     assert __debug__ and not out.exists() and out.parent.resolve()==dist.parent.resolve()==qa['QA'].resolve()
     installed=json.loads(installed_manifest.read_text(encoding='utf-8')) if installed_manifest else None
     if linked:assert installed
@@ -17,7 +20,7 @@ def main(dist,out,installed_manifest=None,linked=False,sections=False):
     cfg=json.loads(h['CONNECTIONS'].read_text(encoding='utf-8-sig'))
     ssh=runpy.run_path(str(h['MESH']))['PinnedSSH']
     checks={}
-    report=dict(testOnly=True,userProfile=False,installed=installed is not None,accepted=False,
+    report=dict(nodes=nodes,testOnly=True,userProfile=False,installed=installed is not None,accepted=False,
       installedBuild=installed['package'] if installed is not None else None,
       sha256={k:hashlib.sha256(v).hexdigest() for k,v in files.items()},events=[],checks=checks)
     start=time.monotonic()
@@ -27,6 +30,8 @@ def main(dist,out,installed_manifest=None,linked=False,sections=False):
         print(t,value,flush=True)
     clients={};guests={};stages={}
     def receive(n,status):
+        # Отказ самой ВМ не должен держать остальные сеансы до общего таймаута стенда.
+        guests[n].stdout.channel.settimeout(240 if status in ('visited','ready','request') else 120)
         raw=guests[n].stdout.readline()
         assert raw and len(raw)<220000
         reply=json.loads(raw)
@@ -51,30 +56,39 @@ def main(dist,out,installed_manifest=None,linked=False,sections=False):
         raise TimeoutError('No confirmed delivery')
     try:
         for n in nodes:
-            via=clients['node1'].get_transport() if n=='node3' and cfg[n].get('privateHost') else None
+            via=clients['node1'].get_transport() if n=='node3' and 'node1' in clients and cfg[n].get('privateHost') else None
             client=clients[n]=ssh({**cfg[n],'authTimeout':70,'bannerTimeout':65},via)
             client.get_transport().set_keepalive(15)
             stages[n]=qa['Stage'](n,client,files)
             guests[n]=qa['GeckoGuest'](stages[n],'ubuntu-mailbox-guest.py',installed=installed)
-        a,b,c=nodes
+        a,b=nodes[:2]
         req=[receive(n,'request')['request'] for n in nodes]
         guests[a].send({'requests':req[1:],'linked':linked})
         own=receive(a,'saved')
         devices={a:own['device']}
-        for i,n in enumerate([b,c]):
+        for i,n in enumerate(nodes[1:]):
             guests[n].send(dict(index=i+2,linked=linked,response=own['replies'][i],id=own['id']))
             devices[n]=receive(n,'saved')['device']
-        assert len(set(devices.values()))==3
+        assert len(set(devices.values()))==len(nodes)
         for n in nodes:receive(n,'ready')
-        checks['enrolled']=True;log('three isolated profiles')
-        for n in [b,c]:guests[n].send(dict(op='on',peer=devices[a]))
-        for n in [b,c]:receive(n,'done')
+        checks['enrolled']=True;log('two isolated profiles' if day_pair else 'three isolated profiles')
+        for n in nodes[1:]:guests[n].send(dict(op='on',peer=devices[a]))
+        for n in nodes[1:]:receive(n,'done')
         until(nodes,lambda rows:all(r['marks']==[i+1] and r['enabled']==int(i!=0) and r['vote']==r['contact']==(i==1) for i,r in enumerate(rows)),40)
         checks['consentBothSides']=True
-        action(a,'on',b);action(a,'on',c)
+        for n in nodes[1:]:action(a,'on',n)
+        if not day_pair:c=nodes[2]
         if linked:
             action(b,'on',c);action(c,'on',b)
         log('armed')
+        if day:
+            for n in nodes:guests[n].send(dict(op='day'))
+            report['day']={n:receive(n,'journey')['result'] for n in nodes}
+            expected=['guide','playlist','duplicate','cancelDelete','skipBadTrack','mail',
+                      'blockedInternal','cancelVisit','returnToMail','space','bridge']
+            assert all(row['actions']==expected and row['clicks']>=23 for row in report['day'].values())
+            checks['dayOnTwoDevices' if day_pair else 'dayOnThreeDevices']=True
+            log('journeys complete')
         if sections:
             runpy.run_path(str(tests/"platform_gate.py"))["ready"]("tor")
             for i,n in enumerate(nodes):
@@ -87,8 +101,20 @@ def main(dist,out,installed_manifest=None,linked=False,sections=False):
             checks['sectionsDuringSync']=True
             log('sections complete')
         def synced(rows):
-            return all(r['phase']=='listening' and r['marks']==[1,2,3] and r['contact'] and r['vote'] and r['confirmed']==r['enabled']>0 and not r['review'] for r in rows)
+            return all(r['phase']=='listening' and r['marks']==list(range(1,len(nodes)+1)) and r['contact'] and r['vote'] and r['confirmed']==r['enabled']>0 and not r['review'] for r in rows)
         until(nodes,synced)
+        if day_pair:
+            checks['twoWayPair']=True
+            action(b,'restart')
+            until(nodes,synced)
+            guests[b].send(dict(op='day',reopen=True))
+            report['reopen']=receive(b,'journey')['result']
+            assert 'restore' in report['reopen']['actions']
+            checks['localPlaylistAfterRestart']=True
+            for n in nodes:guests[n].send({'op':'finish'})
+            for n in nodes:receive(n,'finished');guests[n].finish()
+            checks['allClosed']=True
+            return
         checks['twoWayThreeDevices']=True
         def verify_replica(restart=False):
             wanted=[{1,2,3}]*3
@@ -128,6 +154,11 @@ def main(dist,out,installed_manifest=None,linked=False,sections=False):
         action(c,'restart')
         until(nodes,lambda rows:synced(rows) and all(r['custom'] for r in rows))
         checks['catchUpAfterRestart']=True
+        if day:
+            guests[c].send(dict(op='day',reopen=True))
+            report['reopen']=receive(c,'journey')['result']
+            assert 'restore' in report['reopen']['actions']
+            checks['localPlaylistAfterRestart']=True
         if linked:
             verify_replica(True)
             checks['replicaAfterRestart']=True
@@ -152,7 +183,7 @@ def main(dist,out,installed_manifest=None,linked=False,sections=False):
         for n in nodes:receive(n,'finished');guests[n].finish()
         checks['allClosed']=True
     finally:
-        clean=len(guests)==3
+        clean=len(guests)==len(nodes)
         for n,g in guests.items():
             try:
                 if not g.closed:
@@ -173,6 +204,7 @@ def main(dist,out,installed_manifest=None,linked=False,sections=False):
         report['accepted']=clean and checks.get('allClosed',False)
         log(dict(checks=checks,cleanup=clean))
         with out.open('x',encoding='utf-8') as f:json.dump(report,f,indent=2)
+        if checks.get('allClosed'):assert clean
     assert report['accepted']
 
 if __name__=='__main__':
@@ -181,5 +213,7 @@ if __name__=='__main__':
     parser.add_argument('out',type=Path)
     parser.add_argument('--installed-manifest',type=Path)
     parser.add_argument('--linked',action='store_true')
+    parser.add_argument('--day-pair',action='store_true',help="Отдельный прогон на node2 и node3")
+    parser.add_argument('--day',action='store_true')
     parser.add_argument('--sections',action='store_true')
     main(**vars(parser.parse_args()))

@@ -18,8 +18,8 @@ const destinations=[
 ] as const;
 export type Destinations=Record<typeof destinations[number][0],()=>void>;
 
-export function StartPage({profile,links,submit,marks,open,downloads,discover,bookmarks}:{
-  profile:PrivacyProfile;links:Destinations;submit:(value:string)=>void;marks:BrowserBookmark[];
+export function StartPage({profile,links,submit,marks,open,downloads,discover,bookmarks,localSites}:{
+  profile:PrivacyProfile;links:Destinations;localSites:readonly {slug:string}[];submit:(value:string)=>void;marks:BrowserBookmark[];
   open:(url:string)=>void;downloads:()=>void;bookmarks:()=>void;discover?:(q:string)=>void;
 }){
   const [query,search]=useState("");
@@ -29,11 +29,18 @@ export function StartPage({profile,links,submit,marks,open,downloads,discover,bo
     if(!term)return;
     if(web){
       try{submit(internetDestination(term));}catch{error(true);}
-    }else if(/^b[a-z2-7]{40,}$/i.test(term))submit("ipfs://"+term);
-    else if(term.length<=96&&/^[\p{L}\p{N} -]+$/u.test(term)&&!marks.some(m=>m.title.toLowerCase()===term.toLowerCase())){
-      if(discover)discover(term);
-      else error(true);
-    }else submit(term);
+      return;
+    }
+    if(/^(?:b[a-z2-7]{58}|Qm[1-9A-HJ-NP-Za-km-z]{44})$/.test(term)){submit("ipfs://"+term);return;}
+    const plain=term.length<=96&&/^[\p{L}\p{N} -]+$/u.test(term);
+    if(!plain){submit(term);return;}
+    const key=term.toLowerCase();
+    const local=localSites.find(item=>item.slug===key);
+    if(local){open("alt://site/"+local.slug);return;}
+    const mark=marks.find(m=>m.title.toLowerCase()===key);
+    if(mark){open(mark.url);return;}
+    if(discover)discover(term);
+    else error(true);
   }
   const q=query.toLowerCase().trim();
   const results=marks.filter(m=>[m.title,m.folder??"",m.url].some(s=>s.toLowerCase().includes(q))).slice(0,4);

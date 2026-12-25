@@ -144,6 +144,139 @@ def save_identity(browser,setup):
     assert browser.panel("return (await win.altNetRecords.batch('altnet-account-v1',[{op:'put',key:'current',value:{expected:0,next:args[0]}}]))[0]===true;",item.pop('row'))
     return item
 
+def day_journey(reopen=False):
+    """Проверяем результат действия в интерфейсе. В журнале только этапы и количество нажатий."""
+    global phase
+    actions=[]
+    clicks=0
+    def see(selector):
+        wait(lambda:m['visible'](selector),phase,18)
+    def press(selector):
+        nonlocal clicks
+        see(selector)
+        click(browser,selector)
+        clicks+=1
+    def rail(label):
+        press('.an-rail-link[aria-label="'+label+'"]')
+    def fill(selector,text,submit=False):
+        press(selector)
+        browser.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',text)
+        subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True,timeout=5,capture_output=True)
+        wait(lambda:browser.panel("return win.document.querySelector(args[0]).value===args[1];",selector,text),phase,10)
+        if submit:
+            subprocess.run(["xdotool","key","--clearmodifiers","Return"],check=True,timeout=5,capture_output=True)
+    phase='day-open'
+    if not reopen:
+        rail('Лента')
+        press('.gs-welcome button:last-child')
+        see('.gs-dialog[open] article li')
+        press('.gs-dialog .gs-action')
+        actions.append('guide')
+    else:
+        rail('Музыка')
+    phase='day-playlist'
+    see('[data-media-section=music] .ms-library')
+    press('[data-video-tab="Плейлисты"]')
+    title='В дорогу'
+    if not reopen:
+        fill('.ms-form input[aria-label="Плейлист"]',title,True)
+    wait(lambda:browser.panel("return win.document.querySelector('.ms-info h1')?.textContent===args[0];",title),phase,15)
+    actions.append('restore' if reopen else 'playlist')
+    if not reopen:
+        phase='day-duplicate'
+        # Та же коллекция с другим регистром. Поле нельзя очищать при ошибке.
+        field='.ms-form input[aria-label="Плейлист"]'
+        fill(field,title.upper(),True)
+        see('form.ms-form [role=alert]')
+        assert browser.panel("""
+            const d=win.document;
+            return d.querySelector(args[0]).value===args[1].toUpperCase()&&
+              d.querySelector('.ms-info h1').textContent===args[1]&&
+              d.querySelector('form.ms-form [role=alert]').textContent.includes('уже есть');
+        """,field,title)
+        actions.append('duplicate')
+        phase='day-cancel'
+        press('button[aria-label="Удалить плейлист"]')
+        press('.ms-library > form.ms-form button[aria-label="Удалить плейлист"] + button')
+        wait(lambda:not m['visible']('.ms-library > form.ms-form button[aria-label="Удалить плейлист"] + button'),phase,10)
+        see('.ms-form button[aria-pressed=true]')
+        actions.append('cancelDelete')
+        phase='day-sound'
+        # Три синтетических файла без доступа к диску. Выбор папки ОС здесь не тестируется.
+        assert browser.panel("""
+          const el=win.document.querySelector('[data-local-music]');
+          const dt=new content.DataTransfer(),b=new Uint8Array(44+16000*2*10),v=new DataView(b.buffer);
+          function text(i,t){for(let j=0;j<t.length;j++)b[i+j]=t.charCodeAt(j);}
+          text(0,'RIFF');v.setUint32(4,b.length-8,true);text(8,'WAVEfmt ');
+          v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+          v.setUint32(24,16000,true);v.setUint32(28,32000,true);
+          v.setUint16(32,2,true);v.setUint16(34,16,true);text(36,'data');v.setUint32(40,b.length-44,true);
+          for(let i=44;i<b.length;i+=2)v.setInt16(i,200*Math.sin(i*.05),true);
+          for(const [name,bytes] of [['one.wav',b],['bad.wav',b.slice(0,8)],['two.wav',b]]){
+            dt.items.add(new content.File(Cu.cloneInto([bytes],content),name,Cu.cloneInto({type:'audio/wav'},content)));
+          }
+          el.files=dt.files;
+          el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+          return true;
+        """)
+        def track(label):
+            wait(lambda:browser.panel("""
+              const d=win.document,el=d.querySelector('.lm-deck audio');
+              return !!el&&el.src.startsWith('blob:')&&el.readyState>=2&&
+                d.querySelector('.lm-deck bdi').textContent.includes(args[0]);
+            """,label),phase,15)
+        track('one.wav')
+        press('.lm-deck [aria-label="Следующий трек"]')
+        track('two.wav')
+        wait(lambda:browser.panel("return win.document.querySelector('.lm-deck [role=status]')?.textContent.includes('Пропущено');"),phase,8)
+        press('.lm-deck [aria-label="Свернуть плеер"]')
+        see('.lm-deck [aria-label="Развернуть плеер"]')
+        actions.append('skipBadTrack')
+        phase='day-mail'
+        rail('Почта')
+        see('.im-address')
+        see('.lm-deck [aria-label="Развернуть плеер"]')
+        press('.lm-deck [aria-label="Развернуть плеер"]')
+        track('two.wav')
+        press('.lm-deck [aria-label="Закрыть локальный плеер"]')
+        wait(lambda:not m['visible']('.lm-deck'),phase,10)
+        actions.append('mail')
+        phase='day-browser'
+        rail('Браузер .alt')
+        search='.bd-start input'
+        fill(search,'alt://site/private')
+        press('.bd-scope button:nth-child(2)')
+        wait(lambda:browser.panel("return win.document.querySelector(args[0])?.value==='';",search),phase,10)
+        fill(search,'mail.alt',True)
+        see('.bd-start [role=alert]')
+        assert not m['visible']('.tw-visit')
+        actions.append('blockedInternal')
+        phase='day-preview'
+        fill(search,'music for work',True)
+        press('.tw-visit summary')
+        see('.tw-visit bdi')
+        assert browser.panel("return win.document.querySelector('.tw-visit bdi').textContent.startsWith('https://duckduckgo.com/');")
+        press('.tw-visit footer button:last-child')
+        wait(lambda:not m['visible']('.tw-visit'),phase,10)
+        actions.append('cancelVisit')
+        phase='day-back'
+        press('.browser-return')
+        see('.im-address')
+        actions.append('returnToMail')
+    phase='day-settings'
+    rail('Профиль')
+    see('.gs-panel')
+    for name in ('space','bridge'):
+        selector='[data-settings-'+name+']'
+        if not m['visible'](selector+'[open] > p'):
+            press(selector+' > summary')
+        see(selector+'[open] > p')
+        press(selector+' > summary')
+        actions.append(name)
+    profile()
+    return dict(actions=actions,clicks=clicks)
+
+
 def visit_sections(offset):
     """Фиксируем отрисовку конкретного содержимого, а не только смену адреса."""
     global phase
@@ -236,6 +369,10 @@ def run():
                             time.sleep(.6)
                         wait(lambda:not m['visible']("[data-login-alert]"),phase,15)
                         send(status='done')
+                        continue
+                    if op=='day':
+                        assert not locked
+                        send(status='journey',result=day_journey(msg.get('reopen',False)))
                         continue
                     if op=='sections':
                         assert not locked

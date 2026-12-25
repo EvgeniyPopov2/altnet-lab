@@ -17,6 +17,8 @@ background:radial-gradient(ellipse at 15% 100%,#474079 0,transparent 58%),radial
 .ms-jacket b{padding:7%;letter-spacing:.13em;font-size:clamp(8px,1.1cqw,14px)}
 .ms-form,.ms-add summary,.ms-item,.ms-item button,.ms-doors button,.ms-launch button,.ms-icon{display:flex;align-items:center;gap:8px}
 .ms-form{flex-wrap:wrap}
+.ms-form .ms-issue{flex:1 0 100%;font-size:14px;line-height:1.45;color:var(--an-ink);border-inline-start:3px solid var(--an-accent);padding-inline-start:10px}
+.ms-form input[aria-invalid=true]{border-color:var(--an-accent)}
 .ms-form input{flex:1;background:var(--an-panel);border:1px solid var(--an-line);border-radius:10px;padding:10px 12px;color:var(--an-ink);min-width:min(100%,160px);max-width:100%}
 .ms-add{color:var(--an-ink);max-width:100%}
 .ms-add summary{display:inline-flex;cursor:pointer;font-size:13px;font-weight:600;min-height:40px;padding:6px 12px;border:1px solid var(--an-line);border-radius:10px;background:var(--an-panel)}

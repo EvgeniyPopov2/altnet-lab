@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion, useDragControls, useMotionValue } from "framer-motion";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion, useMotionValue } from "framer-motion";
 import type { SecurityEvent, SecuritySeverity } from "../../core/security/types";
 import { defaultTtlMs, subscribeSecurityEvents } from "../../core/security/bus";
 import { dismiss } from "../../core/security/storage";
@@ -73,22 +73,35 @@ export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
   const [mobileExpanded, setMobileExpanded] = useState(false);
 
   // Drag/position (перетаскивание окна подсказок)
-  const dragControls = useDragControls();
+  const host=useRef<HTMLDivElement>(null);
+  const drag=useRef<{id:number;left:number;top:number}|null>(null);
   const x = useMotionValue(0);
   const y = useMotionValue(0);
 
-  useEffect(() => {
-    const pos = safeLoadPos();
-    if (pos) {
-      x.set(pos.x);
-      y.set(pos.y);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const position=useCallback((left:number,top:number)=>{
+    const el=host.current;
+    if(!el||window.innerWidth<640)return;
+    const clamp=(n:number,origin:number,size:number,screen:number)=>
+      Math.max(8-origin,Math.min(n,screen-size-origin-8));
+    x.set(clamp(left,el.offsetLeft,el.offsetWidth,window.innerWidth));
+    y.set(clamp(top,el.offsetTop,el.offsetHeight,window.innerHeight));
+  },[x,y]);
 
-  const persistPos = () => {
-    safeSavePos(x.get(), y.get());
-  };
+  const showing=events.some(ev=>!reading||ev.code!=="UI_INTRO"||ev.severity!=="info");
+  useLayoutEffect(()=>{
+    const el=host.current;
+    if(!el||!showing)return;
+    function fit(){
+      if(drag.current)return;
+      const pos=safeLoadPos();
+      position(pos?.x??0,pos?.y??0);
+    }
+    fit();
+    const observer=new ResizeObserver(fit);
+    observer.observe(el);
+    window.addEventListener("resize",fit);
+    return ()=>{drag.current=null;observer.disconnect();window.removeEventListener("resize",fit);};
+  },[position,showing]);
 
   const resetPos = () => {
     x.set(0);
@@ -140,18 +153,12 @@ export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
           data-expanded={mobileExpanded}
           aria-live="polite"
           aria-relevant="additions"
-          // animation: toast window slide + fade (по доктрине)
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 12 }}
+          ref={host}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: "easeOut" }}
-          // drag
-          drag
-          dragControls={dragControls}
-          dragListener={false}
-          dragMomentum={false}
           style={{ x, y }}
-          onDragEnd={persistPos}
         >
           {/* Header / drag handle */}
           <div
@@ -163,9 +170,20 @@ export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
             <div
               className="security-coach-drag min-w-0 cursor-grab text-xs font-semibold uppercase tracking-wide text-slate-200"
               title="Перетащите, чтобы переместить окно подсказок"
-              onPointerDown={(e) => {
-                // Только шапкой, чтобы не мешать кнопкам внутри карточек
-                dragControls.start(e);
+              style={{touchAction:"none"}}
+              onPointerDown={e=>{
+                if(!e.isPrimary||e.button!==0||drag.current)return;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                drag.current={id:e.pointerId,left:e.clientX-x.get(),top:e.clientY-y.get()};
+              }}
+              onPointerMove={e=>{
+                const start=drag.current;
+                if(start?.id===e.pointerId)position(e.clientX-start.left,e.clientY-start.top);
+              }}
+              onLostPointerCapture={e=>{
+                if(drag.current?.id!==e.pointerId)return;
+                drag.current=null;
+                safeSavePos(x.get(),y.get());
               }}
             >
               {visible.some(event=>event.severity!=="info")?"Уведомления безопасности":"Подсказки безопасности"}
