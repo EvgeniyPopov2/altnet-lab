@@ -1,4 +1,4 @@
-import {musicRetries,waitForMusic} from "./musicRecovery";
+import {playbackRetries,waitForPlayback} from "./musicRecovery";
 import { CarBlockIterator, CarWriter } from "@ipld/car";
 import * as cbor from "@ipld/dag-cbor";
 import { CID } from "multiformats/cid";
@@ -153,7 +153,7 @@ export async function mergeVolumes(replies: ArrayBuffer[], cid: string, wanted: 
   return merged.buffer;
 }
 
-export function filmFile(track: FilmTrack, proof: ArrayBuffer, fetch: ReadVolume, active: ()=>boolean, sample?:(bytes:number,seconds:number)=>void, startBlocks:0|1|2=0, musicSignal?:AbortSignal): VideoFile {
+export function filmFile(track: FilmTrack, proof: ArrayBuffer, fetch: ReadVolume, active: ()=>boolean, sample?:(bytes:number,seconds:number)=>void, startBlocks:0|1|2=0, playbackSignal?:AbortSignal): VideoFile {
   const cache = new Map<string,Uint8Array>();
   const {container,size,chunks,parts}=track;
   const check=()=>{ if (!active()) throw new Error("Вкладка закрыта."); };
@@ -195,10 +195,9 @@ export function filmFile(track: FilmTrack, proof: ArrayBuffer, fetch: ReadVolume
             check();
             try{car=await fetch(ids,{volume,proof});break;}
             catch(error){
-              const resume=track.height===0?musicSignal:undefined;
-              if(attempt>=(resume?musicRetries:2))throw error;
+              if(attempt>=(playbackSignal?playbackRetries:2))throw error;
               check();
-              if(resume)await waitForMusic(attempt,resume);
+              if(playbackSignal)await waitForPlayback(attempt,playbackSignal);
               else await new Promise(resolve=>setTimeout(resolve,300*2**attempt));
             }
           }

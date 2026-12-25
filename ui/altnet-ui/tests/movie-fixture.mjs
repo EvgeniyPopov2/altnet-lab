@@ -8,7 +8,8 @@ const tone=song?Number(process.argv.find(arg=>arg.startsWith("--tone="))?.slice(
 if(!Number.isInteger(tone)||tone<200||tone>2000)throw Error("Invalid test frequency");
 const short=process.argv.includes("--short-clip")||song;
 const feature=process.argv.includes("--feature");
-const duration=feature?96:short?6:process.argv.includes('--buffer')?44:20;
+const continuity=process.argv.includes("--continuity");
+const duration=continuity?(song?132:76):feature?96:short?6:process.argv.includes('--buffer')?44:20;
 function movie(width,height,rate){
   const path=join(dir,height+".webm");
   try{
@@ -16,7 +17,7 @@ function movie(width,height,rate){
       "-nostdin","-loglevel","error",...(song?[]:["-f","lavfi","-i","testsrc2=size="+width+"x"+height+":rate="+(feature?2:24)+":duration="+duration]),
       "-f","lavfi","-i","sine=frequency="+tone+":sample_rate=48000:duration="+duration,
       ...(song?[]:["-c:v",process.argv.includes("--vp9")?"libvpx-vp9":"libvpx","-g","48","-threads","2","-b:v",rate+"k","-deadline","realtime"]),
-      "-c:a","libopus","-b:a","40k","-metadata","title=source-only-metadata",
+      "-c:a","libopus","-b:a",continuity&&song?"192k":"40k","-metadata","title=source-only-metadata",
       "-metadata","comment=private-comment","-metadata:s:v:0","title=private-video","-metadata:s:a:0","title=private-sound",path
     ],{windowsHide:true});
     return readFileSync(path).toString("base64");
@@ -24,7 +25,7 @@ function movie(width,height,rate){
 }
 try{
   const encode=process.argv.includes("--encode");
-  const variants=short?[movie(320,180,210)]:encode?[]:feature?[movie(320,180,90)]:process.argv.includes("--auto-hd")?
+  const variants=continuity?[process.argv.includes("--hd")&&!song?movie(1280,720,1600):movie(640,360,600)]:short?[movie(320,180,210)]:encode?[]:feature?[movie(320,180,90)]:process.argv.includes("--auto-hd")?
     [movie(640,360,650),movie(1280,720,2000),movie(1920,1080,4200)]:
     [movie(320,180,210),movie(640,360,600)];
   if(encode){

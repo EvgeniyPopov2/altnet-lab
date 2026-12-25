@@ -48,11 +48,11 @@ function player(stage=false) {
     addEventListener:page.addEventListener.bind(page), parent,
   });
   const emit=(type="timeupdate")=>video.dispatchEvent(new Event(type));
-  const respond=(start:number,until:number,delay=50,source=parent)=>{
+  const respond=(start:number,until:number,delay=50,source=parent,music=false,size=4)=>{
     now+=delay;
     if(source===parent)end=until;
     const event=Object.assign(new Event("message"),{source,data:{type:"altnet.media-result",id:0,
-      part:{mime:"video/webm",start,end:until,duration:180,bytes:new Uint8Array(4)}}});
+      part:{mime:"video/webm",start,end:until,duration:180,music,bytes:new Uint8Array(size)}}});
     page.dispatchEvent(event);
   };
   const position=(at:number)=>page.dispatchEvent(Object.assign(new Event("message"),{source:parent,data:{type:"altnet.movie-position",at}}));
@@ -141,6 +141,37 @@ describe("Запас потокового видео",()=>{
       p.emit(mode==="stalled"?"waiting":"ratechange");
       expect(p.messages.length,mode).toBe(mode==="normal"?2:3);
     }
+  });
+  it.each([
+    {music:true, end:42, next:true},
+    {music:false, end:42, next:false},
+    {music:false, end:36, next:true},
+    {music:true, end:56, next:false},
+  ])("поддерживает ограниченный запас в плеере $music до $end с",({music,end,next})=>{
+    const p=player(true);
+    p.position(0); p.emit("click"); p.respond(0,8,50,undefined,music);
+    // Первый фрагмент запускается сразу, без ожидания наполнения буфера.
+    expect(p.video.paused).toBe(false);
+    expect(p.messages).toHaveLength(1);
+    p.video.currentTime=2;p.emit();
+    p.respond(8,end,50,undefined,music);
+    p.video.currentTime=14;p.emit();
+    const asked=p.messages.filter(m=>Math.abs(m.at-end-.001)<.01);
+    expect(asked).toHaveLength(next?1:0);
+  });
+  it("не раздувает запас для тяжёлого видео и сбрасывает опережение при перемотке",()=>{
+    const p=player(true);
+    p.position(0);p.emit("click");p.respond(0,8,50,undefined,false,10*1024*1024);
+    p.video.currentTime=3;p.emit();
+    p.respond(8,24);
+    p.video.currentTime=6;p.emit();
+    expect(p.messages.some(m=>m.at>24)).toBe(false);
+    p.video.currentTime=12;p.emit();
+    expect(p.messages.at(-1)?.at).toBeCloseTo(24.001);
+    p.video.currentTime=90;p.video.seeking=true;p.emit("seeking");
+    p.respond(24,28);expect(p.messages.at(-1)?.at).toBe(90);
+    p.video.seeking=false;p.respond(90,98);
+    expect(p.messages.some(m=>m.at>90)).toBe(false);
   });
   it("после паузы не продолжает фоновое чтение и не применяет устаревший ответ при перемотке",()=>{
     const p=player();

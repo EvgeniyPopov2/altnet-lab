@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "test:stream-continuity": "node tests/platform-stream-continuity.mjs",
     "test:client-audit": "node tests/client-audit.mjs",
     "test:client-ui": "node tests/client-audit-ui.mjs",
     "test:browsers": "node tests/builder-browsers.mjs",

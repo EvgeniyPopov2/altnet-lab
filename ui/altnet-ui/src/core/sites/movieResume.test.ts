@@ -1,5 +1,5 @@
 import {beforeEach, expect, it, vi} from "vitest";
-import {musicRetries,waitForMusic} from "./musicRecovery";
+import {musicRetries,playbackRetries,waitForMusic} from "./musicRecovery";
 import {filmVolume} from "./film";
 import {createSitePackage} from "./ipfsSitePackage";
 import {fetchMovie,forgetMovie,pendingMovies,storeMovie,watchMovie,type MoviePlan} from "./movieLibrary";
@@ -272,6 +272,66 @@ it("после обрыва плеер AltWave возобновляет запр
     await stopped;
     expect(vi.getTimerCount()).toBe(0);
     expect(batch).toHaveBeenCalledTimes(7);
+  }finally{vi.useRealTimers();}
+});
+
+it.each(["fast","anon"] as const)("видео %s переживает 16 секунд без связи и повторяет только текущие CID",async profile=>{
+  const ctrl=new AbortController();
+  const bytes=(await parts[0].car()).slice().buffer;
+  batch.mockResolvedValueOnce([index]);
+  const {loadMedia}=await watchMovie(root,profile,ctrl.signal);
+  const read=()=>loadMedia.film!.file(0,()=>!ctrl.signal.aborted).read(0,1);
+  vi.useFakeTimers();
+  try{
+    batch.mockRejectedValue(Error("Обрыв"));
+    const pending=read();
+    await vi.advanceTimersByTimeAsync(16000);
+    batch.mockResolvedValue([bytes]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await pending).toEqual(new Uint8Array([97]));
+    const requests=batch.mock.calls.slice(1).map(([, [row]])=>row);
+    expect(requests.length).toBeGreaterThan(3);
+    for(const row of requests){
+      expect(row).toEqual(requests[0]);
+      expect(row).toMatchObject({cid:root,volume:first,profile});
+      expect(row.movieLink??row.mediaIndex).toBeUndefined();
+    }
+    batch.mockResolvedValue([new ArrayBuffer(7)]);
+    const before=batch.mock.calls.length;
+    await expect(read()).rejects.toThrow();
+    expect(batch).toHaveBeenCalledTimes(before+1);
+    batch.mockRejectedValue(Error("Обрыв"));
+    const cancelled=expect(read()).rejects.toMatchObject({name:"AbortError"});
+    await vi.advanceTimersByTimeAsync(250);
+    ctrl.abort();
+    await cancelled;
+    expect(vi.getTimerCount()).toBe(0);
+  }finally{vi.useRealTimers();}
+});
+
+it("недоступное HD быстро освобождает чтение для базовой дорожки",async()=>{
+  batch.mockResolvedValueOnce([index]).mockRejectedValue(Error("Обрыв HD"));
+  const {loadMedia}=await watchMovie(root,"fast",new AbortController().signal);
+  vi.useFakeTimers();
+  try{
+    const pending=expect(loadMedia.film!.file(1,()=>true).read(0,1)).rejects.toThrow("Обрыв HD");
+    await vi.advanceTimersByTimeAsync(901);
+    await pending;
+    expect(batch).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+  }finally{vi.useRealTimers();}
+});
+
+it("не опрашивает недоступный источник бесконечно",async()=>{
+  batch.mockResolvedValueOnce([index]).mockRejectedValue(Error("Обрыв"));
+  const {loadMedia}=await watchMovie(root,"fast",new AbortController().signal);
+  vi.useFakeTimers();
+  try{
+    const pending=expect(loadMedia.film!.file(0,()=>true).read(0,1)).rejects.toThrow("Обрыв");
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(batch).toHaveBeenCalledTimes(2+playbackRetries);
+    expect(vi.getTimerCount()).toBe(0);
   }finally{vi.useRealTimers();}
 });
 

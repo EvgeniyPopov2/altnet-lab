@@ -1,6 +1,7 @@
 .an-theatre{
   position:fixed;inset:0;z-index:51;display:grid;place-items:center;
-  background:#080d13b8;backdrop-filter:blur(8px);padding:16px;
+  /* Full-window backdrop blur competes with video compositing on software renderers. */
+  background:#080d13fa;padding:16px;
   --deck:var(--an-panel,#1d2228);--light:var(--an-ink,#f1f1ea);--dim:var(--an-muted,#b3b9bc);
   --signal:var(--an-accent,#c1eb87);--rim:var(--an-line,#3b4248)
 }
@@ -11,6 +12,7 @@
   background-image:radial-gradient(ellipse at 10% -40%,color-mix(in srgb,var(--signal) 12%,transparent),transparent 70%);
   scrollbar-width:thin;box-shadow:0 20px 70px #0006;text-align:left;
 }
+.an-theatre.an-song:not(.an-mini){background:#080d13b8;backdrop-filter:blur(8px)}
 .an-song .cinema-deck{width:min(650px,100%)}
 .an-theatre .deck-title,.deck-buttons,.deck-meter,.deck-extra{display:flex;align-items:center;gap:8px;min-width:0}
 .an-theatre .deck-title{padding:0;background:transparent;border:0}

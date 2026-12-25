@@ -84,13 +84,19 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       };
       let askedAt = 0, latency = 0, jitter = 0, penalty = 0, anchor = 0;
       let boundary = -1, position = 0, ticket = 0, trimming = false, disposed = false;
+      let music = false, byteRate = 0;
       const ahead = time => {
         // При первом открытии и перемотке не вытесняем нужный фрагмент длинным чтением.
         const rate = Math.max(0.25, Math.min(4, target.playbackRate || 1));
         const warm = Math.max(0, time - anchor) / rate;
-        // Редкое долгое подключение требует запаса и на повторное соединение.
-        const seconds = Math.min(30, 10 + latency * 4 + jitter * 6 + penalty);
-        return Math.min(30, rate * Math.min(seconds, 4 + warm * 3));
+        // После старта оставляем запас на обрыв и повторный запрос. Для роликов
+        // с высоким битрейтом ограничиваем опережение по реальным байтам MSE.
+        const deck = tracking && toolbar;
+        const goal = deck ? (music ? 32 : 24) : 10;
+        const limit = deck && music ? 48 : 30;
+        const seconds = Math.min(limit, goal + latency * 4 + jitter * 6 + penalty);
+        const budget = deck && byteRate ? (music ? 4 : 16) * 1024 * 1024 / byteRate : limit;
+        return Math.min(limit, Math.max(4, budget), rate * Math.min(seconds, 4 + warm * 3));
       };
       const ask = (at,reserve=0) => {
         if (slot.pending || disposed || !slots.has(id)) return;
@@ -355,7 +361,10 @@ export const MEDIA_RUNTIME = String.raw`(() => {
           latency = Math.max(elapsed, 0.8 * latency + 0.2 * elapsed);
           penalty *= 0.88;
           if(toolbar){
-            document.body.classList.toggle("music",!!part.music);
+            music = !!part.music;
+            const size = part.bytes.byteLength / Math.max(0.1, part.end - part.start);
+            byteRate = Math.max(size, byteRate * 0.8);
+            document.body.classList.toggle("music",music);
             if(!sound && part.soundCount>1)sound=menu("Звуковая дорожка",
               Array.from({length:part.soundCount},(_,i)=>"Звук "+(i+1)),0,switchTrack);
             if(!text && part.subtitleCount>0){
@@ -432,4 +441,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "z438B0VprN5kJwdGB373wpXZGaisotQItD6YEXmHLw8=";
+export const MEDIA_HASH = "S/hYVCNitpZt0DNmoGSjMkAYCwrq8whOAGXfM+3bKms=";

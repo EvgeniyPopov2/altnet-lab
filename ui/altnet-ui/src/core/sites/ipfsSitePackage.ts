@@ -327,7 +327,7 @@ export async function verifySitePackage(car: Uint8Array, expectedRoot: string): 
 }
 
 /** Только чтение вкладкой. Частичный CAR не попадает в хранилище полных копий. */
-export async function openSitePage(root: string, path: string, fetch: (slice: SiteSlice, media?:PartRequest) => Promise<Uint8Array>,musicSignal?:AbortSignal) {
+export async function openSitePage(root: string, path: string, fetch: (slice: SiteSlice, media?:PartRequest) => Promise<Uint8Array>,playbackSignal?:AbortSignal) {
   const { manifest, blocks, sizes, proof } = await checkedBlocks(await fetch("start"), root);
   if (manifest.version === 1 && blocks.size !== sizes.size) throw new Error("Неполная копия сайта.");
   async function ensure(files: FileRef[], active: () => boolean) {
@@ -411,7 +411,10 @@ export async function openSitePage(root: string, path: string, fetch: (slice: Si
   };
   if (tracks && loadMedia && assets) {
     const head=startBlocks(pages.find(p=>p.path===path)?.html??"");
-    loadMedia.film={id:assets.length,tracks,file:(i,active,sample)=>filmFile(tracks[i],proof,fetch,active,sample,i===0?head:0,musicSignal)};
+    // Недоступное высокое качество быстро уступает место базовой дорожке.
+    // Длительное восстановление нужно только последнему доступному варианту.
+    loadMedia.film={id:assets.length,tracks,file:(i,active,sample)=>
+      filmFile(tracks[i],proof,fetch,active,sample,i===0?head:0,i===0?playbackSignal:undefined)};
   }
   return { root, title: manifest.title, pages, loadMedia, assetCount: tracks ? (assets?.length??0)+1 : assets?.length, complete,
     ...(tracks ? {film:true} : {}) };

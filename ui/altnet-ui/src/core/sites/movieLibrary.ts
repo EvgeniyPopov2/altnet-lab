@@ -149,7 +149,7 @@ export async function watchMovie(address:string,profile:PrivacyProfile,signal:Ab
       if(recent?.pending===pending)recent=undefined;
       throw error;
     }
-  },musicStream);
+  },{musicStream});
 }
 
 export type MusicStream={
@@ -158,7 +158,8 @@ export type MusicStream={
 };
 
 export async function watchPlan(plan:Pick<MoviePlan,"root"|"title"|"tracks"|"car">,signal:AbortSignal,
-  volume:(select:string[],part:import("./film").PartRequest)=>Promise<Uint8Array>,musicStream?:MusicStream){
+  volume:(select:string[],part:import("./film").PartRequest)=>Promise<Uint8Array>,network?:{musicStream?:MusicStream}){
+  const musicStream=network?.musicStream;
   const {openSitePage}=await import("./ipfsSitePackage");
   const {loadMedia}=await openSitePage(plan.root,"index.html",async(select,media)=>{
     signal.throwIfAborted();
@@ -167,7 +168,7 @@ export async function watchPlan(plan:Pick<MoviePlan,"root"|"title"|"tracks"|"car
     const bytes=await volume(select,media);
     signal.throwIfAborted();
     return bytes;
-  },musicStream?.signal);
+  },network ? signal : undefined);
   signal.throwIfAborted();
   if(!loadMedia?.film || loadMedia.film.id!==0)throw Error();
   return {cid:plan.root,title:plan.title,loadMedia,musicStream,duration:plan.tracks[0].duration,levels:plan.tracks.map(t=>t.height)};
