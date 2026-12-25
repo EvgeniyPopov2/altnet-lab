@@ -159,6 +159,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         cancelLaunch();
         done();
         failed = true;
+        if(tracking&&toolbar)parent.postMessage({type:"altnet.wave-unavailable",id},"*");
         button.disabled = false;
         button.textContent = "Повторить загрузку";
         if (!button.isConnected) target.before(button);
@@ -409,4 +410,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "5Hr0CMh/k3LePUtOnhfimNLF4N8pqAr0kvIq2FKbW4c=";
+export const MEDIA_HASH = "SpwZ7STpHFVzNE+YnhPurBI3O+C0fJXh6OJYLtcy1ZQ=";

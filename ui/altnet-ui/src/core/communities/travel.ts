@@ -6,16 +6,17 @@ import {topics,readAnnouncement,type Community,type Topic} from "./directory";
 import {live} from "./cinema";
 import type {Board,Store} from "./rooms";
 
-export type QueueClip=Clip & {sourceId?:string;tag?:string;network?:boolean;reel?:boolean;radio?:boolean};
+export type QueueClip=Clip & {sourceId?:string;tag?:string;network?:boolean;reel?:boolean;radio?:boolean;wave?:import("./subscriptions").WaveRequest};
 export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[],shelf?:Shelf,sources:PublicSource[]=[]){
-  if(!item.sourceId)return !marks.some(m=>m.id===item.cid&&m.mark==="blocked");
+  if(!item.sourceId)return !marks.some(m=>m.id===item.cid&&(m.mark==="blocked"||!!item.wave&&m.mark==="caution"))&&
+    (!item.wave||!shelf?.interests?.hidden.includes(item.cid));
   const source=[owner,...owner.contacts].find(c=>c.id===item.sourceId);
   const hidden=shelf?.interests?.hidden??[];
   if(hidden.includes(item.cid)||hidden.includes(item.sourceId+":"+item.tag)||
     marks.some(m=>(m.id===item.cid||m.id===item.sourceId)&&m.mark!=="trusted"))return false;
   const clips=item.network?mediaItems(sources.find(p=>p.id===item.sourceId&&p.issued>Date.now()-3*86400000)?.items??[]):
     source?.devices.some(d=>!d.revoked)?channelClips(source):[];
-  return clips.some(c=>c.cid===item.cid&&c.tag===item.tag);
+  return clips.some(c=>c.cid===item.cid&&c.tag===item.tag&&(!item.wave||c.title===item.title));
 }
 export type Picked={network?:boolean;clip:Clip;kind:MediaKind;source:string;author:string;tag?:string;topic?:Topic;reason:string;score:number;progress:number};
 export type Showtime={row:Community;channel:number;channelName:string;session:number;kind:"broadcast"|"cinema"|"event";title:string;start:number;detail:string};
@@ -34,7 +35,7 @@ export function findServer(c:Community,q:string[]){
 
 // Представления карточек уже проверены при импорте. Метка другого автора
 // не даёт ему ни репутацию сервера, ни связь с его закрытыми каналами.
-export function travelIndex(owner:ProfileView,rows:Community[],shelf:Shelf,marks:ReputationEntry[],sources:PublicSource[]=[]):TravelIndex{
+export function travelIndex(owner:ProfileView,rows:Community[],shelf:Shelf,marks:ReputationEntry[],sources:PublicSource[]=[],allSources=false):TravelIndex{
   const prefs=shelf.interests??initialInterests(),personal=prefs.personal;
   const hidden=new Set(prefs.hidden),ratings=new Map(marks.map(m=>[m.id,m.mark]));
   const follow=new Set(personal?shelf.following:[]);
@@ -93,7 +94,7 @@ export function travelIndex(owner:ProfileView,rows:Community[],shelf:Shelf,marks
   for(const s of sources){
     if(!safe(s.id)||s.issued<=Date.now()-3*86400000)continue;
     for(const c of mediaItems(s.items)){
-      if(known.has(c.cid)||hidden.has(c.cid)||hidden.has(s.id+":"+c.tag)||!safe(c.cid))continue;
+      if(!allSources&&known.has(c.cid)||hidden.has(c.cid)||hidden.has(s.id+":"+c.tag)||!safe(c.cid))continue;
       const topic=s.items.map(readAnnouncement).find(a=>a&&a.tag===c.tag)?.topic;
       const h=seen.get(c.cid),kind=h?.kind??c.kind??"film",f=score(s.id,topic,c.cid);
       const next=kind==="film"&&resumeAt(h);
@@ -105,6 +106,7 @@ export function travelIndex(owner:ProfileView,rows:Community[],shelf:Shelf,marks
     }
   }
   media.sort((a,b)=>b.score-a.score);
+  if(allSources)return {media,servers};
   const unique=new Set<string>(),first=new Set<string>(),head:Picked[]=[],rest:Picked[]=[];
   for(const m of media){
     if(unique.has(m.clip.cid))continue;

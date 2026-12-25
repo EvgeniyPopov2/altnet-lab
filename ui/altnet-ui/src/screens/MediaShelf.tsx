@@ -79,8 +79,8 @@ export function Launchpad({open}:{open:(url:string)=>void}){
     </button>)}</div>;
 }
 
-type ShelfProps=Edit&{profile:Profile;rows:Listing[];query:string;play:(rows:Clip[],index:number)=>void;tab:MediaTab};
-export function Collection({data,change,rows,profile,play,query,tab}:ShelfProps){
+type ShelfProps=Edit&{share?:(list?:import("../core/sites/movieShelf").Playlist)=>React.ReactNode;profile:Profile;rows:Listing[];query:string;play:(rows:Clip[],index:number)=>void;tab:MediaTab};
+export function Collection({data,change,rows,profile,play,query,tab,share}:ShelfProps){
   const form=usePlaylistForm({data,change});
   const {name,set:setName,busy}=form;
   const [selected,select]=useState(""),[edit,editing]=useState(false),[ask,confirm]=useState(false);
@@ -121,6 +121,7 @@ export function Collection({data,change,rows,profile,play,query,tab}:ShelfProps)
         {ask&&<button type="button" className="vh-action" onClick={()=>confirm(false)}>Отмена</button>}</>}
         {form.notice}
       </form>
+      {share?.(list)}
     </>:<div className="ms-form"><button className="vh-action" aria-pressed={!only} onClick={()=>filter(false)}>Все каналы</button>
       <button className="vh-action" aria-pressed={only} onClick={()=>filter(true)}>Мои подписки</button></div>}
     {!shown.length&&<p>{query?"Ничего не найдено.":tab==="Плейлисты"?"Откройте трек или видео и выберите «В плейлист». Список хранится зашифрованным на этом устройстве.":"Здесь появятся публикации из карточек. Добавьте свою запись или подпишитесь на автора в разделе «Каналы»."}</p>}

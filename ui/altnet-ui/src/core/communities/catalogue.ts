@@ -3,13 +3,16 @@ import type {Profile} from "../identity/accountRoster";
 import {showcase,type Selection} from "../identity/profileShowcase";
 import type {ReputationEntry} from "../identity/reputation";
 import {discussionView,publicNotes,receivedNotes,visibleRoots,type Discussion,type NoteRow,type TalkLink,type TalkState} from "./discussion";
+import {readWave,waveItems,type WaveList} from "./waveList";
 import {readAnnouncement} from "./directory";
 
 // Только выбранные открытые записи. Не передаём карточку контакта, ключи
 // устройств, маршруты, историю, личные отметки или сам запрос.
 const type="altnet-discovery-listing-v1+jws";
 const day=86400000, ttl=3*day, skew=120000;
-export type Listing={profile:Profile;publisher:string;issued:number;alias:string;items:Selection[]};
+export type Listing={profile:Profile;publisher:string;issued:number;alias:string;items:Selection[];wave?:WaveList};
+function active(ad:Listing){return !!(ad.items.length||ad.wave);}
+export function advertised(ad:Listing){return [...ad.items,...waveItems(ad.wave)];}
 type RecordRow={token:string;ad:Listing;via:string};
 type Link=TalkLink&{peer:string;last:number;paused?:boolean;hash?:string;sent:{key:string;issued:number;at:number}[]};
 export type Index=Discussion&{renewUntil?:number;key?:SecretKey;mine?:RecordRow;rows:RecordRow[];links:Link[];water:{peer:string;seq:number}[]};
@@ -40,18 +43,21 @@ function checkedItems(items:Selection[]){
 export async function inspectListing(profile:Profile,token:string,now=Date.now()):Promise<Listing>{
   requireValue(typeof token==="string"&&token.length<=3200);
   const raw=readUnverified(token);
-  fields(raw,["publisher","profile","issued","alias","items"]);
+  const extended=!!raw&&typeof raw==="object"&&Object.hasOwn(raw,"wave");
+  fields(raw,["publisher","profile","issued","alias","items",...(extended?["wave"]:[])]);
   requireValue(raw.profile===profile&&typeof raw.publisher==="string"&&typeof raw.issued==="number"&&Number.isSafeInteger(raw.issued)&&
     raw.issued<=now+skew&&raw.issued>now-ttl&&Array.isArray(raw.items));
   const checked=await verify(type,token,raw.publisher);
   requireValue(JSON.stringify(checked)===JSON.stringify(raw));
-  if(raw.items.length)boundedText(raw.alias,32,"Подпись каталога");else requireValue(raw.alias==="");
-  return {publisher:raw.publisher,profile,alias:raw.alias,issued:raw.issued,items:checkedItems(raw.items)};
+  const wave=extended?readWave(raw.wave):undefined;
+  if(raw.items.length||wave)boundedText(raw.alias,32,"Подпись каталога");else requireValue(raw.alias==="");
+  return {publisher:raw.publisher,profile,alias:raw.alias,issued:raw.issued,items:checkedItems(raw.items),...(wave?{wave}:{})};
 }
-export async function announce(index:Index,profile:Profile,alias:string,items:Selection[],now=Date.now()){
+export async function announce(index:Index,profile:Profile,alias:string,items:Selection[],now=Date.now(),wave?:WaveList){
   const key=index.key??await keypair();
   const issued=Math.max(now,(index.mine?.ad.issued??0)+1);
-  const token=await sign(type,{publisher:key.x,profile,issued,alias:items.length?alias.trim():"",items:checkedItems(items)},key);
+  const token=await sign(type,{publisher:key.x,profile,issued,alias:items.length||wave?alias.trim():"",items:checkedItems(items),...(wave?{wave:readWave(wave)}:{})},key);
+  requireValue(token.length<=3200,"Подборка слишком велика для объявления.");
   index.mine={token,ad:await inspectListing(profile,token,now),via:""};
   index.key=key;
 }
@@ -67,7 +73,7 @@ export function connectIndex(index:Index,peer:string,end:boolean){
   if(end){
     if(index.notes)index.notes=index.notes.filter(n=>n.via!==peer||!n.body.text);
     index.links=index.links.filter(l=>l.peer!==peer);
-    index.rows=index.rows.filter(r=>r.via!==peer||!r.ad.items.length);
+    index.rows=index.rows.filter(r=>r.via!==peer||!active(r.ad));
   }else if(!index.links.some(l=>l.peer===peer)){
     requireValue(index.links.length<16,"В каталоге уже 16 соединений.");
     index.links.push({peer,last:0,sent:[]});
@@ -89,7 +95,7 @@ export async function receiveIndex(index:Index,profile:Profile,peer:string,packe
     if(i>=0){
       const old=next[i];
       if(row.ad.issued<=old.ad.issued)continue;
-      if(old.via!==peer&&next.filter(r=>r.via===peer).length>=32&&row.ad.items.length)continue;
+      if(old.via!==peer&&next.filter(r=>r.via===peer).length>=32&&active(row.ad))continue;
       next[i]=row;
     }else if(next.length<128&&next.filter(r=>r.via===peer).length<32)next.push(row);
   }
@@ -105,25 +111,28 @@ export async function receiveIndex(index:Index,profile:Profile,peer:string,packe
     if(link.remote!==!!p.talk&&p.talk)link.sent=[];
     link.remote=!!p.talk;
   }
-  index.rows=p.end?next.filter(r=>r.via!==peer||!r.ad.items.length):next;
+  index.rows=p.end?next.filter(r=>r.via!==peer||!active(r.ad)):next;
   index.water=[{peer,seq:p.seq},...index.water.filter(w=>w.peer!==peer)].slice(0,32);
   return true;
 }
 function allowed(row:RecordRow,marks:ReputationEntry[]){
-  return !row.ad.items.length||!marks.some(m=>m.mark!=="trusted"&&(m.id===row.via.slice(0,64)||row.ad.items.some(it=>it.cid===m.id)));
+  return !active(row.ad)||!marks.some(m=>m.mark!=="trusted"&&(m.id===row.via.slice(0,64)||advertised(row.ad).some(it=>it.cid===m.id)));
 }
 function candidates(index:Index,link:Link,marks:ReputationEntry[],now:number){
   if(link.paused)return [];
   return [index.mine,...index.rows].filter((r):r is RecordRow=>!!r&&r.via!==link.peer&&r.ad.issued>now-ttl&&
     r.ad.issued<=now+skew&&allowed(r,marks)&&!link.sent.some(s=>s.key===r.ad.publisher&&s.issued===r.ad.issued&&s.at>now-day/2))
-    .sort((a,b)=>a.ad.items.length===0&&b.ad.items.length? -1:b.ad.items.length===0&&a.ad.items.length?1:b.ad.issued-a.ad.issued);
+    .sort((a,b)=>Number(active(a.ad))-Number(active(b.ad))||b.ad.issued-a.ad.issued);
 }
 function batchRows(index:Index,link:Link,marks:ReputationEntry[],now:number){
   const ads=candidates(index,link,marks,now);
   const notes=link.last&&link.remote&&!link.paused?publicNotes(index,marks,now).filter(n=>n.via!==link.peer&&
     !link.sent.some(s=>s.key===n.key&&s.issued===n.body.issued&&s.at>now-day/2))
     .sort((a,b)=>Number(!!a.body.text)-Number(!!b.body.text)||a.body.issued-b.body.issued):[];
-  return {ads,notes};
+  // Старый клиент отвергнет объявление с новым полем целиком. Обычные
+  // объявления, отзывы и комментарии не связываем с ним в одном пакете.
+  const plain=ads.filter(row=>!row.ad.wave);
+  return plain.length||notes.length?{ads:plain,notes}:{ads,notes};
 }
 export function ready(index:Index,peer:string,marks:ReputationEntry[],now=Date.now()){
   const link=index.links.find(l=>l.peer===peer);
@@ -160,19 +169,21 @@ export function prepareBatch(index:Index,peer:string,tag:string,marks:Reputation
 
 export function maintain(index:Index,profile:Profile,primary:boolean,items:Selection[],marks:ReputationEntry[],now=Date.now()){
   const ad=index.mine?.ad;
-  if(!ad?.items.length)return;
-  if(!primary||ad.items.some(a=>!items.some(b=>a.cid===b.cid&&a.title===b.title)||marks.some(m=>m.id===a.cid&&m.mark!=="trusted"))){
+  if(!ad||!active(ad))return;
+  if(!primary||ad.items.some(a=>!items.some(b=>a.cid===b.cid&&a.title===b.title))||
+    advertised(ad).some(a=>marks.some(m=>m.id===a.cid&&m.mark!=="trusted"))){
     delete index.renewUntil;
     return announce(index,profile,"",[],now);
   }
   // Разрешение на продление не воскрешает уже истёкшее объявление.
   if(index.renewUntil&&index.renewUntil>now&&ad.issued>now-ttl&&ad.issued<=now-2*day)
-    return announce(index,profile,ad.alias,ad.items,now);
+    return announce(index,profile,ad.alias,ad.items,now,ad.wave);
 }
 export async function networkView(index:Index,marks:ReputationEntry[],now=Date.now()):Promise<NetworkView>{
   const expose=async(r:RecordRow)=>({...r.ad,id:await fingerprint(r.ad.publisher)});
-  const sources=await Promise.all(index.rows.filter(r=>r.ad.items.length&&allowed(r,marks)&&r.ad.issued>now-ttl).map(expose));
-  const own=index.mine&&index.mine.ad.issued>now-ttl&&index.mine.ad.items.length?await expose(index.mine):undefined;
+  const sources=await Promise.all(index.rows.filter(r=>active(r.ad)&&allowed(r,marks)&&r.ad.issued>now-ttl)
+    .map(async r=>({...await expose(r),items:advertised(r.ad)})));
+  const own=index.mine&&index.mine.ad.issued>now-ttl&&active(index.mine.ad)?await expose(index.mine):undefined;
   const pending=index.links.filter(l=>ready(index,l.peer,marks,now)).length;
   return {...discussionView(index,marks,now),renewUntil:own?index.renewUntil:undefined,sources,own,links:index.links.map(l=>l.peer),pending};
 }

@@ -15,8 +15,10 @@ import "./cinema.css";
 
 export type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number;kind:"film"|"music"|"short";room?:Watching};
 type Sample={at:number;rate:number;paused:boolean;muted:boolean;volume:number;waiting:boolean;reason:string};
+type Sound={muted:boolean;volume:number};
 type Props={
-  reel?:boolean;radio?:boolean;
+  sound:Sound;onSound:(value:Sound)=>void;
+  reel?:boolean;radio?:boolean;wave?:boolean;onPulse?:(remaining:number)=>void;onFault?:()=>void;
   nextShow:(r:WatchRequest)=>void;film:Playing;hub?:Communities;visible:boolean;children:ReactNode;stop:(reason?:string)=>void;
   progress:(s:number)=>void;ended:()=>void;mini:boolean;fold:(v:boolean)=>void;
   next?:()=>void;prev?:()=>void;repeat:boolean;toggle:()=>void;count?:string;upNext?:string;
@@ -27,7 +29,7 @@ function time(t:number){
     .map((v,i)=>String(v).padStart(i?2:1,"0")).join(":");
 }
 
-export default function CinemaPlayer({film,reel,radio,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
+export default function CinemaPlayer({film,reel,radio,sound,onSound,wave,onPulse,onFault,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
   const frame=useRef<HTMLIFrameElement>(null),box=useRef<HTMLElement>(null);
   const swipe=useRef<{x:number;y:number}>(null);
   const lastStep=useRef(0);
@@ -41,7 +43,7 @@ export default function CinemaPlayer({film,reel,radio,nextShow,hub,visible,child
   const [overlay,mount]=useState<HTMLDivElement|null>(null);
   const [offset,place]=useState<{left:number;top:number}>();
   const drag=useRef<{x:number;y:number}>(null);
-  const [sample,update]=useState<Sample>({at:film.start,paused:true,muted:false,volume:1,rate:1,waiting:false,reason:""});
+  const [sample,update]=useState<Sample>({at:film.start,paused:true,...sound,rate:1,waiting:false,reason:""});
   const [local,detach]=useState(false),[warning,warn]=useState(false);
   const [ready,setReady]=useState(false);
   const {room,duration}=film;
@@ -113,12 +115,15 @@ export default function CinemaPlayer({film,reel,radio,nextShow,hub,visible,child
     function read(event:MessageEvent){
       if(!event.source||event.source!==frame.current?.contentWindow||event.origin!=="null"||
          event.data?.id!==0)return;
+      if(event.data.type==="altnet.wave-unavailable"){onFault?.();return;}
       if(event.data.type==="altnet.stage-toggle"){togglePlay();return;}
       if(event.data.type!=="altnet.stage-state")return;
       const {at,paused,muted,volume,waiting,reason,rate}=event.data;
       if(!Number.isFinite(volume)||volume<0||volume>1)return;
       if(!Number.isFinite(at)||at<0||at>duration+.3||![.5,.75,1,1.25,1.5,2].includes(rate)||
         [paused,muted,waiting].some(v=>typeof v!=="boolean")||typeof reason!=="string")return;
+      if(reason==="volumechange")onSound({volume,muted});
+      if(!paused&&!waiting&&at>0&&reason==="timeupdate")onPulse?.(duration-at);
       update({at,paused,muted,volume,waiting,reason,rate});
       if(room&&!guest&&["seeked","pause","playing","waiting","ratechange","ended"].includes(reason)){
         window.clearTimeout(signal.current);
@@ -127,7 +132,7 @@ export default function CinemaPlayer({film,reel,radio,nextShow,hub,visible,child
     }
     window.addEventListener("message",read);
     return ()=>window.removeEventListener("message",read);
-  },[duration,room,guest,publish,togglePlay]);
+  },[duration,room,guest,publish,togglePlay,onPulse,onFault,onSound]);
   const audio=film.kind==="music";
   const controls=(op:string,at?:number)=>{
     if(guest)detach(true);
@@ -149,7 +154,7 @@ export default function CinemaPlayer({film,reel,radio,nextShow,hub,visible,child
           place({left:Math.max(4,Math.min(innerWidth-rect.width-4,e.clientX-drag.current.x)),
             top:Math.max(4,Math.min(innerHeight-rect.height-4,e.clientY-drag.current.y))});
         }} onLostPointerCapture={()=>drag.current=null}>{mini?<GripHorizontal/>:audio?<Music2/>:<Clapperboard/>}</span>
-        <div><small>{room?(guest?"Вместе · ":"Ведущий · ")+label:radio?"ALT / РАДИО":audio?"ALT / SOUND":vertical?"ALT / КЛИПЫ":"ALT / КИНО"}</small>
+        <div><small>{room?(guest?"Вместе · ":"Ведущий · ")+label:radio?"ALT / РАДИО":wave?"ALT / WAVE":audio?"ALT / SOUND":vertical?"ALT / КЛИПЫ":"ALT / КИНО"}</small>
           <strong dir="auto" title={film.title}>{film.title}</strong></div>
         <button aria-label={mini?"Развернуть плеер":"Свернуть плеер"} onClick={()=>mini?fold(false):minimize()}>{mini?<Maximize2/>:<ChevronDown/>}</button>
         <button data-video-close aria-label={room&&!guest?"Завершить показ":"Закрыть плеер"} onClick={()=>stop()}><X/></button>
@@ -157,7 +162,12 @@ export default function CinemaPlayer({film,reel,radio,nextShow,hub,visible,child
       <div className={room?"cinema-stage":"cinema-standalone"}>
       <LocalSiteFrame html={stageHtml} paths={["index.html"]} fragment="" assetCount={1} loadMedia={film.loadMedia}
         title={film.title} frameRef={frame} className="vh-frame" autoplay onEnded={ended}
-        movie={{start:film.start,duration,progress,ready:()=>setReady(true)}}/>
+        movie={{start:film.start,duration,progress,ready:()=>{
+          // Сообщения доставляются по порядку, между установкой позиции и стартом.
+          if(sound.volume!==1)send("volume",{volume:sound.volume});
+          if(sound.muted!==(sound.volume===0))send("mute");
+          setReady(true);
+        }}}/>
       {vertical&&<button type="button" className="ds-gesture" aria-label="Клип · пауза или воспроизведение" title="Листайте вверх и вниз или нажимайте стрелки"
         onPointerDown={e=>{swipe.current={x:e.clientX,y:e.clientY};e.currentTarget.setPointerCapture(e.pointerId);}}
         onPointerCancel={()=>{swipe.current=null;}}
@@ -181,7 +191,7 @@ export default function CinemaPlayer({film,reel,radio,nextShow,hub,visible,child
         <button className="deck-main" aria-label={sample.paused?"Воспроизвести":"Пауза"} onClick={togglePlay}>
           {sample.paused?<Play fill="currentColor"/>:<Pause fill="currentColor"/>}</button>
         {count&&<button aria-label="Дальше" disabled={!next} onClick={next}><ChevronRight/></button>}
-        {count&&!radio&&<button aria-label="Повтор списка" aria-pressed={repeat} onClick={toggle}><Repeat/></button>}
+        {count&&!wave&&!radio&&<button aria-label="Повтор списка" aria-pressed={repeat} onClick={toggle}><Repeat/></button>}
         <button aria-label={sample.muted?"Включить звук":"Выключить звук"} onClick={()=>send("mute")}>{sample.muted?<VolumeX/>:<Volume2/>}</button>
         {!mini&&<input className="deck-volume" type="range" min={0} max={1} step={.02} aria-label="Громкость"
           value={sample.muted?0:sample.volume} onChange={e=>send("volume",{volume:Number(e.target.value)})}/>}

@@ -13,6 +13,15 @@ type Active={title:string;count:number;total:number;root:string;done:number;pres
 type Receipt=Download & {skipped:number;received:number;speed:number};
 type State=Saved & {activity:Activity;outside:boolean;online:boolean;busy:boolean;error:string;active?:Active;finished:Receipt[];
   retries:Record<string,{attempt:number;at:number}>;traffic:number};
+export function allowsWarmup(s:State|undefined){
+  const r=s?.resources;
+  return !!(s?.online&&!s.call&&!s.busy&&!s.active&&!s.paused&&!s.outside&&!s.error&&!s.limit&&
+    !s.budget?.blocked&&!s.budget?.limitMiB&&!s.budget?.receiveMiB&&s.budget?.mode!=="eco"&&
+    r&&!r.budget?.blocked&&!r.budget?.limitMiB&&!r.budget?.receiveMiB&&r.budget?.mode!=="eco"&&
+    r.link==="stable"&&!r.flags.length&&!r.hold&&!r.full&&!r.limit&&!r.weak&&
+    r.draining!==true&&(r.battery===null||r.battery>=35));
+}
+
 const initial=():State=>({activity:noActivity(),budget:null,resources:null,outside:false,call:false,schedule:{...anytime},items:[],paused:false,limit:0,ticket:0,online:false,busy:false,error:"",
   finished:[],retries:{},traffic:0});
 
@@ -166,7 +175,8 @@ export class DownloadQueue{
         this.set({budget});
       }
       if(resourcePause(resources)||data.call)this.controller?.abort();
-      if(data.call!==this.state.call||(resources&&wasPaused&&!resourcePause(resources)))void this.reload();
+      if(data.call!==this.state.call||(resources&&wasPaused&&!resourcePause(resources))){void this.reload();return;}
+      return !!resources;
     }catch{ /* При закрытии сеанса счётчики не читаются. */ }
     finally{this.sampling=false;}
   }

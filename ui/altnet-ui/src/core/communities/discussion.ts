@@ -2,6 +2,7 @@ import {boundedText,digest,fields,fingerprint,keypair,random,readUnverified,requ
 import type {Profile} from "../identity/accountRoster";
 import type {ReputationEntry} from "../identity/reputation";
 import {parseSiteRoot} from "../sites/siteCid";
+import {waveItems} from "./waveList";
 import type {Index} from "./catalogue";
 
 const type="altnet-public-comment-v1+jws";
@@ -19,8 +20,10 @@ export function visibleRoots(state:Index,marks:ReputationEntry[],now:number){
   const hidden=new Set(marks.filter(m=>m.mark!=="trusted").map(m=>m.id));
   const roots=new Set<string>();
   for(const row of [state.mine,...state.rows]){
-    if(!row||row.ad.issued<=now-ttl||hidden.has(row.via.slice(0,64))||row.ad.items.some(i=>hidden.has(i.cid)))continue;
-    for(const item of row.ad.items)roots.add(item.cid);
+    if(!row||row.ad.issued<=now-ttl||hidden.has(row.via.slice(0,64)))continue;
+    const items=[...row.ad.items,...waveItems(row.ad.wave)];
+    if(items.some(i=>hidden.has(i.cid)))continue;
+    for(const item of items)roots.add(item.cid);
   }
   return roots;
 }

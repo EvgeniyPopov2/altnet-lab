@@ -3,7 +3,7 @@ import {CarReader,CarWriter} from "@ipld/car";
 import {CID} from "multiformats/cid";
 import {createSitePackage,SITE_CHUNK_BYTES} from "./ipfsSitePackage";
 import {readCachedSite} from "./ipfsSiteCache";
-import {DownloadQueue,TrafficGate} from "./downloadQueue";
+import {DownloadQueue,TrafficGate,allowsWarmup} from "./downloadQueue";
 
 const {batch}=vi.hoisted(()=>({batch:vi.fn()}));
 vi.mock("../nativeWorkspaceRecords",()=>({workspaceRecords:()=>({linuxSites:true,batch})}));
@@ -306,4 +306,20 @@ it("после исчерпания лимита ждёт следующего �
     expect(signals).toHaveLength(1);
   }finally{stop();mock.mockRestore();}
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("AltWave готовит оглавление только при достаточном запасе ресурсов",()=>{
+  const resources={battery:85,draining:false,free:2**30,link:"stable" as const,limit:0,flags:[],cpu:15,hold:false,full:false};
+  const normal={...new DownloadQueue("anon").snapshot(),resources,online:true};
+  expect(allowsWarmup(normal)).toBe(true);
+  for(const partial of [{online:false},{resources:null},{call:true},{paused:true},{outside:true},{busy:true},{limit:64}])
+    expect(allowsWarmup({...normal,...partial})).toBe(false);
+  for(const partial of [{battery:30},{draining:true},{hold:true},{full:true},{link:"slow" as const},{weak:true},{limit:256}])
+    expect(allowsWarmup({...normal,resources:{...resources,...partial}})).toBe(false);
+  const base={month:"2026-12",limitMiB:0,mode:"auto" as const,received:0,sent:0,blocked:false,serial:1};
+  for(const option of [{mode:"eco" as const},{blocked:true},{limitMiB:1},{receiveMiB:1}]){
+    const budget={...base,...option};
+    expect(allowsWarmup({...normal,budget})).toBe(false);
+    expect(allowsWarmup({...normal,resources:{...resources,budget}})).toBe(false);
+  }
 });

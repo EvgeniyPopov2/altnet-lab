@@ -40,7 +40,7 @@ export function NetworkSettings({mode,owner,marks,view,warning}:Common&{view:Net
         const {view:next}=await accountService.discovery(mode,owner.id,{op:"sync"});
         tell(next.pending?"Есть обновления в очереди. Повторим автоматически.":"Каталог проверен. Новые записи появятся после обмена.");
       }else if(op==="publish"||op==="remove"){
-        await accountService.discovery(mode,owner.id,{op:"publish",alias,cids:op==="remove"?[]:selected,renew});
+        await accountService.discovery(mode,owner.id,{op:"publish",alias,cids:op==="remove"?[]:selected,renew,waveIssued:view.own?.wave?view.own.issued:undefined});
         if(op==="remove")select([]);
         tell(op==="remove"?"Снятие подготовлено. Уже полученные копии могут остаться.":"Подборка подписана. Для передачи нужен разрешённый обмен.");
       }
@@ -71,6 +71,7 @@ export function NetworkSettings({mode,owner,marks,view,warning}:Common&{view:Net
     </div>
     <div><h2>Ваша публикация</h2><p>Доступна за пределами контактов до трёх дней с момента публикации. Уже полученные копии могут остаться после снятия. Имя может связать профили.</p>
       {view.own&&<small>До {new Date(view.own.issued+259200000).toLocaleString("ru-RU")} · {view.own.alias} · Ключ {view.own.id.slice(0,12)}</small>}
+      {view.own?.wave&&<p>В объявление входит AltWave «{view.own.wave.name}». Обновление и снятие касаются всей публикации. Отдельно изменить подборку можно в разделе «Музыка → Плейлисты».</p>}
       {owner.primary&&items.length?<><input aria-label="Имя в открытом каталоге" autoComplete="off" maxLength={32} placeholder="Псевдоним в каталоге" value={alias} onChange={e=>name(e.target.value)}/>
         {items.map(i=><label key={i.cid}><input type="checkbox" checked={selected.includes(i.cid)} onChange={()=>select(list=>list.includes(i.cid)?list.filter(x=>x!==i.cid):[...list,i.cid])}/><bdi>{i.title}</bdi></label>)}
         <label><input type="checkbox" checked={renew} onChange={e=>extend(e.target.checked)}/>Продлевать на этом устройстве в течение 30 дней</label>

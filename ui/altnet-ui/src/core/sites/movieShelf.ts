@@ -168,9 +168,10 @@ export function resumeAt(row?:Viewed) {
 
 // Метка входит в подписанное название. Прежние клиенты читают обычную подборку.
 // Доказательством формата служит только проверенный индекс, авторство не предполагается.
-export function videoSelection(clip:Clip,tag=""):Selection {
+export function videoSelection(clip:Clip,tag="",genre=""):Selection {
   if(tag && !/^[a-z0-9-]{1,16}$/.test(tag))throw Error();
-  const prefix="▶ "+(tag?"#"+tag+" ":"")+(clip.kind==="music"?"♫ ":clip.kind==="short"?"▸ ":"");
+  if(genre&&!/^[a-z]{1,16}$/.test(genre))throw Error();
+  const prefix="▶ "+(tag?"#"+tag+" ":"")+(clip.kind==="music"?"♫ ":clip.kind==="short"?"▸ ":"")+(genre?"[#"+genre+"] ":"");
   const title=movieTitle(clip.title).replace(/^#[a-z0-9-]{1,16}\s+/,"");
   // Название из файла не должно превращать обычную рекомендацию в объявление.
   const label=tag&&/^◈1[a-z] /.test(title)?"Видео · "+title:title;

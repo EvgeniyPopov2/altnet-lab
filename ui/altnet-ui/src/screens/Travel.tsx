@@ -14,8 +14,9 @@ import {findServer,fits,showtimes,terms,travelIndex,type QueueClip,type Picked,t
 import type {Communities} from "../core/communities/useCommunities";
 import type {ReputationEntry} from "../core/identity/reputation";
 import {initialInterests,type Change,type Shelf} from "../core/sites/movieShelf";
-import {Arrivals,Discussion,RadioCard,SocialScope} from "./Social";
-import {news,station} from "../core/communities/subscriptions";
+import {Arrivals,Discussion,SocialScope} from "./Social";
+import AltWave from "./AltWave";
+import {news} from "../core/communities/subscriptions";
 import {Bell} from "lucide-react";
 import "./travel.css";
 
@@ -179,7 +180,8 @@ export default function Travel({hub,media,open,video,profile,onSite}:Props){
       <p>{mode==="fast"?"Камеры и экран доступны в установленном клиенте через Yggdrasil.":"В анонимном профиле доступны кинозалы и афиша. Для прямого эфира нужен быстрый профиль."} Для входа откройте нужный канал и подтвердите подключение.</p>
       {hub.channels.error&&<button className="cm-btn" onClick={hub.channels.refresh}>Повторить загрузку каналов</button>}
     </div>}
-    {!!playlists.length&&<RadioCard start={()=>{video("Музыка");play(station(owner,view.sources,marks,data),0);}}/>}
+    {!hasQuery&&(tab==="music"||tab==="short"||tab==="film")&&<AltWave key={tab} owner={owner} sources={view.sources} marks={marks} data={data} kind={tab} change={change}
+      play={(tracks,index)=>{video(tab==="music"?"Музыка":tab==="short"?"Клипы":undefined);play(tracks,index);}}/>}
     {!!playlists.length&&<MixCards lists={playlists} data={data} change={change} play={begin}/>}
     {tab==="short"&&!!items.length&&<p className="ds-tip">Листайте вверх и вниз. Откройте клип для непрерывного просмотра.</p>}
     {!!visible.length&&<section><div className="tr-title"><h2>{mix?hasQuery?"Медиа · "+items.length:"Ещё для вас":sections.find(s=>s[0]===tab)?.[1]+" · "+items.length}</h2>

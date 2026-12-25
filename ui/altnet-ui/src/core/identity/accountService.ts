@@ -42,7 +42,7 @@ import type {Move} from "../communities/forum";
 import {collectBallot} from "../communities/council";
 import {receiveBoard,type GroupAction} from "../communities/succession";
 import type {CatalogueBatch,Index,NetworkView} from "../communities/catalogue";
-export type DiscoveryAction=import("../communities/discussion").CommentAction|{op:"talk";value:boolean}|{op:"mute";author:string;hide:boolean}|{op:"unlink";peer:string}|{op:"publish";alias:string;cids:string[];renew?:boolean}|{op:"prepare";peer:string;end:boolean}|{op:"sync"};
+export type DiscoveryAction=import("../communities/discussion").CommentAction|{op:"talk";value:boolean}|{op:"mute";author:string;hide:boolean}|{op:"unlink";peer:string}|{op:"publish";alias:string;cids:string[];renew?:boolean;waveIssued?:number}|{op:"wave";alias:string;issued:number;wave?:import("../communities/waveList").WaveList;renew?:boolean}|{op:"prepare";peer:string;end:boolean}|{op:"sync"};
 export type DiscoveryResult={view:NetworkView;send?:()=>Promise<void>};
 type RoomCommand=
   | GroupAction
@@ -965,11 +965,22 @@ export class AccountService {
         window.dispatchEvent(new Event("altnet:directory"));
       };
       if(command?.op==="unlink")api.connectIndex(state,command.peer,true);
+      if(command?.op==="wave"){
+        const current=(await api.networkView(state,marks)).own;
+        if(!this.snapshot.profiles?.[profile]?.primary||command.issued!==(current?.issued??0)||
+          !command.wave&&!current?.wave||current?.items.length&&current.alias!==command.alias||
+          command.wave?.tracks.some(([cid])=>marks.some(m=>m.id===cid&&m.mark!=="trusted")))throw Error();
+        await api.announce(state,profile,command.alias,current?.items??[],Date.now(),command.wave);
+        if(command.renew&&(command.wave||current?.items.length))state.renewUntil=Date.now()+30*86400000;
+        else delete state.renewUntil;
+      }
       if(command?.op==="publish"){
         const share=items.filter(i=>command.cids.includes(i.cid));
         if(!this.snapshot.profiles?.[profile]?.primary||share.length!==command.cids.length||
           share.some(a=>marks.some(m=>m.id===a.cid&&m.mark!=="trusted")))throw Error("Проверьте выбранные публикации.");
-        await api.announce(state,profile,command.alias,share);
+        const current=(await api.networkView(state,marks)).own;
+        if((current?.wave?current.issued:undefined)!==command.waveIssued)throw Error();
+        await api.announce(state,profile,command.alias,share,Date.now(),share.length?current?.wave:undefined);
         if(command.renew===true&&share.length)state.renewUntil=Date.now()+30*86400000;
         else delete state.renewUntil;
       }

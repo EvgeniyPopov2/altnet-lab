@@ -1,3 +1,7 @@
+import {useWaveBuffer} from "./useWaveBuffer";
+import AltWave from "./AltWave";
+import WaveShare from "./WaveShare";
+import {genres,videoGenres} from "../core/communities/waveList";
 import LocalMusic from "./LocalMusic";
 import {useHints} from "../components/FirstSteps";
 import {AddTrack,Collection,type MediaTab} from "./MediaShelf";
@@ -68,7 +72,8 @@ function Share({owner,profile,clip,servers,initialTag}:{owner:ProfileView;profil
   const [note,setNote]=useState("");
   const [busy,wait]=useState(false);
   const style=owner.showcase??{...defaultSign(owner.id),bio:"",items:[]};
-  const item=videoSelection(clip,tag);
+  const [genre,setGenre]=useState("");
+  const item=videoSelection(clip,tag,genre);
   const current=style.items.find(row=>row.cid===clip.cid);
   async function submit(remove:boolean){
     wait(true);setNote("");
@@ -89,6 +94,9 @@ function Share({owner,profile,clip,servers,initialTag}:{owner:ProfileView;profil
       !current && style.items.length>=3?<p>Все три места заняты. Уберите один материал в профиле.</p>:<>
       <label>Метка сообщества <select value={tag} onChange={e=>choose(e.target.value)}>
         <option value="">Без метки</option>{servers.map(s=><option key={s.id} value={s.community?.tag??s.id}>{s.community?s.title:"Пример · "+s.title}</option>)}
+      </select></label>
+      <label>Жанр записи <select value={genre} onChange={e=>setGenre(e.target.value)}>
+        <option value="">Не указан</option>{Object.entries(clip.kind==="music"?genres:videoGenres).map(([id,title])=><option key={id} value={id}>{title}</option>)}
       </select></label>
       <p>Получатели полной карточки увидят знак, описание и подборку, включая название, метку и CID ролика. У них могут остаться копии.</p>
       <b dir="auto">{item.title}</b>
@@ -126,6 +134,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   const [tab,setTab]=useState<Tab>(initialTab??"Для вас");
   const [queue,setQueue]=useState<{items:QueueClip[];index:number}>();
   const [repeat,loop]=useState(false);
+  const [sound,setSound]=useState({volume:1,muted:false});
   const [query,search]=useState("");
   const [tag,filter]=useState(initialTag);
   const [channel,select]=useState("");
@@ -184,6 +193,28 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   });
   useEffect(()=>{if(request&&shelf)ask(request);},[request,shelf,ask]);
   const recheck=useMediaEvent((clip:QueueClip)=>playable(clip,owner,marks,shelf,sources));
+  const recent=useRef<string[]>([]),skipped=useRef<string[]>([]),misses=useRef<string[]>([]);
+  const active=queue?.items[queue.index];
+  const upcoming=queue?.items[queue.index+1];
+  function eligible(c:QueueClip){
+    if(!playable(c,owner,marks,shelf,sources))return false;
+    const followed=shelf?.following.includes(c.sourceId??"");
+    const saved=shelf?.saved.some(s=>s.cid===c.cid);
+    switch(c.wave?.mode){
+      case "following":return !!followed;
+      case "saved":return !!saved;
+      case "discover":return !followed&&!saved;
+      default:return true;
+    }
+  }
+  const buffer=useWaveBuffer(profile,upcoming,eligible);
+  const retryWave=useMediaEvent((clip:QueueClip)=>{
+    if(!clip.wave||!shelf||!pending.current||pending.current.signal.aborted)return;
+    const failed=misses.current=[...misses.current,clip.cid];
+    const pool=failed.length>=3?[]:station(owner,sources,marks,shelf,recent.current,clip.wave,skipped.current,failed);
+    if(!pool.length){stop("Нет доступных записей AltWave. Проверьте сеть или выберите другой канал.");return;}
+    playList(pool,0,true);
+  });
   const blocked=!!playing&&!playable(queue?.items[queue.index]??playing,owner,marks,shelf,sources);
   const deny=useMediaEvent(()=>stop("Запись скрыта или больше недоступна."));
   useEffect(()=>{if(blocked)deny();},[blocked,deny]);
@@ -193,7 +224,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   }
   function stop(message=""){
     if(playing?.room){if(alreadyFinished(hub,playing.room))message="";else release(playing.room);}
-    pending.current?.abort();pending.current=null;
+    buffer.clear();pending.current?.abort();pending.current=null;
     setQueue(undefined);load(false);play(undefined);copy(undefined);fail(message);
   }
   function show(next:Tab,id="",serverTag=""){
@@ -205,6 +236,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     if(!c||!playable(c,owner,marks,shelf,sources)){
       fail("Материал недоступен или отмечен как нежелательный.");return;
     }
+    if(!keep){recent.current=[];skipped.current=[];misses.current=[];}
     void open(c.cid,{items,index},undefined,keep);
   }
   async function open(address:string,next?:{items:QueueClip[];index:number},r?:WatchRequest,keep=false){
@@ -220,20 +252,23 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
         (r.guest?!row.mine:row.mine&&owner.primary))||join&&screen?.session!==join)){
       fail("Сеанс уже недоступен. Проверьте приглашение.");return;
     }
+    const entry=next?.items[next.index];
+    const ready=keep&&entry?.wave?buffer.take(cid):undefined;
     stop();
     if(!keep)fold(false);
-    const controller=pending.current=new AbortController();
+    const controller=pending.current=ready?.controller??new AbortController();
     load(true);
     top.current?.scrollIntoView({block:"start"});
     try{
-      const film=await watchMovie(cid,profile,controller.signal);
+      const film=await (ready?.pending.catch(()=>watchMovie(cid,profile,controller.signal))??watchMovie(cid,profile,controller.signal));
       if(controller.signal.aborted)return;
       if(next&&!recheck(next.items[next.index])){deny();return;}
       const at=resumeAt(shelf?.history.find(c=>c.cid===film.cid));
       const kind=film.levels[0]===0?"music":film.duration<=90?"short":"film";
+      if(entry?.wave&&kind!==entry.wave.kind){retryWave(entry);return;}
       let room:Watching|undefined;
-      if(next?.items[next.index]?.radio&&kind!=="music"){
-        fail("Радио остановлено. Вместо аудиозаписи получено видео.");return;
+      if(entry?.kind==="music"&&kind!=="music"){
+        fail("Вместо аудиозаписи получено видео. Воспроизведение остановлено.");return;
       }
       if(r){
         if(kind==="music"){fail("Выберите видеозапись для совместного просмотра.");return;}
@@ -249,11 +284,13 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
           if(controller.signal.aborted){release(room);return;}
         }
       }
+      if(entry?.wave)recent.current=[...recent.current,cid].slice(-128);
       setQueue(next);
       play({...film,kind,tag:movieTag,title:movieTitle(film.title),room,
         start:room?(screen?position(screen,film.duration):0):kind==="film"&&at<film.duration?at:0});
       setPanel(undefined);setAddress("");
     }catch{
+      if(!controller.signal.aborted&&entry?.wave){retryWave(entry);return;}
       if(!controller.signal.aborted)fail(r?"Не удалось войти в кинозал. Проверьте фильм и доступ к каналу.":
         !window.altNetRecords?.linuxSites?"Для потокового воспроизведения из хранилища нужен клиент AltNet для Ubuntu.":
         (music?"Трек недоступен. Проверьте CID записи":"Видео недоступно. Проверьте CID ролика")+" и подключение через "+network+".");
@@ -264,15 +301,16 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {error&&<button className="vh-action" onClick={()=>{fail("");refreshShelf(n=>n+1);}}>Попробовать снова</button>}</div>;
 
   const data=shelf;
-  const radio=!!queue?.items[queue.index]?.radio;
-  function advance(){
+  const radio=!!active?.radio;
+  function advance(manual=false){
     if(!queue)return;
     const {index,items}=queue;
-    if(radio){
-      const remaining=items.slice(index+1).findIndex(c=>playable(c,owner,marks,data,sources));
+    if(active?.wave){
+      if(manual&&data.interests?.personal!==false)skipped.current=[...skipped.current,active.cid].slice(-30);
+      const remaining=items.slice(index+1).findIndex(eligible);
       if(remaining>=0){playList(items,index+1+remaining,true);return;}
-      const pool=station(owner,sources,marks,data,items.map(c=>c.cid));
-      if(!pool.length){stop("В радио больше нет доступных композиций.");return;}
+      const pool=station(owner,sources,marks,data,recent.current,active.wave,skipped.current);
+      if(!pool.length){stop("В этой волне больше нет доступных записей.");return;}
       playList(pool,0,true);
     }else if(index+1<items.length)playList(items,index+1,true);
     else if(repeat)playList(items,0,true);
@@ -316,7 +354,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {panel==="studio"&&<Studio profile={profile} open={cid=>void open(cid)}/>}
     {alert}
     {unavailable&&<p>Объявление недоступно. <button className="an-text-action" onClick={()=>show("Для вас")}>К видео</button></p>}
-    {loading?<div className="vh-row"><p role="status">Проверяем оглавление через {network}…</p><button className="vh-action" onClick={()=>stop()}>Отменить</button></div>:<>
+    {loading&&<div className="vh-row"><p role="status">Проверяем оглавление через {network}…</p><button className="vh-action" onClick={()=>stop()}>Отменить</button></div>}
     <nav className="vh-row" aria-label={music?"Музыка":"Видео"}>
       <div className="vh-tabs">{(music?musicTabs:tabs).map(t=><button key={t} aria-label={t} title={t} aria-current={tab===t&&!channel?"page":undefined} data-video-tab={t} onClick={()=>show(t,"",t==="Музыка"||t==="Клипы"||t==="Для вас"?initialTag:"")}>
         {t==="История"?<History size={17}/>:t==="Сохранённые"?<Bookmark size={17}/>:null}<span>{t}</span>
@@ -324,7 +362,10 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       <label><Search size={16}/><input aria-label={music?"Поиск музыки и каналов":"Поиск видео и каналов"} placeholder="Найти в подборке" type="search" value={query} onChange={e=>{search(e.target.value);more(24);}}/></label>
     </nav>
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
-    {collection?<Collection key={tab} data={data} profile={profile} change={change} tab={tab} query={q}
+    {!q&&!tag&&!channel&&(tab==="Музыка"||tab==="Для вас"||tab==="Клипы")&&
+      <AltWave key={"wave-"+tab} owner={owner} sources={sources} data={data} marks={marks} change={change} play={playList}
+        kind={tab==="Музыка"?"music":tab==="Клипы"?"short":"film"}/>}
+    {collection?<Collection key={tab} share={list=><WaveShare key={list?.name} owner={owner} data={data} list={list} view={directoryState.view} change={change} profile={profile}/>} data={data} profile={profile} change={change} tab={tab} query={q}
       rows={tab==="Плейлисты"?[]:rows.filter(c=>c.kind===media)} play={playList}/> : <>
     {tag && <><h1>{server?.title??"#"+tag}</h1><p>Видео с меткой #{movieTag} из вашей карточки и карточек контактов. Метку выбирает владелец канала. Она не подтверждает членство на сервере.</p></>}
     {person && <div className="vh-row vh-author"><ProfileMark person={person}/><div><h1>{person.displayName}</h1><p>{person.callsign} · {person.id.slice(0,10)}</p><p>{person.showcase?.bio}</p></div>{follow(person)}</div>}
@@ -367,14 +408,16 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {Math.max(result,tab==="Подписки"?cards.length:0)>limit && <button className="vh-action" onClick={()=>more(limit+24)}>Показать ещё</button>}
     </>}
     {tab==="Для вас" && !tag && <p className="vh-foot"><Clapperboard size={16}/> Вверху — ролики и каналы с вашей отметкой доверия и подписки. Владелец карточки выбирает подборку, авторство материала проверяйте отдельно.</p>}
-    </>}
   </div>}
     <LocalMusic slot={loading||playing?null:localSlot} suspended={!!playing}/>
     {playing&&<CinemaPlayer reel={!!queue?.items[queue.index]?.reel&&playing.kind==="short"} key={playing.cid+":"+playing.room?.session} film={playing} visible={visible} hub={hub}
       nextShow={r=>void open(r.cid,undefined,r)}
+      sound={sound} onSound={setSound}
       stop={stop} mini={mini} fold={fold} radio={radio} repeat={repeat} toggle={()=>loop(!repeat)}
       count={queue&&((queue.index+1)+" / "+queue.items.length)} upNext={queue?.items[queue.index+1]?.title}
-      next={queue&&(radio||repeat||queue.index+1<queue.items.length)?advance:undefined}
+      wave={!!active?.wave} onPulse={active?.wave?remaining=>{misses.current=[];buffer.warm(remaining);}:undefined}
+      onFault={active?.wave?()=>retryWave(active):undefined}
+      next={queue&&(active?.wave||repeat||queue.index+1<queue.items.length)?()=>advance(true):undefined}
       prev={queue&&queue.index>0?()=>playList(queue.items,queue.index-1,true):undefined}
       ended={()=>{
         if(playing.room){if(!currentCinema(hub,playing.room)?.audience?.choices.length)stop("Показ завершён.");return;}

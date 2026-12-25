@@ -1,5 +1,5 @@
 import {createContext,useContext,useState,type ReactNode} from "react";
-import {Bell,Check,MessageCircle,Radio,UserRoundPlus} from "lucide-react";
+import {Bell,Check,MessageCircle,UserRoundPlus} from "lucide-react";
 import {accountService,type Profile,type ProfileView} from "../core/identity/accountService";
 import type {NetworkView} from "../core/communities/catalogue";
 import type {Comment} from "../core/communities/discussion";
@@ -128,9 +128,4 @@ export function Arrivals({items}:{items:ReturnType<typeof news>}){
     </article>)}</div>
     {visible.length>limit&&<button className="cm-btn" onClick={()=>more(limit+12)}>Показать ещё</button>}
   </section>;
-}
-export function RadioCard({start}:{start:()=>void}){
-  return <section className="so-radio"><div><small><Radio size={18}/>ALT / РАДИО</small><h2>Своя волна</h2>
-    <p>Музыка из доступных каналов. Когда очередь закончится, радио само подберёт новые треки.</p></div>
-    <button className="tr-play" onClick={start}>Включить радио</button></section>;
 }

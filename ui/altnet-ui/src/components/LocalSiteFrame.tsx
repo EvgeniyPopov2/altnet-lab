@@ -1,4 +1,5 @@
 import { useEffect, useState, type RefObject } from "react";
+import {stageHtml} from "../core/sites/stage";
 import { prepareLocalSite } from "../core/sites/localPreview";
 
 import { playbackState, type Playback } from "../core/sites/streamQuality";
@@ -165,13 +166,16 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
   }, [html, pathKey, fragment, resources, pagePath, assetCount, translation]);
   if (error) return <p role="alert">Не удалось открыть локальную страницу.</p>;
   return src ? (
+    // У изолированного srcdoc нет обычного origin. Разрешаем запуск только
+    // статической сцене клиента с проверенным индексом, никогда страницам сайтов.
     <iframe ref={frameRef} title={title} onLoad={loadMedia?.privateVideo?e=>{
       e.currentTarget.contentWindow?.postMessage({type:"altnet.private-play"},"*");
     }:movie?e=>{
       e.currentTarget.contentWindow?.postMessage({type:"altnet.movie-position",at:movie.start},"*");
       movie.ready?.();
       if(autoplay)e.currentTarget.contentWindow?.postMessage({type:"altnet.private-play"},"*");
-    }:undefined} sandbox="allow-scripts" srcDoc={src} className={className ?? "w-full h-[70vh] bg-white"} />
+    }:undefined} sandbox="allow-scripts"
+      allow={movie&&autoplay&&html===stageHtml&&loadMedia?.film?.id===0?"autoplay *":undefined} srcDoc={src} className={className ?? "w-full h-[70vh] bg-white"} />
   ) : (
     <p role="status">Открываем страницу…</p>
   );

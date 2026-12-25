@@ -1,0 +1,106 @@
+import {describe,expect,it} from "vitest";
+import {fixture,tag} from "./groupFixture";
+import {announce,connectIndex,emptyIndex,inspectListing,maintain,networkView,prepareBatch,receiveIndex} from "./catalogue";
+import {genreOf,news,station} from "./subscriptions";
+import {editShelf,emptyShelf,videoSelection,type Playlist} from "../sites/movieShelf";
+import {readShare,readWave,shareWave,snapshot} from "./waveList";
+import {playable} from "./travel";
+
+const a="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+const b="bafyreidgayitfnn2mz3nyq3euzukpnwffojsol5imbpkjguiprx5ah3eqe";
+const list:Playlist={name:"Первые лучи",items:[{cid:a,title:"Полдень",kind:"music"},{cid:b,title:"Океан",kind:"music"}]};
+const mix=snapshot(list,"rock");
+const peer=(digit:string)=>digit.repeat(64)+":"+"a".repeat(64);
+const day=86400000;
+const mark={kind:"content",id:a,label:"",mark:"caution"} as const;
+
+describe("AltWave",()=>{
+  it("отправляет расширение отдельно от объявлений предыдущих версий",async()=>{
+    const s=emptyIndex(),r=emptyIndex();
+    await announce(s,"anon","Лёд",[],Date.now(),mix);
+    await announce(r,"anon","Река",[{cid:a,title:"Музыка"}]);
+    s.rows.push({...r.mine!,via:peer("3")});
+    connectIndex(s,peer("1"),false);
+    const plain=prepareBatch(s,peer("1"),tag,[]);
+    expect(plain.packet.ads).toEqual([r.mine!.token]);
+    plain.accept();
+    expect(prepareBatch(s,peer("1"),tag,[]).packet.ads).toEqual([s.mine!.token]);
+  });
+  it("доставляет подписанную подборку через двух участников, обновляет у подписчика и снимает",async()=>{
+    const [s,r,d]=[emptyIndex(),emptyIndex(),emptyIndex()];
+    connectIndex(s,peer("2"),false);connectIndex(r,peer("1"),false);
+    connectIndex(r,peer("3"),false);connectIndex(d,peer("2"),false);
+    const pass=async()=>{
+      const first=prepareBatch(s,peer("2"),tag,[]);
+      expect(await receiveIndex(r,"fast",peer("1"),first.packet)).toBe(true);
+      first.accept();
+      const last=prepareBatch(r,peer("3"),tag,[]);
+      expect(await receiveIndex(d,"fast",peer("2"),last.packet)).toBe(true);
+      last.accept();
+      return (await networkView(d,[])).sources;
+    };
+    const me=(await fixture()).view(0);
+    await announce(s,"fast","Лёд",[],Date.now(),{...mix,tracks:[mix.tracks[0]]});
+    const v1=await pass(),id=v1[0].id;
+    const sub=editShelf(emptyShelf(),{op:"follow",id,value:true});
+    const local=editShelf(sub,{op:"mix",name:list.name,items:[list.items[0]]});
+    expect(news(me,v1,[],sub)).toHaveLength(1);
+    await announce(s,"fast","Новое имя",[],Date.now(),mix);
+    const v2=await pass();
+    expect(v2[0].id).toBe(id);
+    expect(news(me,v2,[],sub)).toHaveLength(2);
+    expect(local.playlists![0].items).toHaveLength(1);
+    expect((await networkView(d,[mark])).sources).toHaveLength(0);
+    const radio=station(me,v2,[],sub,[a],{kind:"music",mode:"following",genre:"rock"});
+    expect(radio.map(c=>c.cid)).toEqual([b,a]);
+    expect(playable(radio[0],me,[],sub,v2)).toBe(true);
+    expect(station(me,v2,[],sub,[],{kind:"music",mode:"discover"})).toHaveLength(0);
+    await announce(s,"fast","",[]);
+    const v3=await pass();
+    expect(v3).toHaveLength(0);
+    expect(playable(radio[0],me,[],sub,v3)).toBe(false);
+  });
+  it("проверяет профиль, подпись, отзыв, истечение и продление вместе с витриной",async()=>{
+    const s=emptyIndex(),t=Date.now(),items=[{cid:b,title:"Афиша"}];
+    await announce(s,"anon","Лёд",items,t,mix);
+    const token=s.mine!.token;
+    await expect(inspectListing("fast",token)).rejects.toThrow();
+    await expect(inspectListing("anon",token.slice(0,-6)+"AAA111")).rejects.toThrow();
+    await expect(inspectListing("anon",token,t+3*day)).rejects.toThrow();
+    s.renewUntil=t+10*day;
+    await maintain(s,"anon",true,items,[],t+2*day);
+    expect(s.mine!.ad.wave).toEqual(mix);
+    expect(s.mine!.ad.issued).toBe(t+2*day);
+    await maintain(s,"anon",true,items,[mark],t+2*day);
+    expect(s.mine!.ad.wave).toBeUndefined();
+    expect(s.renewUntil).toBeUndefined();
+  });
+  it("отделяет жанры, каналы, фильмы и клипы, пропускает сбои, не отдаёт скрытые",async()=>{
+    const me=(await fixture()).view(0);
+    const source=me.contacts[0];
+    source.showcase={bio:"",glyph:"wave",palette:"frost",items:list.items.map(c=>videoSelection(c,"","jazz"))};
+    const request={mode:"channel",kind:"music",source:source.id,genre:"jazz"} as const;
+    const saved=editShelf(emptyShelf(),{op:"save",clip:list.items[0],value:true});
+    expect(station(me,[],[],saved,[],request,[],[b]).map(c=>c.cid)).toEqual([a]);
+    expect(station(me,[],[],saved,[],request,[a])[0].cid).toBe(b);
+    expect(station(me,[],[],saved,[],{kind:"music",mode:"saved"}).map(c=>c.cid)).toEqual([a]);
+    expect(station(me,[],[mark],saved,[],request).map(c=>c.cid)).toEqual([b]);
+    expect(station(me,[],[],editShelf(saved,{op:"hide",id:a}),[],request).map(c=>c.cid)).toEqual([b]);
+    source.showcase.items=[videoSelection({...list.items[0],kind:"film"},"","drama"),videoSelection({...list.items[1],kind:"short"},"","travel")];
+    expect(station(me,[],[],saved,[],{mode:"mine",kind:"film",genre:"drama"})[0].cid).toBe(a);
+    expect(station(me,[],[],saved,[],{mode:"mine",kind:"short"})[0].reel).toBe(true);
+    expect(genreOf("РОК • Осень")).toBe("rock");
+    expect(genreOf("Пророк")).toBeUndefined();
+  });
+  it("ссылка передаёт только снимок, не принимает внешние адреса, повторы и скрытые поля",()=>{
+    const link=shareWave({...list,items:list.items.map(c=>({...c,sourceId:"secret"}))});
+    expect(readShare(link)).toEqual(list);
+    expect(()=>readShare(link+"!")).toThrow();
+    expect(()=>readShare("https://example.invalid")).toThrow();
+    expect(()=>readWave({...mix,secret:true})).toThrow();
+    expect(()=>readWave({...mix,tracks:[mix.tracks[0],mix.tracks[0]]})).toThrow();
+    expect(()=>readWave({...mix,tracks:[[a,"https://invalid"]]})).toThrow();
+    expect(()=>readWave({...mix,tracks:[["invalid","ok"]]})).toThrow();
+    expect(()=>readWave({...mix,genre:"constructor"})).toThrow();
+  });
+});

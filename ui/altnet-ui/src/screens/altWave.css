@@ -1,0 +1,37 @@
+.aw-wrap,.aw-authors,.aw-share[open] {display:grid;min-width:0;gap:12px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.aw-wrap .aw-panel {padding:clamp(16px,3cqw,30px);gap:18px;align-items:center;color:var(--an-ink);background:linear-gradient(112deg,var(--an-panel) 10%,color-mix(in srgb,var(--an-panel),var(--an-accent) 11%))}
+.aw-panel .aw-lead {min-width:0;flex:1 1 270px}
+.aw-panel .aw-lead h2 {margin:8px 0 5px;line-height:1.12;font-size:clamp(27px,4cqw,40px);font-weight:750;letter-spacing:-.04em}
+.aw-panel .aw-lead small {letter-spacing:.13em;color:var(--an-accent);font-size:11px}
+.aw-panel .aw-lead p,.aw-dial p,.aw-share p,.aw-authors p {margin:0;color:var(--an-ink);font-size:13px;line-height:1.5;max-width:70ch}
+.aw-panel .aw-play {display:flex;align-items:center;justify-content:center;gap:9px;padding:13px 20px;background:var(--an-accent);color:var(--an-on-accent,#142017);border:0;cursor:pointer}
+.aw-panel .aw-play:disabled {background:var(--an-panel);color:var(--an-muted);border:1px solid var(--an-line);cursor:default}
+.aw-panel .aw-play:enabled:hover {transform:translateY(-1px);box-shadow:0 6px 24px color-mix(in srgb,var(--an-accent),transparent 80%)}
+.aw-dial {flex:1 1 100%;display:grid;gap:12px;min-width:0}
+.aw-modes,.aw-pick,.aw-row,.aw-info,.aw-authors h3,.aw-share summary,.aw-authors summary {display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.aw-modes button,.aw-share input:not([type=checkbox]),.aw-share textarea,.aw-pick select,.aw-share select {max-width:100%;min-width:0;padding:8px 12px;border:1px solid var(--an-line);border-radius:10px;background:var(--an-panel);color:var(--an-ink);font:inherit;font-size:13px}
+.aw-modes button {border-radius:22px;font-weight:600;cursor:pointer}
+.aw-modes button:is(:hover,[aria-pressed=true]) {border-color:var(--an-accent);color:var(--an-accent);background:color-mix(in srgb,var(--an-panel),var(--an-accent) 10%)}
+.aw-pick label,.aw-share label {display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:1.4}
+.aw-pick label:not(.aw-prep) {flex:0 1 270px}
+.aw-pick select {flex:1 1 auto}
+.aw-pick input,.aw-share input[type=checkbox] {width:17px;height:17px;flex-shrink:0;accent-color:var(--an-accent)}
+.aw-share,.aw-authors article {border-radius:15px;background:var(--an-panel);padding:14px;border:1px solid var(--an-line)}
+.aw-share summary,.aw-authors summary {cursor:pointer;color:var(--an-accent);font-weight:650;font-size:14px}
+.aw-share textarea {width:100%;resize:vertical}
+.aw-share li,.aw-authors li {margin:5px 0;list-style:decimal inside;font-size:13px}
+.aw-authors h3 {font-weight:700;font-size:18px}
+.aw-info {flex-wrap:nowrap;gap:12px}
+.aw-info svg {flex-shrink:0;color:var(--an-accent)}
+.aw-info small {display:block;color:var(--an-muted);font-size:12px}
+.aw-authors .aw-row {margin:12px 0}
+.aw-share input:not([type=checkbox]) {flex:1}
+@container(max-width:500px){
+  .aw-panel .aw-play,.aw-pick label:not(.aw-prep) {flex:1 1 100%}
+  .aw-modes button {padding:8px 10px}
+  .aw-share label:has(select),.aw-share label:has(input:not([type=checkbox])) {flex-wrap:wrap}
+}
+.aw-road {display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13px}
+.aw-road input {width:17px;height:17px;accent-color:var(--an-accent)}
+.aw-road select {min-width:0;max-width:100%;border-radius:8px;padding:7px;background:var(--an-panel);color:var(--an-ink);border:1px solid var(--an-line)}
+.aw-road {flex-wrap:wrap;max-width:100%}
