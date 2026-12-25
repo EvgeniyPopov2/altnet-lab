@@ -27,7 +27,7 @@ export function useWaveBuffer(profile:Profile,next:QueueClip|undefined,verified:
     const pending=(async()=>{
       if(!queue||queue.profile!==profile||!await queue.sample(false)||!allowsWarmup(queue.snapshot()))throw Error();
       controller.signal.throwIfAborted();
-      return watchMovie(target,profile,controller.signal);
+      return watchMovie(target,profile,controller.signal,false);
     })();
     slot.current={cid:target,controller,pending};
     // Не повторяем фоновый запрос при каждом обновлении времени.

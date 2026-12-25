@@ -1,11 +1,11 @@
 import {beforeEach, expect, it, vi} from "vitest";
 import {filmVolume} from "./film";
 import {createSitePackage} from "./ipfsSitePackage";
-import {forgetMovie,pendingMovies,storeMovie,watchMovie,type MoviePlan} from "./movieLibrary";
+import {fetchMovie,forgetMovie,pendingMovies,storeMovie,watchMovie,type MoviePlan} from "./movieLibrary";
 
 const batch=vi.hoisted(()=>vi.fn());
 vi.mock("../nativeWorkspaceRecords",()=>({workspaceRecords:()=>({linuxSites:true,batch})}));
-beforeEach(()=>batch.mockReset().mockResolvedValue([true]));
+beforeEach(()=>{batch.mockReset().mockResolvedValue([true]);});
 
 const parts=await Promise.all(["a","bb"].map(s=>filmVolume(new Blob([s]),0)));
 const [first,second]=parts.map(p=>p.cid.toString());
@@ -30,6 +30,58 @@ it.each(["fast","anon"] as const)("плеер %s запрашивает толь
   ctrl.abort();
   await expect(file.read(0,1)).rejects.toThrow();
   expect(batch).toHaveBeenCalledTimes(2);
+});
+
+it("AltWave запрашивает обновление маршрутов только для нажатия, не для фоновой музыки",async()=>{
+  const {signal}=new AbortController();
+  batch.mockResolvedValue([index]);
+  await watchMovie(root,"anon",signal);
+  await watchMovie(root,"anon",signal,false);
+  await fetchMovie(root,"anon",signal,{limited:()=>true,before:async()=>{},retryBlock:async()=>{},received(){},verified(){}});
+  await watchMovie(root,"fast",signal);
+  await watchMovie(root,"fast",signal,false);
+  const [click,warm,download,fast,next]=batch.mock.calls.map(([, [row]])=>row);
+  expect(click.movieLink).toMatch(/^[a-f0-9]{32}$/);
+  expect(fast.mediaIndex).toBe(true);
+  for(const entry of [warm,download,next]){
+    expect(entry.movieLink).toBeUndefined();
+    expect(entry.mediaIndex).toBeUndefined();
+  }
+  expect(download.profile).toBe("anon");
+  expect(next.profile).toBe("fast");
+});
+
+const song=await createSitePackage("Трек",[{path:"index.html",title:"Трек",html:'<video src="alt-film:0:"></video>'}],
+  new Map([["index.html",[{...rows[0],height:0}]]]));
+
+it.each(["fast","anon"] as const)("скачивание %s разделяет запрос плеера и проверяет CID заново",async profile=>{
+  const ctrl=new AbortController();
+  const part=(await parts[0].car()).slice().buffer;
+  let finish!:(value:ArrayBuffer[])=>void;
+  const delayed=new Promise<ArrayBuffer[]>(resolve=>{finish=resolve;});
+  batch.mockResolvedValueOnce([song.car.slice().buffer]).mockReturnValueOnce(delayed);
+  const {musicStream,loadMedia}=await watchMovie(song.root,profile,ctrl.signal);
+  expect(musicStream).toBeDefined();
+  const read=loadMedia.film!.file(0,()=>true).read(0,1);
+  const transfer={musicStream,limited:()=>true,before:async()=>{},retryBlock:async()=>{},received(){},verified(){}};
+  const copy=await fetchMovie(song.root,profile,new AbortController().signal,transfer);
+  const save=copy.parts.get(first)!();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(batch).toHaveBeenCalledTimes(2);
+  finish([part]);
+  expect(await read).toEqual(new Uint8Array([97]));
+  expect(await save).toEqual(new Uint8Array(part));
+  expect(batch).toHaveBeenCalledTimes(2);
+  new Uint8Array(part).fill(0);
+  await expect(copy.parts.get(first)!()).rejects.toThrow();
+  expect(batch).toHaveBeenCalledTimes(2);
+
+  // Другой профиль и закрытый плеер не пользуются ответами этого сеанса.
+  batch.mockRejectedValue(Error());
+  await expect(fetchMovie(song.root,profile==="fast"?"anon":"fast",undefined,transfer)).rejects.toThrow();
+  ctrl.abort();
+  await expect(fetchMovie(song.root,profile,undefined,transfer)).rejects.toThrow();
+  expect(batch).toHaveBeenCalledTimes(4);
 });
 
 it("не принимает за видео сайт из подписанной подборки и чужую часть",async()=>{

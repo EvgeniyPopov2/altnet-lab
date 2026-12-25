@@ -121,7 +121,7 @@ def read():
         raise EOFError()
     return json.loads(raw)
 
-def begin_identity(browser,fixture):
+def begin_identity(browser,fixture,passphrase=password):
     return browser.script(ws['WINDOW']+r"""
       const s=Cu.Sandbox(Services.scriptSecurityManager.getSystemPrincipal(),{wantGlobalProperties:['crypto','TextEncoder','TextDecoder']});
       s.structuredClone=w.structuredClone.bind(w);
@@ -129,8 +129,8 @@ def begin_identity(browser,fixture):
       s.setTimeout=w.setTimeout.bind(w);s.clearTimeout=w.clearTimeout.bind(w);
       s.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
       w.__seedMail=Cu.evalInSandbox(arguments[0]+'\nMailFixture;',s,'1.8','resource://gre/modules/mail-fixture.js',1);
-      return w.__seedMail.begin();
-    """,fixture)
+      return w.__seedMail.begin(arguments[1]);
+    """,fixture,passphrase)
 
 def finish_identity(browser,peers,cid=None):
     return browser.script(ws['WINDOW']+"const seed=w.__seedMail;delete w.__seedMail;return seed.finish(arguments[0],arguments[1]);",peers,cid)

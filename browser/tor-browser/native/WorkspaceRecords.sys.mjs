@@ -2182,14 +2182,14 @@ async function fetchSite(msg, role, changes) {
            localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
       };
       check();
-      // При перезапуске список контактов доступен раньше их предложений.
-      // lookup проверяет локальные объявления, без отправки CID посторонним.
+      // По нажатию можно дождаться объявления, не передавая CID другим узлам.
+      const mediaIndex=role==="panel" && msg.data.gesture===true && changes[0].mediaIndex===true && !volume && !select;
       const until=Date.now()+16000;
       let request;
       for(let delay=250;;delay=Math.min(2000,delay*2)){
         request=await fastReplica(session,"lookup",{cid,select:range}).catch(()=>null);
         check();
-        if(request?.id || (!movie && offline===undefined) || session.active || Date.now()+delay>until)break;
+        if(request?.id || (!movie && offline===undefined && !mediaIndex) || session.active || Date.now()+delay>until)break;
         await new Promise(resolve=>setTimeout(resolve,delay));
         check();
       }

@@ -4,6 +4,8 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 const dir=mkdtempSync(join(tmpdir(),"altnet-film-"));
 const song=process.argv.includes("--song");
+const tone=song?Number(process.argv.find(arg=>arg.startsWith("--tone="))?.slice(7)??440):440;
+if(!Number.isInteger(tone)||tone<200||tone>2000)throw Error("Invalid test frequency");
 const short=process.argv.includes("--short-clip")||song;
 const feature=process.argv.includes("--feature");
 const duration=feature?96:short?6:process.argv.includes('--buffer')?44:20;
@@ -12,7 +14,7 @@ function movie(width,height,rate){
   try{
     execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
       "-nostdin","-loglevel","error",...(song?[]:["-f","lavfi","-i","testsrc2=size="+width+"x"+height+":rate="+(feature?2:24)+":duration="+duration]),
-      "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration="+duration,
+      "-f","lavfi","-i","sine=frequency="+tone+":sample_rate=48000:duration="+duration,
       ...(song?[]:["-c:v",process.argv.includes("--vp9")?"libvpx-vp9":"libvpx","-g","48","-threads","2","-b:v",rate+"k","-deadline","realtime"]),
       "-c:a","libopus","-b:a","40k","-metadata","title=source-only-metadata",
       "-metadata","comment=private-comment","-metadata:s:v:0","title=private-video","-metadata:s:a:0","title=private-sound",path

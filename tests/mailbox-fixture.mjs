@@ -2,8 +2,8 @@
 import {createAccount,invitation,lockAccount,sealAccountData,sealReputationData} from "../ui/altnet-ui/src/core/identity/account.ts";
 const password="mailbox-only-fixture-81";
 let own;
-export async function begin(){
-  own=await createAccount({password,name:"Север",callsign:"Полюс",deviceName:"Стенд"});
+export async function begin(passphrase=password){
+  own=await createAccount({password:passphrase,name:"Север",callsign:"Полюс",deviceName:"Стенд"});
   return {token:invitation(own.session,"anon"),issuer:own.session.personas.anon.id,device:own.session.deviceIds.anon};
 }
 export async function finish(peers,material=null){

@@ -1,0 +1,370 @@
+"""AltWave на одноразовых профилях. Приёмники получают только контакт и CID."""
+from pathlib import Path
+import array
+import json
+import os
+import re
+import runpy
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import traceback
+
+src = Path(__file__).parent
+mail = runpy.run_path(str(src/"ubuntu-mailbox-guest.py"))
+ws, click, wait = mail["ws"], mail["click"], mail["wait"]
+folder = Path.home()
+profile, mode, node = sys.argv[1:]
+assert profile in ("anon", "fast") and mode in ("online", "offline")
+assert folder == Path("/tmp/home") and folder.stat().st_uid == os.getuid() != 0
+assert re.fullmatch("node[123]", node) and socket.gethostname() == node
+assert not (folder/"finished").exists()
+os.umask(0o077)
+stage = "boot"
+
+
+def emit(event, **fields):
+    print(json.dumps(dict(event=event, **fields)), flush=True)
+
+
+def receive():
+    line = sys.stdin.readline(300000)
+    if not line:
+        raise EOFError()
+    return json.loads(line)
+
+
+def step(value):
+    global stage
+    stage = value
+
+
+def shown(selector):
+    return b.panel("return !!win.document.querySelector(args[0])?.getClientRects().length", selector)
+
+
+def diagnostic():
+    return b.panel("""return [...win.document.querySelectorAll('.aw-download small,.vh-page [role=alert],.tc-film [role=alert],[data-fast-store] [role=status]')].map(e=>e.innerText).join(' ').slice(0,170)""")
+
+def see(selector, timeout=30):
+    step(selector)
+    def visible():
+        if shown(selector):
+            return True
+        if selector.startswith("[data-video-player") and shown(".vh-page [role=alert]"):
+            raise RuntimeError(diagnostic())
+        return False
+    wait(visible, selector, timeout)
+
+
+def tap(selector):
+    see(selector)
+    target=selector.removesuffix(":enabled")
+    for attempt in range(3):
+        try:
+            click(b,target)
+            return
+        except (RuntimeError,AssertionError):
+            if attempt==2:
+                diag=b.panel("""
+                  const el=win.document.querySelector(args[0]);
+                  if(!el)return "missing";
+                  const r=el.getBoundingClientRect();
+                  const hit=win.document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+                  return [el.disabled,r.width,r.height,hit?.tagName,String(hit?.className).slice(0,40)];
+                """,target)
+                raise RuntimeError("hit "+str(diag))
+            time.sleep(.6)
+
+
+def route(section):
+    b.panel("win.location.hash='#section/'+args[0];return true;", section)
+
+
+def put(selector, value):
+    assert b.panel("""
+        const el=win.document.querySelector(args[0]);
+        const obj=el.tagName==='SELECT'?content.HTMLSelectElement:content.HTMLInputElement;
+        Object.getOwnPropertyDescriptor(obj.prototype,'value').set.call(el,args[1]);
+        for(const kind of ['input','change'])el.dispatchEvent(new content.Event(kind,Cu.cloneInto({bubbles:true},content)));
+        return el.value===args[1];
+    """, selector, value)
+
+
+def register_fast(password):
+    step("registration")
+    panel=runpy.run_path(str(src/"ubuntu-identity-guest.py"))["Panel"](b)
+    ident=panel.handle("register",dict(name="Гость "+node,callsign="Гость "+node,
+        fastName="Станция "+node,fastCallsign="Волна "+node,deviceName="Стенд",password=password))
+    step("export-route")
+    token=panel.handle("export",{})
+    emit("card",card={"token":token,"issuer":ident})
+    peers=receive()["peers"]
+    assert len({ident,*(p["issuer"] for p in peers)})==3
+    step("verify-route")
+    for p in peers:
+        assert panel.handle("trust",dict(token=p["token"],wrong=ident,expected=p["issuer"]))
+    return peers
+
+
+def prepare(password):
+    step("new-account")
+    assert b.panel("return (await win.altNetRecords.batch('altnet-account-v1',[{op:'read',key:'current'}]))[0]===null;")
+    card = mail["begin_identity"](b, (src/"mailbox-fixture.js").read_text(), password)
+    emit("card", card=card)
+    peers = receive()["peers"]
+    assert len(peers) == 2 and len({c["issuer"] for c in [card, *peers]}) == 3
+    row = mail["finish_identity"](b, peers)
+    assert b.panel("return (await win.altNetRecords.batch('altnet-account-v1',[{op:'put',key:'current',value:{expected:0,next:args[0]}}]))[0]===true;", row)
+    return peers
+
+
+def login(password):
+    step("login")
+    route("profile")
+    see("[data-identity-action=unlock]")
+    b.panel("win.document.querySelector('[data-identity-field=password]').value=args[0];return true;", password)
+    tap("[data-identity-action=unlock]")
+    see("[data-identity-action=lock]", 55)
+    assert b.panel("return (await win.altNetSecurity.read()).profile===args[0]", profile)
+    b.panel("""win.document.querySelector('button[title="Закрыть все"]')?.click();return true;""")
+    time.sleep(.5)
+
+
+def connect(peers):
+    if profile == "anon":
+        route("reputation")
+        see("[data-mail-peer]")
+        tap('.rep-item button[aria-label^="Поделиться"],[data-reputation-withdrawn] button')
+        for p in peers:
+            step("pair")
+            mail["select"](p["issuer"]+"/"+p["device"])
+            mail["action"]("auto", {})
+        step("onion")
+        last = None
+        deadline = time.monotonic()+300
+        while time.monotonic() < deadline:
+            status = mail["state"]()
+            state = (status["phase"], status["paired"])
+            if last != state:
+                emit("progress", phase=state[0], paired=state[1])
+                last = state
+            if state == ("listening", 2):
+                step("exchange-cards")
+                for p in peers:
+                    peer=p["issuer"]+"/"+p["device"]
+                    mail["select"](peer)
+                    mail["action"]("cards", {"peer":peer})
+                wait(lambda:b.panel("""
+                    const s=await win.altNetSecurity.mailStatus();
+                    return s?.peers?.filter(p=>p.cards&&p.cardReady).length===2;
+                """), "signed cards", 240)
+                return
+            time.sleep(2)
+        raise TimeoutError("Tor")
+    step("wait-contacts")
+    panel=runpy.run_path(str(src/"ubuntu-identity-guest.py"))["Panel"](b)
+    for p in peers:
+        wait(lambda:panel.handle("reputation_network_ready",{"contact":p["issuer"]}),"verified route",55)
+    see("[data-fast-store]")
+    b.panel("win.document.querySelector('[data-fast-store]').open=true;return true;")
+    see("[data-fast-contacts]")
+    for name, value in [("directory","/tmp/home"), ("quota","1"), ("reserve","0")]:
+        selector="[data-fast-"+name+"]"
+        tap(selector)
+        subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a"],check=True)
+        subprocess.run(["xdotool","type","--delay","28",value],check=True)
+        assert b.panel("return win.document.querySelector(args[0]).value===args[1]",selector,value)
+    tap("[data-fast-save]:enabled")
+    see("[data-fast-auto]:enabled")
+    if not b.panel("return win.document.querySelector('[data-fast-auto]').checked"):
+        tap("[data-fast-auto]")
+        tap("[data-fast-apply]:enabled")
+    see("[data-fast-traffic]")
+    b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
+
+
+def music():
+    route("music")
+    see('[data-media-section=music][data-video-hub='+profile+']')
+
+
+def publish():
+    if profile == "anon":
+        tap("[data-tor-copies]")
+        tap('[data-copy-preset="128"]')
+        tap("[data-copy-apply]")
+        wait(lambda: mail["replica_state"]()[0] == 128*1024**2, "quota", 20)
+        tap("dialog[open] [data-copy-close]")
+    music()
+    tap(".vh-page>header .vh-primary")
+    see("[data-film-files]")
+    step("prepare-audio")
+    raw = receive()["song"]
+    assert 5000 < len(raw) < 280000
+    put("[data-film-title]", "AltWave "+node+" "+profile)
+    assert b.panel("""
+        const el=win.document.querySelector("[data-film-files]"), dt=new content.DataTransfer();
+        const a=Uint8Array.from(atob(args[0]),x=>x.charCodeAt(0));
+        dt.items.add(new content.File(Cu.cloneInto([a],content),"music.webm",Cu.cloneInto({type:"audio/webm"},content)));
+        el.files=dt.files;
+        el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+        return el.files.length===1;
+    """, raw)
+    see("[data-film-encoding]")
+    put("[data-film-encoding]", "source")
+    tap("[data-film-prepare]:enabled")
+    see("[data-film-store]:enabled", 40)
+    cid = b.panel("return win.document.querySelector('[data-film-root]').textContent.slice(7)")
+    assert re.fullmatch("b[a-z2-7]{58}", cid)
+    tap("[data-film-store]")
+    see("[data-film-result=saved]", 90)
+    assert b.panel("""
+        const [u]=await win.altNetRecords.batch(args[0],Cu.cloneInto([{op:'status',key:''}],content));
+        return !!u.items?.some(r=>r.cid===args[1])&&(args[0]==="tor-replica-settings"||u.contacts?.automatic===true);
+    ""","tor-replica-settings" if profile=="anon" else "replica-settings",cid)
+    emit("published",cid=cid)
+
+
+def traffic():
+    # Нативные счётчики принадлежат именно выбранному сетевому сеансу.
+    info=b.panel("""
+        const call=async op=>(await win.altNetRecords.batch('media-storage',Cu.cloneInto([op],content)))[0];
+        const {ticket}=await call({op:"queue",key:""});
+        const {profile,incoming,outgoing}=await call({op:"traffic",key:"",value:{ticket}});
+        return [profile,incoming,outgoing];
+    """)
+    assert info[0]==profile
+    return info[1:]
+
+
+def download(cid):
+    music()
+    assert re.fullmatch("b[a-z2-7]{58}", cid)
+    step("check-empty")
+    assert b.panel("""
+        const [u]=await win.altNetRecords.batch(args[0],Cu.cloneInto([{op:'status',key:''}],content));
+        return !!u.items&&!u.items.some(r=>r.cid===args[1]);
+    ""","tor-replica-settings" if profile=="anon" else "replica-settings",cid)
+    tap("[data-video-link]")
+    see("[data-video-address]")
+    put("[data-video-address]", "ipfs://"+cid)
+    started = time.monotonic()
+    tap(".vh-page form button:enabled")
+    deck = '[data-video-player="'+cid+'"]'
+    see(deck, 120)
+    btn = deck+" .aw-download button"
+    see(btn)
+    assert b.panel("return !win.document.querySelector(args[0]).disabled", btn)
+    tap(btn)
+    step("saving")
+    def saved():
+        if shown(".aw-download small") and not shown(".aw-download button:disabled"):
+            note=diagnostic()
+            if "Доступно без сети" not in note:
+                raise RuntimeError(note)
+        return b.panel("""
+            const e=win.document.querySelector(args[0]);
+            return e?.disabled&&e.textContent==="Доступно офлайн";
+        """, btn)
+    wait(saved, "saved", 55)
+    elapsed=round(1000*(time.monotonic()-started))
+    step("traffic")
+    wait(lambda:min(traffic())>5000, "peer traffic", 45)
+    incoming,outgoing=traffic()
+    emit("saved",ms=elapsed,incoming=incoming,outgoing=outgoing)
+
+
+def play(cid, hz):
+    assert socket.if_nameindex()==[(1,"lo")]
+    music()
+    tap('[data-video-tab="Офлайн"]')
+    see(".aw-offrow")
+    assert b.panel("return win.document.querySelectorAll('.aw-offrow').length===1")
+    step("pcm")
+    assert os.environ["PULSE_SERVER"].endswith("/pa/socket") and os.environ["PULSE_SINK"]=="speakers"
+    target = folder/"signal"
+    with target.open("xb") as f:
+        proc=subprocess.Popen(["parec","--device=speakers.monitor","--latency-msec=40","--raw","--format=s16le","--channels=1","--rate=16000"],stdout=f,stderr=subprocess.DEVNULL)
+        try:
+            tap(".aw-authors .vh-primary")
+            deck = '[data-video-player="'+cid+'"]'
+            see(deck)
+            step("audio")
+            time.sleep(1.2)
+            if shown('.deck-main[aria-label="Воспроизвести"]'):
+                tap('.deck-main[aria-label="Воспроизвести"]')
+            wait(lambda:b.panel("return Number(win.document.querySelector('.deck-meter input')?.value)>=5.4;"),"playback position",20)
+            time.sleep(1.2)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=6)
+    pcm = array.array("h",target.read_bytes())
+    # Периоды на реальном выходе PulseAudio, без учёта тишины и краёв затухания.
+    frames=[]
+    for i in range(0,len(pcm)-1599,1600):
+        xs=pcm[i:i+1600]
+        if sum(v*v for v in xs)>1600*100**2:
+            frames.append(10*sum(a<=0<c for a,c in zip(xs,xs[1:])))
+    matches=sum(abs(v-hz)<=15 for v in frames)
+    if matches<48 or matches<len(frames)*.85:
+        raise RuntimeError("PCM "+str((matches,len(frames))))
+    emit("played", signalMs=100*matches, hz=hz, loopbackOnly=True)
+
+
+def main():
+    global b
+    key = folder/"fixture"
+    offline = mode=="offline"
+    if offline:
+        assert socket.if_nameindex()==[(1,"lo")] and not Path("/run/tor/socks").exists()
+    else:
+        with key.open("x") as f:
+            f.write(secrets.token_urlsafe(27))
+    pwd = key.read_text()
+    sound = folder/mode
+    sound.mkdir(mode=0o700)
+    env = mail["action"].__globals__
+    env["password"] = pwd
+    with ws["sound"](sound):
+        if not offline:
+            with ws["session"](folder, headless=False,require_tor_status=False) as b:
+                route("profile")
+                see('[data-identity-state=absent]')
+                if profile=="fast":
+                    tap(".an-profile-options button:last-child")
+                    see('[data-identity-profile=fast][data-identity-state=absent]')
+                    peers = register_fast(pwd)
+                else:
+                    peers = prepare(pwd)
+        step("start-client")
+        with ws["session"](folder, headless=False,require_tor_status=False) as b:
+            env["browser"]=b
+            login(pwd)
+            if offline:
+                play(**receive())
+            else:
+                connect(peers)
+                emit("ready")
+                publish()
+                download(receive()["cid"])
+                assert receive()=={"op":"close"}
+            step("lock")
+            mail["lock"]()
+    emit("closed")
+
+
+if __name__=="__main__":
+    try:
+        main()
+    except Exception as exc:
+        frames = [f.lineno for f in traceback.extract_tb(exc.__traceback__)]
+        details = str(exc)[:155] if isinstance(exc,RuntimeError) and stage in ("saving","audio") else ""
+        try:
+            details=b.panel("""return [...win.document.querySelectorAll('.aw-download small,.vh-page [role=alert],.tc-film [role=alert]')].map(e=>e.innerText).join(' ').slice(0,170)""")
+        except Exception:
+            pass
+        emit("failed",stage=stage,kind=type(exc).__name__,lines=frames,details=details,phase=mail["action"].__globals__["phase"])
+        sys.exit(1)

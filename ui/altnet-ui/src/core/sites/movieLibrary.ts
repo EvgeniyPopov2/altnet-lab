@@ -76,19 +76,26 @@ export async function makeMovie(title:string, files:File[], progress:Progress, s
   return {...index,title,tracks,parts};
 }
 
-export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:AbortSignal,transfer?:MovieTransfer):Promise<MoviePlan>{
+export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:AbortSignal,transfer?:MovieTransfer,interactive=true):Promise<MoviePlan>{
   const root=parseSiteRoot(address.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();
   const api=workspaceRecords();
   if(!api)throw Error("Откройте приложение AltNet.");
   signal?.throwIfAborted();
-  const movieLink=profile==="anon" && signal ? Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("") : undefined;
+  const musicStream=transfer?.musicStream;
+  if(musicStream && !musicStream.signal.aborted && musicStream.profile===profile && musicStream.root===root && transfer.ticket===undefined){
+    // Даже для уже открытого трека заново проверяем индекс по запрошенному CID.
+    return fromIndex(root,profile,musicStream.index.slice().buffer,transfer);
+  }
+  // Обновление объявлений требует непосредственного нажатия. При докачке и
+  // предзагрузке читаем только из уже разрешённых источников текущего профиля.
+  const movieLink=profile==="anon" && signal && interactive && !transfer ? Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("") : undefined;
   const cancel=()=>{
     if(movieLink)void api.batch("site-transport",[{op:"cancel",key:movieLink}]).catch(()=>{});
   };
   signal?.addEventListener("abort",cancel,{once:true});
   let raw:unknown;
   try {
-    [raw]=await api.batch("site-transport",[{cid:root,profile,movieLink}]);
+    [raw]=await api.batch("site-transport",[{cid:root,profile,movieLink,...(profile==="fast"&&interactive&&!transfer?{mediaIndex:true}:{})}]);
     signal?.throwIfAborted();
   } catch {
     signal?.throwIfAborted();
@@ -101,19 +108,43 @@ export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:A
 }
 
 /** По нажатию зрителя. HTML публикации не передаётся плееру раздела «Видео». */
-export async function watchMovie(address:string,profile:PrivacyProfile,signal:AbortSignal){
-  const plan=await fetchMovie(address,profile,signal);
+export async function watchMovie(address:string,profile:PrivacyProfile,signal:AbortSignal,interactive=true){
+  const plan=await fetchMovie(address,profile,signal,undefined,interactive);
+  // Удерживаем только последний ответ плеера (до двух блоков), включая
+  // запрос в полёте. При закрытии трека ссылку на ответ сразу отпускаем.
+  let recent:{volume:string;ids:string[];pending:Promise<ArrayBuffer>}|undefined;
+  const audio=plan.tracks.length===1 && plan.tracks[0].height===0;
+  if(audio)signal.addEventListener("abort",()=>{recent=undefined;},{once:true});
+  const musicStream:MusicStream|undefined=audio?{
+    root:plan.root,profile,signal,index:plan.car,
+    block(volume,id){
+      if(!signal.aborted && recent?.volume===volume && recent.ids.includes(id))return recent.pending;
+    }
+  }:undefined;
   return watchPlan(plan,signal,async(select,media)=>{
     const api=workspaceRecords();
     if(!api)throw Error();
-    const [part]=await api.batch("site-transport",[{cid:plan.root,profile,select,...media}]);
-    if(!(part instanceof ArrayBuffer))throw Error();
-    return new Uint8Array(part);
-  });
+    signal.throwIfAborted();
+    const pending=api.batch("site-transport",[{cid:plan.root,profile,select,...media}]).then(([part])=>{
+      if(!(part instanceof ArrayBuffer))throw Error();
+      return part;
+    });
+    if(musicStream)recent={volume:media.volume,ids:select,pending};
+    try{return new Uint8Array(await pending);}
+    catch(error){
+      if(recent?.pending===pending)recent=undefined;
+      throw error;
+    }
+  },musicStream);
 }
 
+export type MusicStream={
+  root:string;profile:PrivacyProfile;signal:AbortSignal;index:Uint8Array;
+  block:(volume:string,id:string)=>Promise<ArrayBuffer>|undefined;
+};
+
 export async function watchPlan(plan:Pick<MoviePlan,"root"|"title"|"tracks"|"car">,signal:AbortSignal,
-  volume:(select:string[],part:import("./film").PartRequest)=>Promise<Uint8Array>){
+  volume:(select:string[],part:import("./film").PartRequest)=>Promise<Uint8Array>,musicStream?:MusicStream){
   const {openSitePage}=await import("./ipfsSitePackage");
   const {loadMedia}=await openSitePage(plan.root,"index.html",async(select,media)=>{
     signal.throwIfAborted();
@@ -125,10 +156,11 @@ export async function watchPlan(plan:Pick<MoviePlan,"root"|"title"|"tracks"|"car
   });
   signal.throwIfAborted();
   if(!loadMedia?.film || loadMedia.film.id!==0)throw Error();
-  return {cid:plan.root,title:plan.title,loadMedia,duration:plan.tracks[0].duration,levels:plan.tracks.map(t=>t.height)};
+  return {cid:plan.root,title:plan.title,loadMedia,musicStream,duration:plan.tracks[0].duration,levels:plan.tracks.map(t=>t.height)};
 }
 
 export type MovieTransfer={
+  musicStream?:MusicStream;
   ticket?:number;
   limited:()=>boolean;
   before:(bytes:number)=>Promise<void>;
@@ -146,6 +178,12 @@ async function fromIndex(root:string,profile:PrivacyProfile,raw:ArrayBuffer,tran
   for(const t of tracks)for(const [n,link] of t.parts.entries()){
     const volume=link.toString(), size=Math.min(VOLUME,t.size-n*VOLUME);
     const read=async(select?:string[])=>{
+      const source=transfer?.musicStream;
+      if(select?.length===1 && transfer?.ticket===undefined && source?.root===root &&
+          source.profile===profile && !source.signal.aborted){
+        const cached=source.block(volume,select[0]);
+        if(cached)return cached;
+      }
       const [data]=await api.batch("site-transport",[{cid:root,profile,volume,proof,
         ...(select?{select}:{}),...(transfer?.ticket!==undefined?{queueTicket:transfer.ticket}:{})}]);
       if(!(data instanceof ArrayBuffer))throw Error("Часть недоступна.");

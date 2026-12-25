@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {useDownloads} from "../components/downloadContext";
 import {accountService,type Profile} from "../core/identity/accountService";
+import type {MusicStream} from "../core/sites/movieLibrary";
 import {TrafficGate,type DownloadQueue} from "../core/sites/downloadQueue";
 import {effectiveLimit,resourcePause} from "../core/sites/networkPlan";
 import {removeMusic,savedMusic,saveMusic,type SavedSong} from "../core/sites/offlineMusic";
@@ -14,7 +15,7 @@ function allowed(q:DownloadQueue,signal:AbortSignal){
 }
 export const size=(n:number)=>n<1024**2?Math.ceil(n/1024)+" КиБ":Number((n/1024**2).toFixed(1)).toLocaleString("ru")+" МиБ";
 
-export function useOfflineMusic(profile:Profile,owner:string,cover:(cid:string)=>string|undefined,eligible:(c:QueueClip)=>boolean){
+export function useOfflineMusic(profile:Profile,owner:string,cover:(cid:string)=>string|undefined,eligible:(c:QueueClip)=>boolean,musicStream?:MusicStream){
   const [rows,list]=useState<SavedSong[]>([]),[busy,set]=useState(""),[note,tell]=useState("");
   const ref=useRef<AbortController|null>(null);
   const {queue}=useDownloads();
@@ -51,7 +52,7 @@ export function useOfflineMusic(profile:Profile,owner:string,cover:(cid:string)=
           const label="Скачиваем "+(count+1)+" из "+files.length;
           set(label);
           await saveMusic(vault,c.cid,signal,{
-            limited:()=>true,
+            musicStream,limited:()=>true,
             before:async bytes=>{
               if(!eligible(c))throw Error("blocked");
               allowed(queue,signal);await gate.charge(bytes,signal);allowed(queue,signal);

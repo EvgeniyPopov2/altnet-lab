@@ -205,6 +205,28 @@ test("control frames reject oversized lengths, unexpected binary and truncated r
   }
 });
 
+for(const cancel of [true,false]){
+  test(cancel?"AltWave прекращает ожидание при смене профиля":"AltWave ждёт первое объявление Yggdrasil без обращения к шлюзу",async()=>{
+    const h=host(),lookups=[];
+    h.ctx.ask=async(_,op,{cid})=>{
+      lookups.push([op,cid]);
+      return lookups.length===1 ? {} : {id:"1".repeat(32)};
+    };
+    h.run("fastReplica=ask; readFastCopy=async()=>new ArrayBuffer(4);");
+    const cid="b"+"a".repeat(58);
+    const pending=h.send({profile:"fast",cid,mediaIndex:true},h.panel,{bucket:"site-transport"});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(lookups,[["lookup",cid]]);
+    if(cancel)h.run("profile='anon'");
+    h.watch();
+    const result=await pending;
+    assert.equal(result.ok,!cancel);
+    assert.equal(lookups.length,cancel?1:2);
+    assert.equal(h.run("reads"),0);
+    assert.equal(h.commands.length,0);
+  });
+}
+
 test("only the requesting panel may wait for a fresh movie link or cancel its pending read",async()=>{
   const h=host();
   const cid="b"+"a".repeat(58),query={cid,profile:"anon",movieLink:key};

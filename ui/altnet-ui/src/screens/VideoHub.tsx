@@ -214,7 +214,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   }
   const coverFor=(cid:string)=>albumCover(cid,shelf?.playlists,sources.filter(s=>
     !marks.some(m=>m.id===s.id&&m.mark!=="trusted")&&s.issued>Date.now()-259200000));
-  const library=useOfflineMusic(profile,owner.id,coverFor,recheck);
+  const library=useOfflineMusic(profile,owner.id,coverFor,recheck,playing?.musicStream);
   const download=(tracks:QueueClip[])=>workspaceRecords()?.linuxSites?<DownloadMusic library={library} tracks={tracks}/>:null;
   const buffer=useWaveBuffer(profile,upcoming&&library.has(upcoming.cid)?undefined:upcoming,eligible);
   const retryWave=useMediaEvent((clip:QueueClip)=>{
@@ -271,7 +271,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     top.current?.scrollIntoView({block:"start"});
     try{
       const film=offline?await playOffline(await accountService.offlineMusic(profile,owner.id),cid,controller.signal):
-        await (ready?.pending.catch(()=>watchMovie(cid,profile,controller.signal))??watchMovie(cid,profile,controller.signal));
+        await (ready?.pending.catch(()=>watchMovie(cid,profile,controller.signal,false))??watchMovie(cid,profile,controller.signal,!keep));
       if(controller.signal.aborted)return;
       if(next&&!recheck(next.items[next.index])){deny();return;}
       const at=resumeAt(shelf?.history.find(c=>c.cid===film.cid));
