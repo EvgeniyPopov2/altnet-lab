@@ -1,0 +1,144 @@
+import {useEffect,useRef,useState,type ReactNode} from "react";
+import {Clapperboard,ImagePlus,Play,Radio,Trash2} from "lucide-react";
+import {accountService,type Profile,type ProfileView} from "../core/identity/accountService";
+import {libraryCapacity,makePoster,posterHeight,posterPixels,posterWidth,type VideoDetails} from "../core/communities/videoEditions";
+import type {NetworkView} from "../core/communities/catalogue";
+import type {Clip,Shelf} from "../core/sites/movieShelf";
+import {parseSiteRoot} from "../core/sites/siteCid";
+import {videoGenres} from "../core/communities/waveList";
+import MovieCover from "./MovieCover";
+
+type Props={profile:Profile;owner:ProfileView;view:NetworkView;data:Shelf};
+export function VideoPoster({cover,cid}:{cover?:string;cid:string}){
+  const ref=useRef<HTMLCanvasElement>(null);
+  useEffect(()=>{
+    if(!cover||!ref.current)return;
+    const raw=posterPixels(cover),ctx=ref.current.getContext("2d")!;
+    const img=ctx.createImageData(posterWidth,posterHeight);
+    for(let i=0;i<posterWidth*posterHeight;i++){
+      const colour=(raw[48+(i>>1)]>>((i&1)*4))&15;
+      img.data.set(raw.subarray(colour*3,colour*3+3),4*i);
+      img.data[4*i+3]=255;
+    }
+    ctx.putImageData(img,0,0);
+  },[cover]);
+  return cover?<canvas aria-hidden="true" ref={ref} className="vc-poster" width={posterWidth} height={posterHeight}/>:<MovieCover cid={cid}/>;
+}
+function address(input:string){
+  try{return parseSiteRoot(input.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();}
+  catch{return "";}
+}
+export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
+  const form=useRef<HTMLDetailsElement>(null);
+  const old=view.library?.find(v=>v.cid===clip.cid);
+  const [stamp,version]=useState(old?.issued??view.withdrawn?.[clip.cid]??0);
+  const [alias,name]=useState(old?.alias??view.channel?.alias??view.own?.alias??"");
+  const [title,rename]=useState(old?.video.title??clip.title.slice(0,80));
+  const [description,describe]=useState(old?.video.description??"");
+  const [genre,choose]=useState(old?.video.genre??"");
+  const [cover,paint]=useState(old?.video.cover);
+  const [trailer,pick]=useState(old?.video.trailer??"");
+  const ep=old?.video.episode;
+  const [episodic,toggle]=useState(!!ep),[series,setSeries]=useState(ep?.name??"");
+  const [season,setSeason]=useState(String(ep?.season??1)),[number,setNumber]=useState(String(ep?.number??1));
+  const [renew,extend]=useState(!!old?.renewUntil&&old.renewUntil>Date.now());
+  const [busy,wait]=useState(false),[note,tell]=useState(""),[remove,confirm]=useState(false);
+  const sample=address(trailer);
+  const badTrailer=!!trailer.trim()&&(!sample||sample===clip.cid);
+  const valid=!!alias.trim()&&!!title.trim()&&!badTrailer&&(!episodic||!!series.trim()&&
+    Number.isInteger(+season)&&+season>0&&+season<=99&&Number.isInteger(+number)&&+number>0&&+number<=999);
+  const choices=[...new Map([...data.history,...data.saved].filter(i=>i.kind!=="music"&&i.cid!==clip.cid).map(c=>[c.cid,c])).values()];
+  async function poster(file:File){
+    wait(true);tell("");
+    try{paint(await makePoster(file));}
+    catch{tell("Обложка не прошла проверку. Выберите другое изображение PNG или JPEG.");}
+    finally{wait(false);}
+  }
+  async function submit(withdraw:boolean){
+    if(busy||(!withdraw&&!valid))return;
+    if(withdraw&&!remove){confirm(true);return;}
+    wait(true);tell("");
+    const video:VideoDetails|null=withdraw?null:{
+      title:title.trim(),description:description.trim(),genre,short:clip.kind==="short",
+      ...(sample?{trailer:sample}:{}),...(cover?{cover}:{}),
+      ...(episodic?{episode:{name:series.trim(),season:+season,number:+number}}:{})
+    };
+    try{
+      const result=await accountService.discovery(profile,owner.id,{op:"video",cid:clip.cid,issued:stamp,video,alias:alias.trim(),renew});
+      version(result.view.library?.find(f=>f.cid===clip.cid)?.issued??result.view.withdrawn?.[clip.cid]??0);
+      confirm(false);
+      tell(withdraw?"Выпуск снят. Отзыв уйдёт при следующем обмене.":result.view.links.length?
+        "Выпуск подписан. Он появится у участников после обмена.":"Выпуск подписан. Для отправки настройте обмен каталогом в «Путешествиях».");
+    }catch(error){
+      const reason=error instanceof Error?error.message:"";
+      tell(/^(Этот номер|Выпуск уже|Сократите|Нет свободных|Проверьте поле|Проверьте отметки)/.test(reason)?reason:
+        "Не удалось изменить канал. Проверьте поля, доступность профиля и свободное место. Ссылки и управляющие символы в тексте запрещены.");
+    }finally{wait(false);}
+  }
+  if(!owner.primary)return <p>Публиковать видео можно с основного устройства.</p>;
+  return <details className="vc-form" ref={form} data-video-publish onToggle={()=>{if(!form.current?.open)confirm(false);}}>
+    <summary><Clapperboard size={17}/>{old?"Изменить выпуск":"Добавить в видеоканал"}</summary>
+    <div className="vc-editor">
+      <fieldset disabled={busy}>
+        <label>Псевдоним канала<input data-video-alias autoComplete="off" maxLength={32} value={alias} onChange={e=>name(e.target.value)}/></label>
+        <label>Название выпуска<input maxLength={80} value={title} onChange={e=>rename(e.target.value)}/></label>
+        <label>Описание<textarea data-video-description rows={3} maxLength={360} placeholder="О чём эта история?" value={description}
+          onChange={e=>describe(e.target.value.replace(/[\r\n]+/g," "))}/></label>
+        <label>Жанр<select value={genre} onChange={e=>choose(e.target.value)}><option value="">Не указан</option>
+          {Object.entries(videoGenres).map(([id,t])=><option key={id} value={id}>{t}</option>)}</select></label>
+        <label className="vc-check"><input type="checkbox" checked={episodic} onChange={e=>toggle(e.target.checked)}/>Эпизод сериала</label>
+        {episodic&&<div className="vc-episode">
+          <label>Сериал<input value={series} maxLength={32} onChange={e=>setSeries(e.target.value)}/></label>
+          <label>Сезон<input type="number" min={1} max={99} value={season} onChange={e=>setSeason(e.target.value)}/></label>
+          <label>Серия<input type="number" min={1} max={999} value={number} onChange={e=>setNumber(e.target.value)}/></label>
+        </div>}
+      </fieldset>
+      <fieldset disabled={busy}>
+        <div className="vc-preview"><VideoPoster cid={clip.cid} cover={cover}/><bdi>{title}</bdi></div>
+        <label><span><ImagePlus size={16}/> Обложка · 16∶9</span>
+          <input type="file" accept="image/png,image/jpeg" aria-label="Обложка выпуска" onChange={e=>{
+            const file=e.target.files?.[0];e.target.value="";if(file)void poster(file);
+          }}/></label>
+        {cover&&<button className="vh-action" onClick={()=>paint(undefined)}>Убрать обложку</button>}
+        <label>Трейлер в AltNet<input placeholder="CID или ipfs://…" autoComplete="off" spellCheck={false} value={trailer} maxLength={160} onChange={e=>pick(e.target.value)}/></label>
+        {!!choices.length&&<select aria-label="Трейлер из видеотеки" value={choices.some(v=>v.cid===sample)?sample:""} onChange={e=>pick(e.target.value)}>
+          <option value="">Из истории и сохранённых</option>{choices.map(v=><option key={v.cid} value={v.cid}>{v.title}</option>)}</select>}
+        {badTrailer&&<small role="alert">Укажите другую видеозапись AltNet. Внешние ссылки запрещены.</small>}
+      </fieldset>
+    </div>
+    <p>Выпуск и ссылка на трейлер открыты для сети на 3 дня. Псевдоним, обложка и описание будут видны за пределами контактов. Подпись общая с каталогом и комментариями этого профиля. У участников могут остаться копии.</p>
+    <label className="vc-check"><input type="checkbox" checked={renew} onChange={e=>extend(e.target.checked)}/>Разрешить продление до 30 дней при открытом профиле</label>
+    <div className="vh-row">
+      <button className="vh-action vh-primary" data-video-submit disabled={busy||!valid||remove} onClick={()=>void submit(false)}>{old?"Сохранить выпуск":"Опубликовать выпуск"}</button>
+      {old&&<button className="vh-action" disabled={busy} onClick={()=>void submit(true)}><Trash2 size={15}/>{remove?"Подтвердить снятие":"Снять выпуск"}</button>}
+      {remove&&<button className="vh-action" onClick={()=>confirm(false)}>Отмена</button>}
+    </div>
+    {note&&<p role="status">{note}</p>}
+  </details>;
+}
+export function MyVideos({query,open,download,...props}:Props&{query:string;open:(cid:string)=>void;download:(items:Clip[])=>ReactNode}){
+  const rows=props.view.library??[];
+  const reserved=Object.keys(props.view.withdrawn??{}).length;
+  const items=rows.filter(r=>[r.video.title,r.video.episode?.name,r.video.description,r.cid].join(" ").toLocaleLowerCase("ru").includes(query));
+  return <section className="vc" aria-label="Мои выпуски">
+    <div className="vc-head"><Radio size={26}/><div>
+      <small>ВИДЕОКАНАЛ · {rows.length} из {libraryCapacity}</small><h2>{props.view.channel?.alias??"Мои выпуски"}</h2>
+      {reserved>0&&<p>Зарезервировано под отзывы · {reserved}. Свободно мест · {libraryCapacity-rows.length-reserved}. Место освободится не позднее чем через три дня.</p>}
+      <p>Откройте видео и выберите «Добавить в видеоканал». Выпуски хранятся отдельно от трёх избранных материалов визитки.</p>
+      <p>{props.view.links.length?"Обмен включён · устройств "+props.view.links.length:"Для передачи выберите устройство в «Путешествиях» → «Публикации» → «Обмен каталогом»."}</p>
+    </div></div>
+    {!items.length&&<p>{query?"Ничего не найдено.":"Начните с кнопки «Добавить медиа» или откройте запись по ссылке."}</p>}
+    {items.map(row=>{
+      const v=row.video,ep=v.episode,clip:Clip={cid:row.cid,title:v.title,kind:v.short?"short":"film"};
+      const until=row.issued+259200000;
+      return <article className="vc-owned" key={row.cid} data-owned-video={row.cid}>
+        <div className="vc-preview"><VideoPoster cid={row.cid} cover={v.cover}/></div>
+        <div><small>{until>Date.now()?"В каталоге до "+new Date(until).toLocaleString("ru-RU"):"Публикация истекла"}{row.renewUntil&&row.renewUntil>Date.now()?" · продление до "+new Date(row.renewUntil).toLocaleDateString("ru-RU"):""}</small>
+          <h3 dir="auto">{ep&&ep.name+" · "+ep.season+"×"+ep.number+" · "}{v.title}</h3>
+          <p dir="auto">{v.description}</p><div className="vh-row"><button className="vh-action" onClick={()=>open(row.cid)}><Play size={15}/>Смотреть</button>{download([clip])}</div>
+        </div>
+        <PublishVideo {...props} clip={clip}/>
+      </article>;
+    })}
+  </section>;
+}

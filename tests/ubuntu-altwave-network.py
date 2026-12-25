@@ -237,6 +237,7 @@ def publish(index=0):
         return !!u.items?.some(r=>r.cid===args[1])&&(args[0]==="tor-replica-settings"||u.contacts?.automatic===true);
     ""","tor-replica-settings" if profile=="anon" else "replica-settings",cid)
     emit("published",cid=cid)
+    return cid
 
 
 def traffic():
@@ -261,8 +262,7 @@ def check_remote(cid):
     ""","tor-replica-settings" if profile=="anon" else "replica-settings",cid)
 
 
-def open_remote(cid):
-    check_remote(cid)
+def open_link(cid):
     tap("[data-video-link]")
     see("[data-video-address]")
     put("[data-video-address]", "ipfs://"+cid)
@@ -273,8 +273,72 @@ def open_remote(cid):
     return deck,started
 
 
-def watch_video(cid,hz):
-    deck,started=open_remote(cid)
+def open_remote(cid):
+    check_remote(cid)
+    return open_link(cid)
+
+
+def channel_exchange(own,cid):
+    # Отдельные одноразовые профили. Адрес получателя и файл не передаются в форму поиска.
+    deck,_=open_link(own)
+    pause=deck+' .deck-main[aria-label="Пауза"]'
+    if shown(pause):
+        tap(pause)
+    form=deck+" [data-video-publish]"
+    tap(form+" summary")
+    see(form+" [data-video-alias]")
+    put(form+" [data-video-alias]","Канал "+node)
+    put(form+" [data-video-description]","Премьера "+own[-8:])
+    tap(form+" [data-video-submit]:enabled")
+    see(form+" [role=status]")
+    assert b.panel("return win.document.querySelector(args[0]).innerText.startsWith('Выпуск подписан')",form+" [role=status]")
+    tap(form+" summary")
+    tap("[data-video-close]")
+    route("explore")
+    tap('[data-tr-tab="network"]')
+    if not shown("[data-network-settings]"):
+        tap(".ds-count button")
+    select='[data-network-settings] select[aria-label="Устройство для каталога"]'
+    see(select)
+    peers=b.panel("return Array.from(win.document.querySelector(args[0]).options,o=>o.value).filter(Boolean)",select)
+    assert len(set(peers))==len(peers)==2
+    for p in peers:
+        see(select+":enabled")
+        put(select,p)
+        tap("[data-network-settings]>div:first-child .tr-choices button:first-child:enabled")
+        consent="[data-network-settings]>div:first-child .tr-choices .tr-play:enabled"
+        see(consent)
+        assert b.panel("return win.document.querySelector(args[0]).textContent",consent)=="Разрешить обмен"
+        if profile=="anon":
+            # Подтверждение в нативном окне Gecko паролем одноразового профиля стенда.
+            mail["action"]("directory",{},selector=consent)
+        else:
+            tap(consent)
+        step("catalog-consent")
+        wait(lambda:b.panel("return win.document.querySelector(args[0]).selectedOptions[0]?.textContent.startsWith('✓')",select),
+             "catalog-consent",55)
+    emit("progress",phase="channel-published",paired=len(peers))
+    check_remote(cid)
+    tap('[data-video-tab="Фильмы"]')
+    entry='[data-video-entry="'+cid+'"]'
+    since=time.monotonic()
+    see(entry+" .vc-synopsis",200)
+    assert b.panel("return win.document.querySelector(args[0]).textContent",entry+" .vc-synopsis")=="Премьера "+cid[-8:]
+    delay=round((time.monotonic()-since)*1000)
+    emit("progress",phase="channel-received",paired=len(peers))
+    started=time.monotonic()
+    tap(entry+" [data-video-open]")
+    deck='[data-video-player="'+cid+'"]'
+    see(deck,120)
+    return deck,started,delay
+
+
+def watch_video(cid,hz,own=None):
+    if own:
+        deck,started,channel_ms=channel_exchange(own,cid)
+    else:
+        deck,started=open_remote(cid)
+        channel_ms=None
     start_if_paused()
     def state():
         return b.panel("""
@@ -326,7 +390,7 @@ def watch_video(cid,hz):
     pressed=time.monotonic()
     wait(saved_video,"video copy",160)
     assert b.panel("return win.document.querySelector(args[0]).textContent",btn)=="Доступно офлайн"
-    emit("played",ms=start_ms,until=at,seen=seen,maxStepMs=round(worst*1000),height=height,
+    emit("played",channelMs=channel_ms,ms=start_ms,until=at,seen=seen,maxStepMs=round(worst*1000),height=height,
          liveAudio=silence(frames),silentWindowsMs=[i*100 for i,v in enumerate(frames) if not v][:30],
          signalMs=heard*100,incoming=incoming,outgoing=outgoing)
 
@@ -613,10 +677,10 @@ def main():
                 connect(peers)
                 emit("ready")
                 for i in range(3 if album else 1):
-                    publish(i)
+                    own=publish(i)
                 request=receive()
                 if cinema:
-                    watch_video(request["cid"],request["hz"])
+                    watch_video(request["cid"],request["hz"],own if request.get("channels") else None)
                 elif album:
                     download_album(request["cid"],request["hz"],request["shared"])
                 else:

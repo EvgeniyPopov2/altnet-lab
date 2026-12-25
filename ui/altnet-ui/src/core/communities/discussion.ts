@@ -1,3 +1,4 @@
+import {visibleVideo} from "./videoEditions";
 import {boundedText,digest,fields,fingerprint,keypair,random,readUnverified,requireValue,sign,verify} from "../identity/accountCrypto";
 import type {Profile} from "../identity/accountRoster";
 import type {ReputationEntry} from "../identity/reputation";
@@ -25,6 +26,7 @@ export function visibleRoots(state:Index,marks:ReputationEntry[],now:number){
     if(items.some(i=>hidden.has(i.cid)))continue;
     for(const item of items)roots.add(item.cid);
   }
+  for(const row of state.films??[])if(visibleVideo(row,marks,now))roots.add(row.body.cid);
   return roots;
 }
 async function inspect(token:string,profile:Profile,via:string,now:number):Promise<NoteRow>{

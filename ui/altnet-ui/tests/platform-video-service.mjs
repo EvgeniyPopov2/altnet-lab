@@ -50,14 +50,16 @@ await testPages(async({p,url,click,btn,width})=>{
       const store=new Map();
       for(const [key,read] of plan.parts)store.set(key,(await read()).slice().buffer);
       const firstPart=[...store.keys()][0];
+      window.preview=false;
       window.stats={start:0,other:0,roots:0,invalid:0};
-      window.testRecords.batch=async(bucket,[{cid,volume,profile,select}])=>{
+      window.testRecords.batch=async(bucket,[{cid,volume,profile,select,op,key}])=>{
+        if(bucket==="site-transport"&&op==="cancel"&&key)return [true];
         if(bucket==="media-storage")return [window.queueStatus()];
         if(bucket!=="site-transport"||profile!=="anon"||cid!==plan.root||
-          (volume&&(!store.has(volume)||select?.length!==1))){window.stats.invalid++;throw Error("Некорректный запрос");}
+          (volume&&(!store.has(volume)||!(select?.length===1||window.preview&&select?.length===2)))){window.stats.invalid++;window.stats.problem={bucket,profile,op,correct:cid===plan.root,stored:store.has(volume),length:select?.length};throw Error("Некорректный запрос");}
         if(!volume){window.stats.roots++;return [plan.car.slice().buffer];}
         if(volume===firstPart)window.stats.start++;
-        else if(++window.stats.other&&first)throw Error("Разрыв после первого тома");
+        else if(++window.stats.other&&first&&!window.preview)throw Error("Разрыв после первого тома");
         return [await mergeVolumes([store.get(volume)],volume,select)];
       };
       if(first){
@@ -75,6 +77,21 @@ await testPages(async({p,url,click,btn,width})=>{
         const send=prepareBatch(publisher,to,"c123456789012345",[]);
         if(!await receiveIndex(dest,"anon",src,send.packet))throw Error("Нет обновления");
         send.accept();
+        const {publishVideo}=await import("/src/core/communities/videoEditions.ts");
+        const {compressPalette}=await import("/src/core/communities/album.ts");
+        const pixels=new Uint8ClampedArray(48*27*4);
+        for(let i=0;i<48*27;i++)pixels.set([10+i%48*4,50+Math.floor(i/48)*6,150,255],i*4);
+        const cover=compressPalette(pixels,48*27);
+        for(const [i,title] of ["Старт","Эхо","Сигнал","Отклик"].entries()){
+          const cid=(await makeMovie(title,[file],()=>{},new AbortController().signal)).root;
+          sessionStorage.setItem("testPreview",cid);
+          await publishVideo(publisher,"anon",{op:"video",alias:"Орбита",cid,issued:0,video:{
+            title,description:"Космическая экспедиция",genre:"science",short:false,cover,trailer:plan.root,
+            episode:{name:"Маяк",season:1+(i>>1),number:1+i%2}}},[]);
+        }
+        const update=prepareBatch(publisher,to,"c123456789012345",[]);
+        if(!await receiveIndex(dest,"anon",src,update.packet))throw Error("Нет подписанных выпусков");
+        update.accept();
         if(!(await networkView(dest,[])).sources[0]?.items?.length)throw Error("Нет источника");
         a.discovery=async(mode,id,command)=>{
           if(mode!=="anon")throw Error("Смешение профилей");
@@ -108,7 +125,27 @@ await testPages(async({p,url,click,btn,width})=>{
   assert.equal(await p.locator("[data-video-entry]").count(),1);
   await tab("Сериалы");
   await entry.waitFor();
-  assert.deepEqual(await p.locator("[data-video-series] .vh-open b").allTextContents(),["Берег","Море"]);
+  assert.deepEqual(await p.locator("[data-video-series]").filter({hasText:"Ветер"}).locator(".vh-open b").allTextContents(),["Берег","Море"]);
+  const lighthouse=p.locator("[data-video-series]").filter({hasText:"Маяк"});
+  assert.equal(await lighthouse.locator("[data-video-entry]").count(),4);
+  await lighthouse.getByLabel("Сезон · Маяк").selectOption("2");
+  assert.deepEqual(await lighthouse.locator(".vh-open b").allTextContents(),["Сигнал","Отклик"]);
+  assert.equal(await lighthouse.locator("canvas").count(),2);
+  await lighthouse.getByText("Космическая экспедиция").first().scrollIntoViewIfNeeded();
+  await screenshot("seasons");
+  await lighthouse.getByLabel("Сезон · Маяк").selectOption("1");
+  await p.evaluate(()=>{window.preview=true;});
+  await lighthouse.locator(".vc-trailer").first().click();
+  await p.locator('[data-video-player="'+cid+'"]').waitFor();
+  await p.locator('.deck-main[aria-label="Пауза"]').waitFor();
+  await p.frameLocator(".cinema-deck iframe").locator("video").evaluate(v=>new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error("Нет движения трейлера "+JSON.stringify([v.currentTime,v.paused,v.readyState,v.videoHeight,v.error?.code]))),15000);
+    v.addEventListener("timeupdate",()=>{if(v.currentTime>.2&&v.videoHeight===720){clearTimeout(timer);resolve();}});
+  }));
+  await p.locator("[data-video-close]").click();
+  await tab("Сериалы");
+  await p.evaluate(()=>{window.preview=false;window.stats.other=0;});
+  await entry.scrollIntoViewIfNeeded();
   await screenshot("series");
   await p.locator(".vc-options summary").click();
   await p.getByLabel("Разрешить обмен комментариями").check();
@@ -126,11 +163,15 @@ await testPages(async({p,url,click,btn,width})=>{
   await btn("Продолжить загрузку",entry).waitFor();
   await tab("Офлайн");
   await p.locator("[data-video-copy=partial]").waitFor();
-  assert.equal(await p.evaluate(()=>window.stats.invalid),0);
+  assert.equal(await p.evaluate(()=>window.stats.invalid),0,JSON.stringify(await p.evaluate(()=>window.stats)));
   await p.goto(url+"tests/closed");
   assert.equal(await setup(false),cid);
   await tab("Офлайн");
+  // Успех в окне загрузки не должен зависеть от события для остальных подписчиков.
+  await p.evaluate(()=>window.addEventListener("altnet:offline-music",e=>e.stopImmediatePropagation(),{once:true,capture:true}));
   await click("Продолжить загрузку");
+  await p.getByText("Доступно без сети · 1",{exact:true}).first().waitFor({timeout:50000});
+  assert.equal(await p.locator("[data-video-copy=partial]").count(),0);
   const ready=p.locator("[data-video-copy=ready]");
   await ready.waitFor({timeout:50000});
   const stats=await p.evaluate(()=>window.stats);
@@ -151,6 +192,27 @@ await testPages(async({p,url,click,btn,width})=>{
     v.addEventListener("timeupdate",()=>{if(v.videoHeight===720&&v.currentTime>v.duration-7){clearTimeout(timer);resolve();}});
   }));
   assert.deepEqual(await p.evaluate(()=>window.stats),stats);
+  const publisher=p.locator("[data-video-player] [data-video-publish]");
+  await publisher.locator("summary").click();
+  await publisher.getByLabel("Псевдоним канала").fill("Полярная звезда");
+  await publisher.getByLabel("Название выпуска").fill("В путь");
+  await publisher.getByLabel("Описание").fill("Море и скалы");
+  await publisher.getByLabel("Эпизод сериала").check();
+  await publisher.getByLabel("Сериал",{exact:true}).fill("Течение");
+  await publisher.getByLabel("Трейлер в AltNet").fill("https://example.invalid/");
+  assert.ok(await btn("Опубликовать выпуск",publisher).isDisabled());
+  await publisher.getByLabel("Трейлер в AltNet").fill("ipfs://"+await p.evaluate(()=>sessionStorage.getItem("testPreview")));
+  const poster=await p.evaluate(()=>{
+    const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
+    ctx.fillStyle="#2877a0";ctx.fillRect(0,0,300,150);
+    ctx.fillStyle="#71e6af";ctx.fillRect(0,80,300,70);
+    return canvas.toDataURL().split(",")[1];
+  });
+  await publisher.getByLabel("Обложка выпуска").setInputFiles({name:"poster.png",mimeType:"image/png",buffer:Buffer.from(poster,"base64")});
+  await btn("Убрать обложку",publisher).waitFor();
+  await click("Опубликовать выпуск",publisher);
+  await publisher.getByText(/Выпуск подписан/).waitFor();
+  await publisher.locator("summary").click();
   const share=p.locator("[data-video-player] .vh-share");
   await share.locator("summary").click();
   await share.getByLabel("Серия сериала").check();
@@ -164,6 +226,22 @@ await testPages(async({p,url,click,btn,width})=>{
   await p.locator("[data-video-close]").click();
   await tab("Сериалы");
   await p.locator("[data-video-series]").filter({hasText:"Прилив"}).getByText("Сезон 2 · Серия 7").waitFor();
+  await tab("Офлайн");
+  await p.context().setOffline(false);
+  await p.goto(url+"tests/closed");
+  assert.equal(await setup(false),cid);
+  await tab("Мои выпуски");
+  const own=p.locator("[data-owned-video]");
+  await own.locator("p").filter({hasText:"Море и скалы"}).waitFor();
+  await own.locator("canvas").first().waitFor();
+  await screenshot("publisher");
+  await own.locator("summary").click();
+  await own.getByLabel("Описание").fill("Продолжение");
+  await click("Сохранить выпуск",own);
+  await own.locator("p").filter({hasText:"Продолжение"}).waitFor();
+  await click("Снять выпуск",own);
+  await click("Подтвердить снятие",own);
+  await own.waitFor({state:"detached"});
   await tab("Офлайн");
   await click("Удалить копию");
   await click("Подтвердить удаление");

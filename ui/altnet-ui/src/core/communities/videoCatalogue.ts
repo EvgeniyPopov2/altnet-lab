@@ -2,6 +2,7 @@ import {readAnnouncement} from "./directory";
 import {genreOf} from "./subscriptions";
 import {travelIndex,type Picked,type QueueClip} from "./travel";
 import type {PublicSource} from "./catalogue";
+import type {Edition} from "./videoEditions";
 import type {ProfileView} from "../identity/accountService";
 import type {ReputationEntry} from "../identity/reputation";
 import type {Shelf} from "../sites/movieShelf";
@@ -16,7 +17,7 @@ export function seriesTitle(name:string,season:number,number:number,title:string
     !Number.isInteger(number)||number<1||number>999||!title.trim())return;
   return name.trim()+" · S"+String(season).padStart(2,"0")+"E"+String(number).padStart(2,"0")+" · "+title.trim();
 }
-export type VideoRow=Picked&{label:string;genre?:string;episode?:ReturnType<typeof episodeName>;item:QueueClip};
+export type VideoRow=Picked&{edition?:Edition;label:string;genre?:string;episode?:ReturnType<typeof episodeName>;item:QueueClip};
 export function videoCatalogue(owner:ProfileView,shelf:Shelf,marks:ReputationEntry[],sources:PublicSource[]){
   const authors=new Map<string,{name:string;bio?:string;network?:boolean}>();
   const announcements=new Set<string>();
@@ -30,12 +31,17 @@ export function videoCatalogue(owner:ProfileView,shelf:Shelf,marks:ReputationEnt
     authors.set(s.id,{name:s.alias,network:true});
     for(const i of s.items)if(readAnnouncement(i))announcements.add(s.id+":"+i.cid);
   }
+  const editions=new Map(sources.flatMap(s=>(s.films??[]).map(f=>[s.id+":"+f.cid,f] as const)));
   const videos:VideoRow[]=[];
   for(const m of travelIndex(owner,[],shelf,marks,sources,true).media){
     if(m.kind==="music"||announcements.has(m.source+":"+m.clip.cid))continue;
     const label=m.clip.title.replace(/^\[#[a-z]{1,16}\] /,"");
-    const item={...m.clip,sourceId:m.source,tag:m.tag,network:m.network};
-    videos.push({...m,item,label,genre:genreOf(m.clip.title,m.tag),episode:episodeName(label)});
+    const edition=m.network?editions.get(m.source+":"+m.clip.cid):undefined;
+    if(edition&&edition.issued<=Date.now()-3*86400000)continue;
+    const item={...m.clip,sourceId:m.source,tag:m.tag,network:m.network,edition:edition?.issued};
+    const ep=edition?.video.episode;
+    videos.push({...m,item,edition,label,genre:edition?.video.genre??genreOf(m.clip.title,m.tag),
+      episode:edition?ep&&{...ep,title:edition.video.title}:episodeName(label)});
   }
   return {authors,videos};
 }

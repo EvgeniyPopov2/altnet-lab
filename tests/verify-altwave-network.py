@@ -105,7 +105,7 @@ def disconnect(stage, profile):
     return dict(outageMs=duration,interruptedPackets=sum(counters),userPackets=counters[-1])
 
 
-def test(stages, profile, album, soak, shared, cinema=False):
+def test(stages, profile, album, soak, shared, cinema=False, channels=False):
     homes={}
     workers={}
     checks={}
@@ -167,9 +167,11 @@ def test(stages, profile, album, soak, shared, cinema=False):
             films={n:expect(n,"published")["cid"] for n in nodes}
             assert len(set(films.values()))==3
             for n in nodes:
-                send(n,cid=films[previous[n]],hz=tones[previous[n]])
+                send(n,cid=films[previous[n]],hz=tones[previous[n]],channels=channels)
             for n in nodes:
                 checks[n]=dict(source=previous[n],**expect(n,"played"))
+                if channels:
+                    assert checks[n]["channelMs"] is not None
                 log(n, "video",checks[n])
                 assert checks[n]["liveAudio"]["longestSilenceMs"]<500, n+" video audio gap"
             for n in nodes:
@@ -249,6 +251,7 @@ def main(args):
     cfg=json.loads(args.connections.read_text(encoding="utf-8-sig"))
     assert __debug__ and not args.out.exists()
     assert not (args.soak or args.shared) or args.album
+    assert not args.channels or args.cinema
     assert not args.cinema or (args.album and not args.shared and not args.soak)
     if args.album:
         assert re.fullmatch("[0-9a-f]{64}",args.album)
@@ -273,7 +276,7 @@ def main(args):
             return stage
         stages=dict(zip(nodes,pool.map(prepare,nodes)))
         for profile in args.profiles:
-            report["results"][profile]=test(stages,profile,bool(args.album),args.soak,args.shared,args.cinema)
+            report["results"][profile]=test(stages,profile,bool(args.album),args.soak,args.shared,args.cinema,args.channels)
     with args.out.open("x", encoding="utf-8") as f:
         json.dump(report,f,indent=2)
 
@@ -286,6 +289,7 @@ if __name__=="__main__":
     parser.add_argument("--album",metavar="INSTALLED_SHA256",
                         help="Idle lab only. Interrupt the selected transport for 16 seconds on all three guests.")
     parser.add_argument("--soak",action="store_true",help="With --album: two interruptions and two complete playback cycles.")
+    parser.add_argument("--channels",action="store_true",help="С --cinema. Публикация через видеоканалы и запуск с карточки соседа.")
     parser.add_argument("--cinema",action="store_true",help="С проверкой сборки --album. Три разных ролика по 180 секунд вместо музыки.")
     parser.add_argument("--shared",action="store_true",help="With --album: import one AltWave link instead of three individual CIDs.")
     main(parser.parse_args())

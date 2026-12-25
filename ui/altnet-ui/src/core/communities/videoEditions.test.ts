@@ -1,0 +1,143 @@
+import {describe,expect,it} from "vitest";
+import {CID} from "multiformats/cid";
+import {sha256} from "multiformats/hashes/sha2";
+import {compressPalette} from "./album";
+import {announce,connectIndex,emptyIndex,maintain,networkView,prepareBatch,purge,receiveIndex,type Index} from "./catalogue";
+import {visibleRoots} from "./discussion";
+import {fixture,tag} from "./groupFixture";
+import {playable,type QueueClip} from "./travel";
+import {seriesGroups,videoCatalogue} from "./videoCatalogue";
+import {posterPixels,publishVideo,readVideo,type VideoAction} from "./videoEditions";
+import {emptyShelf,videoSelection} from "../sites/movieShelf";
+
+const day=86400000,now=Date.now()-5000;
+const peer=(i:number)=>i.toString().padStart(64,"0")+":"+"a".repeat(64);
+const root=async(i:number)=>CID.createV1(0x71,await sha256.digest(new Uint8Array([i]))).toString();
+const cover=compressPalette(new Uint8ClampedArray(48*27*4),48*27);
+async function release(i:number):Promise<VideoAction>{
+  return {op:"video",alias:"Море",issued:0,cid:await root(i),video:{
+    title:"Маяк "+i,genre:"drama",short:false,cover,description:"Открытие",trailer:await root(100),
+    episode:{name:"Путь",season:1+Math.floor(i/4),number:1+i%4}}};
+}
+function pair(){
+  const a=emptyIndex(),b=emptyIndex(),c=emptyIndex();
+  connectIndex(a,peer(2),false);connectIndex(b,peer(1),false);
+  connectIndex(b,peer(3),false);connectIndex(c,peer(2),false);
+  return {a,b,c};
+}
+async function transmit(a:Index,b:Index,n=1){
+  const batch=prepareBatch(a,peer(n+1),tag,[],false,now+200);
+  expect(batch.packet.ads.join("").length).toBeLessThanOrEqual(18000);
+  expect(await receiveIndex(b,"anon",peer(n),batch.packet,now+200)).toBe(true);
+  batch.accept();
+  return batch.packet;
+}
+describe("Библиотека автора",()=>{
+  it("передаёт 12 эпизодов с обложками через два перехода независимо от старой витрины",async()=>{
+    const {a,b,c}=pair();
+    await announce(a,"anon","Море",[videoSelection({cid:await root(60),title:"Дебют",kind:"film"},"")],now);
+    for(let i=0;i<12;i++)await publishVideo(a,"anon",await release(i),[],now+i);
+    for(const [x,y,n] of [[a,b,1],[b,c,2]] as const){
+      expect((await transmit(x,y,n)).ads).toHaveLength(1);
+      for(let i=0;i<4&&y.films?.length!==12;i++)await transmit(x,y,n);
+      expect(y.films).toHaveLength(12);
+      expect(prepareBatch(x,peer(n+1),tag,[],false,now+201).packet.ads).toHaveLength(0);
+    }
+    const {sources,library}=await networkView(c,[]);
+    expect(library).toBeUndefined();
+    expect(sources).toHaveLength(1);
+    expect(sources[0].items).toHaveLength(13);
+    expect(posterPixels(sources[0].films![0].video.cover!)).toHaveLength(696);
+    const {videos}=videoCatalogue((await fixture()).view(0),emptyShelf(),[],sources);
+    const groups=seriesGroups(videos);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].map(r=>r.episode!.title)).toEqual(Array.from({length:12},(_,i)=>"Маяк "+i));
+    expect(visibleRoots(c,[],now+500).has(await root(4))).toBe(true);
+  });
+  it("проверяет подпись, профиль и структуру до записи в каталог",async()=>{
+    const {a,b}=pair(),cmd=await release(0);
+    await publishVideo(a,"anon",cmd,[],now);
+    const {packet}=prepareBatch(a,peer(2),tag,[],false,now);
+    await expect(receiveIndex(b,"fast",peer(1),packet,now)).rejects.toThrow();
+    const [header,data,sig]=packet.ads[0].split(".");
+    const fake=header+"."+data+"."+(sig[0]==="X"?"Y":"X")+sig.slice(1);
+    await expect(receiveIndex(b,"anon",peer(1),{...packet,ads:[fake]},now)).rejects.toThrow();
+    expect(b.water).toHaveLength(0);
+    expect(b.films).toBeUndefined();
+    for(const bad of [{link:"foo"},{trailer:cmd.cid},{trailer:"http://example.invalid/"},{cover:cover.slice(1)},
+      {episode:{name:"Путь",season:0,number:1}},{description:"data:text/plain,x"},{title:"abc\u202e"}]){
+      expect(()=>readVideo({...cmd.video,...bad},cmd.cid)).toThrow();
+    }
+  });
+  it("обновление и отзыв закрывают старую очередь, повтор через соседа не возвращает выпуск",async()=>{
+    const {a,b,c}=pair(),cmd=await release(1),me=(await fixture()).view(0);
+    await publishVideo(a,"anon",cmd,[],now);
+    const replay=await transmit(a,b);
+    await transmit(b,c,2);
+    const {sources}=await networkView(c,[]);
+    const clip:QueueClip={kind:"short",title:"Трейлер",cid:cmd.video!.trailer!,previewOf:cmd.cid,edition:now,network:true,sourceId:sources[0].id};
+    expect(playable(clip,me,[],undefined,sources)).toBe(true);
+    expect(playable({...clip,cid:cmd.cid},me,[],undefined,sources)).toBe(false);
+    expect((await networkView(c,[{id:clip.cid,kind:"content",label:"",mark:"blocked"}])).sources).toHaveLength(0);
+    await publishVideo(a,"anon",{...cmd,issued:now,video:{...cmd.video!,trailer:await root(50)}},[],now+1);
+    await transmit(a,b);await transmit(b,c,2);
+    expect(playable(clip,me,[],undefined,(await networkView(c,[])).sources)).toBe(false);
+    await expect(publishVideo(a,"anon",{...cmd,issued:now},[],now+2)).rejects.toThrow();
+    await publishVideo(a,"anon",{...cmd,issued:now+1,video:null},[],now+3);
+    await transmit(a,b);await transmit(b,c,2);
+    connectIndex(c,peer(1),false);
+    await receiveIndex(c,"anon",peer(1),{...replay,seq:now+501},now+502);
+    expect((await networkView(c,[])).sources).toHaveLength(0);
+    expect(visibleRoots(c,[],now+502).size).toBe(0);
+  });
+  it("резервирует место до истечения отзыва, в том числе при полном канале",async()=>{
+    const a=emptyIndex();
+    for(let i=0;i<48;i++)await publishVideo(a,"anon",await release(i),[],now+i);
+    expect((await networkView(a,[])).library).toHaveLength(48);
+    const extra=await release(49);
+    await expect(publishVideo(a,"anon",extra,[],now+60)).rejects.toThrow(/Нет свободных/);
+    await publishVideo(a,"anon",{...await release(0),issued:now,video:null},[],now+61);
+    const removed=await networkView(a,[]);
+    expect(removed.library).toHaveLength(47);
+    expect(removed.withdrawn?.[await root(0)]).toBe(now+61);
+    await expect(publishVideo(a,"anon",await release(0),[],now+62)).rejects.toThrow(/уже изменён/);
+    await expect(publishVideo(a,"anon",extra,[],now+62)).rejects.toThrow(/Нет свободных/);
+    purge(a,now+4*day);
+    await publishVideo(a,"anon",extra,[],now+4*day);
+    const view=await networkView(a,[],now+4*day);
+    expect(view.channel?.films).toHaveLength(1);
+    expect(view.library).toHaveLength(48);
+  });
+  it("название не может превратить фильм в музыку, клип или публикацию сообщества",async()=>{
+    const {a,b}=pair();
+    for(const [i,title] of ["♫ Волна","▸ Клип","#other Фильм"].entries()){
+      const cmd=await release(i);
+      cmd.video={title,genre:"",description:"",short:false};
+      await publishVideo(a,"anon",cmd,[],now+i);
+    }
+    await transmit(a,b);
+    const {sources}=await networkView(b,[]);
+    const {videos}=videoCatalogue((await fixture()).view(0),emptyShelf(),[],sources);
+    const channel=videos.filter(v=>v.source===sources[0].id);
+    expect(channel).toHaveLength(3);
+    expect(channel.every(v=>v.kind==="film"&&!v.tag)).toBe(true);
+  });
+  it("отклоняет одинаковый номер серии и не возобновляет истёкшее разрешение",async()=>{
+    const {a}=pair(),cmd=await release(1);
+    await publishVideo(a,"anon",{...cmd,renew:true},[],now);
+    await expect(publishVideo(a,"anon",{...cmd,cid:await root(40)},[],now+1)).rejects.toThrow(/уже занят/);
+    await maintain(a,"anon",true,[],[],now+2*day);
+    expect(a.films![0].body.issued).toBe(now+2*day);
+    expect(a.films![0].renewUntil).toBe(now+30*day);
+    await maintain(a,"anon",true,[],[],now+6*day);
+    purge(a,now+6*day);
+    const expired=await networkView(a,[],now+6*day);
+    expect(expired.channel).toBeUndefined();
+    expect(expired.library).toHaveLength(1);
+    await publishVideo(a,"anon",{...cmd,issued:now+2*day},[],now+6*day);
+    await maintain(a,"anon",false,[],[],now+6*day+1);
+    expect(a.films![0].body.video).toBeNull();
+    purge(a,now+10*day);
+    expect(a.films).toHaveLength(0);
+  });
+});

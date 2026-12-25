@@ -35,7 +35,7 @@ export function Permissions(){
 
 export function AuthorButton({id,name}:{id:string;name:string}){
   const s=useContext(Social);
-  if(!s||s.owner.id===id)return null;
+  if(!s||s.owner.id===id||s.view.channel?.id===id)return null;
   const active=s.data.following.includes(id);
   return <button type="button" className="so-author" aria-label={(active?"Отписаться от автора ":"Подписаться на автора ")+name}
     aria-pressed={active} onClick={()=>s.change({op:"follow",id,value:!active})}>
@@ -45,7 +45,7 @@ export function AuthorButton({id,name}:{id:string;name:string}){
 export function Discussion({cid}:{cid:string}){
   const s=useContext(Social);
   const [shown,open]=useState(false);
-  if(!s||![s.view.own,...s.view.sources].some(a=>a?.items.some(i=>i.cid===cid)))return null;
+  if(!s||![s.view.own,s.view.channel,...s.view.sources].some(a=>a?.items.some(i=>i.cid===cid)))return null;
   const comments=s.view.comments?.filter(c=>c.cid===cid)??[];
   return <div className="so-thread">
     <button className="so-control" type="button" aria-expanded={shown} onClick={()=>open(!shown)}><MessageCircle size={15}/>Комментарии {comments.length||""}</button>

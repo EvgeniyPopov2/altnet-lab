@@ -6,7 +6,7 @@ import {topics,readAnnouncement,type Community,type Topic} from "./directory";
 import {live} from "./cinema";
 import type {Board,Store} from "./rooms";
 
-export type QueueClip=Clip & {offline?:boolean;sourceId?:string;tag?:string;network?:boolean;reel?:boolean;radio?:boolean;wave?:import("./subscriptions").WaveRequest};
+export type QueueClip=Clip & {offline?:boolean;previewOf?:string;edition?:number;sourceId?:string;tag?:string;network?:boolean;reel?:boolean;radio?:boolean;wave?:import("./subscriptions").WaveRequest};
 export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[],shelf?:Shelf,sources:PublicSource[]=[]){
   if(!item.sourceId)return !marks.some(m=>m.id===item.cid&&(m.mark==="blocked"||!!item.wave&&m.mark==="caution"))&&
     (!item.wave||!shelf?.interests?.hidden.includes(item.cid));
@@ -14,7 +14,13 @@ export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[
   const hidden=shelf?.interests?.hidden??[];
   if(hidden.includes(item.cid)||hidden.includes(item.sourceId+":"+item.tag)||
     marks.some(m=>(m.id===item.cid||m.id===item.sourceId)&&m.mark!=="trusted"))return false;
-  const clips=item.network?mediaItems(sources.find(p=>p.id===item.sourceId&&p.issued>Date.now()-3*86400000)?.items??[]):
+  const publisher=item.network?sources.find(p=>p.id===item.sourceId&&p.issued>Date.now()-3*86400000):undefined;
+  if(item.previewOf||item.edition!==undefined){
+    const row=publisher?.films?.find(f=>f.cid===(item.previewOf??item.cid));
+    return !!row&&row.issued===item.edition&&row.issued>Date.now()-3*86400000&&
+      (!item.previewOf||row.video.trailer===item.cid&&!hidden.includes(row.cid)&&!marks.some(m=>m.id===row.cid&&m.mark!=="trusted"));
+  }
+  const clips=item.network?mediaItems(publisher?.items??[]):
     source?.devices.some(d=>!d.revoked)?channelClips(source):[];
   return clips.some(c=>c.cid===item.cid&&c.tag===item.tag&&(!item.wave||c.title===item.title));
 }

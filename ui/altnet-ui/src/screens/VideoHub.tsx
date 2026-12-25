@@ -4,6 +4,7 @@ import {DownloadMusic,OfflineMusic} from "./OfflineMusic";
 import {playOfflineVideo} from "../core/sites/offlineVideo";
 import {SocialScope,Discussion} from "./Social";
 import {videoCatalogue,seriesTitle,episodeName} from "../core/communities/videoCatalogue";
+import {MyVideos,PublishVideo} from "./VideoPublisher";
 import {VideoCatalogue} from "./VideoCatalogue";
 import {OfflineVideo} from "./OfflineVideo";
 import {playOffline} from "../core/sites/offlineMusic";
@@ -42,7 +43,7 @@ import {useDiscovery} from "../core/communities/useDiscovery";
 import type {TravelControls} from "./Travel";
 type Props={music?:boolean;travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
 const musicTabs=["Музыка","Офлайн","Плейлисты","Каналы","Сохранённые","История"] as const;
-const tabs=["Для вас","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Сохранённые","История"] as const;
+const tabs=["Для вас","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Сохранённые","История"] as const;
 type Tab=typeof tabs[number]|typeof musicTabs[number];
 function time(t:number){
   const n=Math.floor(t);
@@ -102,7 +103,7 @@ function Share({owner,profile,clip,servers,initialTag}:{owner:ProfileView;profil
     finally{wait(false);}
   }
   return <details className="vh-share">
-    <summary>Мой канал · {style.items.length}/3</summary>
+    <summary>Витрина профиля · {style.items.length}/3</summary>
     {!owner.primary?<p>Менять карточку можно на основном устройстве.</p>:
       current && readAnnouncement(current)?<p>Это объявление сообщества. Измените его в разделе «Серверы».</p>:
       !current && style.items.length>=3?<p>Все три места заняты. Уберите один материал в профиле.</p>:<>
@@ -178,7 +179,10 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   const movieTag=server?.community?.tag??tag;
   const unavailable=tag.includes(":")&&!server;
   const directoryState=useDiscovery(profile,owner);
-  const sources=directoryState.view.sources;
+  const sources=useMemo(()=>{
+    const {channel,sources}=directoryState.view;
+    return channel&&!music&&!travel?[channel,...sources]:sources;
+  },[directoryState.view,music,travel]);
   const channels=[owner,...owner.contacts];
   const person=channels.find(c=>c.id===channel);
   useEffect(()=>{
@@ -418,6 +422,8 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {catalogue&&(tab!=="Для вас"||catalogue.videos.length||data.interests?.hidden.length)?
       <SocialScope {...social}><VideoCatalogue key={tab+channel} {...catalogue} tab={tab} query={q} own={owner.id} id={channel}
         visit={id=>show("Каналы",id)} data={data} change={change} play={playList} download={download} save={save}/></SocialScope>:
+    tab==="Мои выпуски"?<MyVideos profile={profile} owner={owner} view={directoryState.view} data={data} query={q}
+      open={cid=>void open(cid)} download={download}/>:
     tab==="Офлайн"?music?<OfflineMusic library={library} query={q} play={playList} cover={cover}/>:
       <OfflineVideo library={library} query={q} play={playList}/>:
     collection?<Collection key={tab} share={list=><>
@@ -492,6 +498,8 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
         {copied==="failed"&&<p role="alert">Скопируйте CID из строки ниже.</p>}
         {playing.kind!=="music"&&!playing.room&&<SocialScope {...social}><Discussion cid={playing.cid}/></SocialScope>}
         <code>{playing.cid}</code>
+        {playing.kind!=="music"&&!playing.room&&<PublishVideo key={"video-"+playing.cid} profile={profile}
+          owner={owner} view={directoryState.view} clip={playing} data={data}/>}
         <Share key={playing.cid} profile={profile} clip={playing} owner={owner} servers={servers} initialTag={playing.tag}/>
         {alert}
     </CinemaPlayer>}

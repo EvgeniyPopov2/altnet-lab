@@ -42,7 +42,7 @@ import type {Move} from "../communities/forum";
 import {collectBallot} from "../communities/council";
 import {receiveBoard,type GroupAction} from "../communities/succession";
 import type {CatalogueBatch,Index,NetworkView} from "../communities/catalogue";
-export type DiscoveryAction=import("../communities/discussion").CommentAction|{op:"talk";value:boolean}|{op:"mute";author:string;hide:boolean}|{op:"unlink";peer:string}|{op:"publish";alias:string;cids:string[];renew?:boolean;waveIssued?:number}|{op:"wave";alias:string;issued:number;wave?:import("../communities/waveList").WaveList;renew?:boolean}|{op:"prepare";peer:string;end:boolean}|{op:"sync"};
+export type DiscoveryAction=import("../communities/videoEditions").VideoAction|import("../communities/discussion").CommentAction|{op:"talk";value:boolean}|{op:"mute";author:string;hide:boolean}|{op:"unlink";peer:string}|{op:"publish";alias:string;cids:string[];renew?:boolean;waveIssued?:number}|{op:"wave";alias:string;issued:number;wave?:import("../communities/waveList").WaveList;renew?:boolean}|{op:"prepare";peer:string;end:boolean}|{op:"sync"};
 export type DiscoveryResult={view:NetworkView;send?:()=>Promise<void>};
 type RoomCommand=
   | GroupAction
@@ -960,11 +960,16 @@ export class AccountService {
       const tagFor=async(peer:string)=>"c"+(await digest("AltNet directory v1|"+profile+"|"+[keyOf(owner,device),peer].sort().join("|"))).slice(0,15);
       const save=async()=>{
         const value=JSON.stringify(state);
-        if(value===archive.data||!archive.data&&!state.links.length&&!state.mine&&!state.talk)return;
+        if(value===archive.data||!archive.data&&!state.links.length&&!state.mine&&!state.talk&&!state.films?.length)return;
         await archive.save(value);
         window.dispatchEvent(new Event("altnet:directory"));
       };
       if(command?.op==="unlink")api.connectIndex(state,command.peer,true);
+      if(command?.op==="video"){
+        if(!this.snapshot.profiles?.[profile]?.primary)throw Error("Откройте основное устройство.");
+        const {publishVideo}=await import("../communities/videoEditions");
+        await publishVideo(state,profile,command,marks);
+      }
       if(command?.op==="wave"){
         const current=(await api.networkView(state,marks)).own;
         if(!this.snapshot.profiles?.[profile]?.primary||command.issued!==(current?.issued??0)||

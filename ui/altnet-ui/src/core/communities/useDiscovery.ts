@@ -14,7 +14,7 @@ export function useDiscovery(profile:Profile,owner:ProfileView){
         if(!live||seq!==sequence)return;
         update({owner,view});
         window.clearTimeout(timer);
-        if(view.links.length||view.own)timer=window.setTimeout(()=>void read(true),view.pending?18000:60000);
+        if(view.links.length||view.own||view.channel)timer=window.setTimeout(()=>void read(true),view.pending?18000:60000);
       }catch{
         if(!live||seq!==sequence)return;
         // Не показываем копии при ошибке проверки локальной записи.

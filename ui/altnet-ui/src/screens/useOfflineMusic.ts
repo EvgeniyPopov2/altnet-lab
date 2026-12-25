@@ -100,8 +100,22 @@ export function useOfflineMusic(profile:Profile,owner:string,cover:(cid:string)=
           if(audio)await saveMusic(vault,c.cid,signal,transfer,cover(c.cid));
           else await saveVideo(vault,c.cid,signal,transfer,()=>queue.snapshot().resources?.free??null);
         }
-        count++;
+        // Обновление от события асинхронно. До подтверждения из индекса нельзя
+        // освобождать кнопку и показывать успешную загрузку или удаление.
         dispatchEvent(new Event("altnet:offline-music"));
+        if(audio){
+          const next=await savedMusic(vault);
+          signal.throwIfAborted();
+          list(next);
+          if(next.some(r=>r.cid===c.cid)===remove)throw Error("index");
+        }else{
+          const next=await savedVideos(vault);
+          signal.throwIfAborted();
+          listVideos(next);
+          const row=next.find(r=>r.cid===c.cid);
+          if(remove?!!row:!row||row.done!==row.parts)throw Error("index");
+        }
+        count++;
       }
       tell(remove?"Копия удалена с устройства.":"Доступно без сети · "+count);
     }catch(error){

@@ -20,9 +20,12 @@ export function album({cover,mood}:Album):Album{
 }
 
 export function compressCover(data:Uint8ClampedArray){
-  if(data.length!==4*edge*edge)throw Error();
-  const raw=new Uint8Array(length);
-  let buckets=[Array.from({length:edge*edge},(_,i)=>4*i)];
+  return compressPalette(data,edge*edge);
+}
+export function compressPalette(data:Uint8ClampedArray,count:number){
+  if(data.length!==4*count||count%16!==0)throw Error();
+  const raw=new Uint8Array(48+count/2);
+  let buckets=[Array.from({length:count},(_,i)=>4*i)];
   for(let n=0;n<4;n++){
     buckets=buckets.flatMap(group=>{
       const ranges=[0,1,2].map(c=>{

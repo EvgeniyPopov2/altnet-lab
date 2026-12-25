@@ -4,6 +4,8 @@ import {showcase,type Selection} from "../identity/profileShowcase";
 import type {ReputationEntry} from "../identity/reputation";
 import {discussionView,publicNotes,receivedNotes,visibleRoots,type Discussion,type NoteRow,type TalkLink,type TalkState} from "./discussion";
 import {readWave,waveItems,type WaveList} from "./waveList";
+import {maintainVideos,purgeVideos,receivedVideos,unlinkVideos,videoSources,videoToken,visibleVideo,
+  type Edition,type LibraryView,type VideoArchive,type VideoRecord} from "./videoEditions";
 import {readAnnouncement} from "./directory";
 
 // Только выбранные открытые записи. Не передаём карточку контакта, ключи
@@ -15,10 +17,10 @@ function active(ad:Listing){return !!(ad.items.length||ad.wave);}
 export function advertised(ad:Listing){return [...ad.items,...waveItems(ad.wave)];}
 type RecordRow={token:string;ad:Listing;via:string};
 type Link=TalkLink&{peer:string;last:number;paused?:boolean;hash?:string;sent:{key:string;issued:number;at:number}[]};
-export type Index=Discussion&{renewUntil?:number;key?:SecretKey;mine?:RecordRow;rows:RecordRow[];links:Link[];water:{peer:string;seq:number}[]};
+export type Index=Discussion&VideoArchive&{renewUntil?:number;key?:SecretKey;mine?:RecordRow;rows:RecordRow[];links:Link[];water:{peer:string;seq:number}[]};
 export type CatalogueBatch={kind:"discovery";tag:string;seq:number;epoch:1;hello:boolean;end:boolean;ads:string[];talk?:boolean;posts?:string[]};
-export type PublicSource=Listing&{id:string};
-export type NetworkView=TalkState&{renewUntil?:number;sources:PublicSource[];own?:PublicSource;links:string[];pending:number};
+export type PublicSource=Listing&{id:string;films?:Edition[]};
+export type NetworkView=TalkState&LibraryView&{renewUntil?:number;sources:PublicSource[];own?:PublicSource;links:string[];pending:number};
 export const emptyIndex=():Index=>({rows:[],links:[],water:[]});
 export function parseBatch(raw:unknown):CatalogueBatch{
   const social=!!raw&&typeof raw==="object"&&Object.hasOwn(raw,"talk");
@@ -62,6 +64,7 @@ export async function announce(index:Index,profile:Profile,alias:string,items:Se
   index.key=key;
 }
 export function purge(index:Index,now=Date.now()){
+  purgeVideos(index,now);
   index.rows=index.rows.filter(r=>r.ad.issued>now-ttl&&r.ad.issued<=now+skew);
   if(index.notes)index.notes=index.notes.filter(n=>n.body.issued>now-ttl&&n.body.issued<=now+skew);
   if(index.renewUntil&&index.renewUntil<=now)delete index.renewUntil;
@@ -71,6 +74,7 @@ export function purge(index:Index,now=Date.now()){
 export function connectIndex(index:Index,peer:string,end:boolean){
   requireValue(/^[0-9a-f]{64}:[0-9a-f]{64}$/.test(peer));
   if(end){
+    unlinkVideos(index,peer);
     if(index.notes)index.notes=index.notes.filter(n=>n.via!==peer||!n.body.text);
     index.links=index.links.filter(l=>l.peer!==peer);
     index.rows=index.rows.filter(r=>r.via!==peer||!active(r.ad));
@@ -86,7 +90,10 @@ export async function receiveIndex(index:Index,profile:Profile,peer:string,packe
   if(!link||link.paused&&!p.hello)return false;
   const prior=index.water.find(w=>w.peer===peer);
   if(prior&&prior.seq>=p.seq)return false;
-  const incoming=await Promise.all(p.ads.map(async token=>({token,ad:await inspectListing(profile,token,now),via:peer})));
+  const videos=p.ads.filter(videoToken);
+  requireValue(!videos.length||videos.length===p.ads.length&&!p.posts?.length);
+  const films=videos.length?await receivedVideos(index,profile,peer,videos,now):index.films;
+  const incoming=await Promise.all((videos.length?[]:p.ads).map(async token=>({token,ad:await inspectListing(profile,token,now),via:peer})));
   requireValue(new Set(incoming.map(r=>r.ad.publisher)).size===incoming.length);
   const next=index.rows.slice();
   for(const row of incoming){
@@ -103,6 +110,8 @@ export async function receiveIndex(index:Index,profile:Profile,peer:string,packe
     const roots=visibleRoots({...index,rows:next},[],now);
     index.notes=await receivedNotes(index,profile,peer,p.posts,roots,now);
   }
+  if(films)index.films=films;
+  if(p.end)unlinkVideos(index,peer);
   if(p.hello||p.end){
     link.sent=[];link.paused=p.end;link.notify=p.hello&&!!index.talk;
   }
@@ -132,22 +141,32 @@ function batchRows(index:Index,link:Link,marks:ReputationEntry[],now:number){
   // Старый клиент отвергнет объявление с новым полем целиком. Обычные
   // объявления, отзывы и комментарии не связываем с ним в одном пакете.
   const plain=ads.filter(row=>!row.ad.wave);
-  return plain.length||notes.length?{ads:plain,notes}:{ads,notes};
+  // Отдельные пакеты сохраняют работоспособность старых карточек и AltWave.
+  const films=link.paused?[]:(index.films??[]).filter(r=>r.via!==link.peer&&r.body.issued>now-ttl&&
+    (!r.body.video||visibleVideo(r,marks,now))&&
+    !link.sent.some(s=>s.key===r.key&&s.issued===r.body.issued&&s.at>now-day/2))
+    .sort((a,b)=>Number(!!a.body.video)-Number(!!b.body.video)||b.body.issued-a.body.issued);
+  if(films.length&&(!films[0].body.video||!ads.length))return {ads:[],notes:[],films};
+  return {ads:plain.length?plain:ads,notes:films.length?[]:notes,films:[]};
 }
 export function ready(index:Index,peer:string,marks:ReputationEntry[],now=Date.now()){
   const link=index.links.find(l=>l.peer===peer);
   if(!link||link.paused)return false;
   if(link.notify)return true;
-  const {ads,notes}=batchRows(index,link,marks,now);
-  return !!(ads.length||notes.length);
+  const {ads,notes,films}=batchRows(index,link,marks,now);
+  return !!(ads.length||notes.length||films.length);
 }
 export function prepareBatch(index:Index,peer:string,tag:string,marks:ReputationEntry[],end=false,now=Date.now(),handshake=false){
   const link=index.links.find(l=>l.peer===peer);
   requireValue(link);
-  const rows:RecordRow[]=[],posts:NoteRow[]=[];
+  const rows:RecordRow[]=[],posts:NoteRow[]=[],videos:VideoRecord[]=[];
   if(!end&&!handshake){
-    const {ads,notes}=batchRows(index,link,marks,now);
+    const {ads,notes,films}=batchRows(index,link,marks,now);
     let room=18000;
+    for(const f of films){
+      if(videos.length===8||f.token.length>room)break;
+      videos.push(f);room-=f.token.length;
+    }
     for(const r of ads){
       if(rows.length===(notes.length?5:8)||r.token.length>room)break;
       rows.push(r);room-=r.token.length;
@@ -158,16 +177,22 @@ export function prepareBatch(index:Index,peer:string,tag:string,marks:Reputation
     }
   }
   const talk=!end&&(index.talk||link.advertised)?{talk:!!index.talk,posts:posts.map(n=>n.token)}:{};
-  const packet=parseBatch({kind:"discovery",tag,seq:Math.max(now,link.last+1),epoch:1,hello:!link.last&&!end,end,ads:rows.map(r=>r.token),...talk});
+  const packet=parseBatch({kind:"discovery",tag,seq:Math.max(now,link.last+1),epoch:1,hello:!link.last&&!end,end,ads:[...rows,...videos].map(r=>r.token),...talk});
   return {packet,accept:()=>{
     link.last=packet.seq;link.notify=false;link.advertised=!!packet.talk;
     const sent=[...rows.map(r=>({key:r.ad.publisher,issued:r.ad.issued,at:now})),
+      ...videos.map(v=>({key:v.key,issued:v.body.issued,at:now})),
       ...posts.map(n=>({key:n.key,issued:n.body.issued,at:now}))];
-    link.sent=[...sent,...link.sent.filter(s=>!sent.some(r=>r.key===s.key))].slice(0,225);
+    link.sent=[...sent,...link.sent.filter(s=>!sent.some(r=>r.key===s.key))].slice(0,369);
   }};
 }
 
 export function maintain(index:Index,profile:Profile,primary:boolean,items:Selection[],marks:ReputationEntry[],now=Date.now()){
+  if(index.films?.length)return maintainVideos(index,profile,primary,marks,now).then(()=>
+    maintainListing(index,profile,primary,items,marks,now));
+  return maintainListing(index,profile,primary,items,marks,now);
+}
+function maintainListing(index:Index,profile:Profile,primary:boolean,items:Selection[],marks:ReputationEntry[],now:number){
   const ad=index.mine?.ad;
   if(!ad||!active(ad))return;
   if(!primary||ad.items.some(a=>!items.some(b=>a.cid===b.cid&&a.title===b.title))||
@@ -185,5 +210,5 @@ export async function networkView(index:Index,marks:ReputationEntry[],now=Date.n
     .map(async r=>({...await expose(r),items:advertised(r.ad)})));
   const own=index.mine&&index.mine.ad.issued>now-ttl&&active(index.mine.ad)?await expose(index.mine):undefined;
   const pending=index.links.filter(l=>ready(index,l.peer,marks,now)).length;
-  return {...discussionView(index,marks,now),renewUntil:own?index.renewUntil:undefined,sources,own,links:index.links.map(l=>l.peer),pending};
+  return {...discussionView(index,marks,now),...videoSources(index,sources,marks,now),renewUntil:own?index.renewUntil:undefined,sources,own,links:index.links.map(l=>l.peer),pending};
 }

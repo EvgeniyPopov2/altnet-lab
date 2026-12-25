@@ -71,6 +71,7 @@ export function NetworkSettings({mode,owner,marks,view,warning}:Common&{view:Net
     </div>
     <div><h2>Ваша публикация</h2><p>Доступна за пределами контактов до трёх дней с момента публикации. Уже полученные копии могут остаться после снятия. Имя может связать профили.</p>
       {view.own&&<small>До {new Date(view.own.issued+259200000).toLocaleString("ru-RU")} · {view.own.alias} · Ключ {view.own.id.slice(0,12)}</small>}
+      {!!view.library?.length&&<p>Выпуски видеоканала публикуются и снимаются отдельно в разделе «Видео» → «Мои выпуски».</p>}
       {view.own?.wave&&<p>В объявление входит AltWave «{view.own.wave.name}». Обновление и снятие касаются всей публикации. Отдельно изменить подборку можно в разделе «Музыка → Плейлисты».</p>}
       {owner.primary&&items.length?<><input aria-label="Имя в открытом каталоге" autoComplete="off" maxLength={32} placeholder="Псевдоним в каталоге" value={alias} onChange={e=>name(e.target.value)}/>
         {items.map(i=><label key={i.cid}><input type="checkbox" checked={selected.includes(i.cid)} onChange={()=>select(list=>list.includes(i.cid)?list.filter(x=>x!==i.cid):[...list,i.cid])}/><bdi>{i.title}</bdi></label>)}
