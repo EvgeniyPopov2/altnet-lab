@@ -308,6 +308,24 @@ def watch_video(cid,hz):
     assert heard>1600 and seen>100
     incoming,outgoing=traffic()
     assert incoming>1024**2
+    step("save-video")
+    btn=deck+" .aw-download button"
+    see(btn+":enabled")
+    tap(btn)
+    step("saving")
+    def saved_video():
+        done,label,note=b.panel("""
+          const el=win.document.querySelector(args[0]);
+          return [el?.disabled,el?.textContent?.slice(0,100),el?.parentElement.querySelector("small")?.innerText?.slice(0,140)];
+        """,btn)
+        if not done and note:
+            raise RuntimeError(note)
+        if not done and label=="Скачать на устройство" and time.monotonic()-pressed>6:
+            raise RuntimeError("download control did not start")
+        return done
+    pressed=time.monotonic()
+    wait(saved_video,"video copy",160)
+    assert b.panel("return win.document.querySelector(args[0]).textContent",btn)=="Доступно офлайн"
     emit("played",ms=start_ms,until=at,seen=seen,maxStepMs=round(worst*1000),height=height,
          liveAudio=silence(frames),silentWindowsMs=[i*100 for i,v in enumerate(frames) if not v][:30],
          signalMs=heard*100,incoming=incoming,outgoing=outgoing)
@@ -489,6 +507,39 @@ def play(cid, hz):
     assert socket.if_nameindex()==[(1,"lo")]
     media_section()
     tap('[data-video-tab="Офлайн"]')
+    if cinema:
+        ready='[data-video-copy="ready"]'
+        see(ready)
+        assert b.panel("return win.document.querySelectorAll(args[0]).length===1",ready)
+        tap(ready+" .vh-open")
+        deck='[data-video-player="'+cid+'"]'
+        see(deck)
+        start_if_paused()
+        def position():
+            return b.panel("""
+                const d=win.document.querySelector(args[0]);
+                return [Number(d?.querySelector('.deck-meter input')?.value)||0,
+                        Number(d?.querySelector('[data-playing-height]')?.dataset.playingHeight)||0];
+            """,deck)
+        wait(lambda:position()[1]==180,"offline video",25)
+        # A controlled range may reset to the old value while the decoder seeks.
+        # Check the position acknowledged by the player, not the input event itself.
+        b.panel("""
+            const el=win.document.querySelector(args[0]);
+            Object.getOwnPropertyDescriptor(content.HTMLInputElement.prototype,"value").set.call(el,"70");
+            el.dispatchEvent(new content.Event("input",Cu.cloneInto({bubbles:true},content)));
+            return true;
+        """,deck+" .deck-meter input")
+        wait(lambda:70<=position()[0]<80,"offline seek",20)
+        start_if_paused()
+        start=position()[0]
+        with capture("offline-video-pcm") as target:
+            wait(lambda:position()[0]>=start+10,"offline playback",30)
+        frames=tones(target)
+        matches=sum(abs(v-hz)<=15 for v in frames)
+        assert matches>=80 and matches>=len(frames)*.85
+        emit("played",signalMs=100*matches,hz=hz,loopbackOnly=True,position=position()[0],height=position()[1])
+        return
     see(".aw-offrow")
     assert b.panel("return win.document.querySelectorAll('.aw-offrow').length===args[0]",3 if album else 1)
     if album:
@@ -543,7 +594,7 @@ def main():
     env["password"] = pwd
     with ws["sound"](sound):
         if not offline:
-            with ws["session"](folder, headless=False,require_tor_status=False) as b:
+            with ws["session"](folder, headless=False,require_tor_status=False,startup_timeout=120) as b:
                 route("profile")
                 see('[data-identity-state=absent]')
                 if profile=="fast":
@@ -553,7 +604,7 @@ def main():
                 else:
                     peers = prepare(pwd)
         step("start-client")
-        with ws["session"](folder, headless=False,require_tor_status=False) as b:
+        with ws["session"](folder, headless=False,require_tor_status=False,startup_timeout=120) as b:
             env["browser"]=b
             login(pwd)
             if offline:

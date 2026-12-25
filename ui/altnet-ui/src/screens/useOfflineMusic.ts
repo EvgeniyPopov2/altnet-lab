@@ -6,6 +6,7 @@ import {musicRetries,waitForMusic} from "../core/sites/musicRecovery";
 import {TrafficGate,type DownloadQueue} from "../core/sites/downloadQueue";
 import {effectiveLimit,resourcePause} from "../core/sites/networkPlan";
 import {removeMusic,savedMusic,saveMusic,type SavedSong} from "../core/sites/offlineMusic";
+import {removeVideo,savedVideos,saveVideo,type VideoCopy} from "../core/sites/offlineVideo";
 import type {QueueClip} from "../core/communities/travel";
 
 function allowed(q:DownloadQueue,signal:AbortSignal){
@@ -18,29 +19,39 @@ export const size=(n:number)=>n<1024**2?Math.ceil(n/1024)+" КиБ":Number((n/10
 
 export function useOfflineMusic(profile:Profile,owner:string,cover:(cid:string)=>string|undefined,eligible:(c:QueueClip)=>boolean,musicStream?:MusicStream){
   const [rows,list]=useState<SavedSong[]>([]),[busy,set]=useState(""),[note,tell]=useState("");
+  const [activeCopy,focus]=useState("");
+  const [videos,listVideos]=useState<VideoCopy[]>([]);
   const ref=useRef<AbortController|null>(null);
   const {queue}=useDownloads();
   useEffect(()=>{
     let live=true;
-    const sync=()=>void accountService.offlineMusic(profile,owner).then(savedMusic).then(r=>{if(live)list(r);})
-      .catch(()=>{if(live)tell("Офлайн-коллекция недоступна. Проверьте версию и хранилище клиента.");});
+    let revision=0;
+    const sync=()=>{
+      const ticket=++revision;
+      const warn=()=>{if(live&&revision===ticket)tell("Офлайн-коллекция недоступна. Проверьте версию и хранилище клиента.");};
+      void accountService.offlineMusic(profile,owner).then(savedMusic).then(r=>{if(live&&revision===ticket)list(r);},warn);
+      void accountService.offlineMusic(profile,owner,"video").then(savedVideos).then(r=>{if(live&&revision===ticket)listVideos(r);},warn);
+    };
     sync();
     addEventListener("altnet:offline-music",sync);
     return ()=>{live=false;ref.current?.abort();removeEventListener("altnet:offline-music",sync);};
   },[profile,owner]);
-  const has=(cid:string)=>rows.some(r=>r.cid===cid);
+  const hasVideo=(cid:string)=>videos.some(r=>r.cid===cid&&r.done===r.parts);
+  const has=(cid:string)=>rows.some(r=>r.cid===cid)||hasVideo(cid);
   async function update(items:QueueClip[],remove=false){
     if(ref.current)return;
     const controller=ref.current=new AbortController();
     const signal=controller.signal;
     let count=0;
+    focus(items.map(c=>c.cid).join(","));
     set("Подготовка…");tell("");
     try{
-      const vault=await accountService.offlineMusic(profile,owner);
-      const files=items.filter(c=>c.kind==="music"&&(remove||!has(c.cid)));
+      const files=items.filter(c=>remove||!has(c.cid));
       for(const c of files){
         signal.throwIfAborted();
-        if(remove)await removeMusic(vault,c.cid);
+        const audio=c.kind==="music";
+        const vault=await accountService.offlineMusic(profile,owner,audio?"music":"video");
+        if(remove)await (audio?removeMusic:removeVideo)(vault,c.cid);
         else{
           if(!queue||queue.profile!==profile||!eligible(c))throw Error("blocked");
           const rate=()=>effectiveLimit(queue.snapshot().limit,queue.snapshot().resources);
@@ -72,8 +83,8 @@ export function useOfflineMusic(profile:Profile,owner:string,cover:(cid:string)=
             }
           };
           set(label);
-          await saveMusic(vault,c.cid,signal,{
-            music:true,musicStream,limited:()=>true,
+          const transfer:import("../core/sites/movieLibrary").MovieTransfer={
+            ...(audio?{music:true,musicStream}:{video:true}),limited:()=>true,
             before:async bytes=>{
               await ready();
               if(bytes){await gate.charge(bytes,signal);await ready();}
@@ -85,7 +96,9 @@ export function useOfflineMusic(profile:Profile,owner:string,cover:(cid:string)=
             },
             verified:f=>set(progress=label+" · "+Math.round(f*100)+"%"),
             received:(_bytes,total)=>set(progress=label+" · "+size(total))
-          },cover(c.cid));
+          };
+          if(audio)await saveMusic(vault,c.cid,signal,transfer,cover(c.cid));
+          else await saveVideo(vault,c.cid,signal,transfer,()=>queue.snapshot().resources?.free??null);
         }
         count++;
         dispatchEvent(new Event("altnet:offline-music"));
@@ -93,10 +106,12 @@ export function useOfflineMusic(profile:Profile,owner:string,cover:(cid:string)=
       tell(remove?"Копия удалена с устройства.":"Доступно без сети · "+count);
     }catch(error){
       const reason=error instanceof Error?error.message:"";
-      tell((signal.aborted?"Загрузка отменена.":reason==="blocked"?"Трек недоступен или заблокирован.":reason==="pause"?"Проверьте сеть и ограничения загрузок в сетевом центре. Повторите после звонка или паузы.":
+      dispatchEvent(new Event("altnet:offline-music"));
+      tell((signal.aborted?"Загрузка остановлена.":reason==="blocked"?"Запись недоступна или заблокирована.":reason==="pause"?"Проверьте сеть и ограничения загрузок в сетевом центре. Повторите после звонка или паузы.":
         reason==="Для скачивания нужен аудиотрек до 64 МиБ."||reason==="В офлайн-коллекции недостаточно места."?reason:
-        "Не удалось обновить коллекцию. Проверьте доступность трека и свободное место.")+(count?" Готово · "+count:""));
+        reason.startsWith("Мало места для видео.")?"Недостаточно места для видео. Освободите место на устройстве или удалите ненужные копии.":
+        "Не удалось обновить коллекцию. Проверьте доступность записи и свободное место.")+(count?" Готово · "+count:""));
     }finally{set("");ref.current=null;}
   }
-  return {rows,has,update,busy,note,cancel:()=>ref.current?.abort()};
+  return {rows,videos,activeCopy,hasVideo,has,update,busy,note,cancel:()=>ref.current?.abort()};
 }

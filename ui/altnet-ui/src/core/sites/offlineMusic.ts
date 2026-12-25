@@ -8,16 +8,16 @@ import {volumeBlocks} from "./film";
 import {fetchMovie,watchPlan,type MovieTransfer} from "./movieLibrary";
 import {movieTitle,type Clip} from "./movieShelf";
 
-type Vault=Awaited<ReturnType<typeof accountService.offlineMusic>>;
+export type Vault=Awaited<ReturnType<typeof accountService.offlineMusic>>;
 export type SavedSong=Clip & {cover?:string;size:number;kind:"music"};
 type Entry=SavedSong & {parts:number;secret:string};
-type Op={key:string;op:"add"|"put"|"read"|"delete";value?:string|ArrayBuffer};
+export type Op={key:string;op:"add"|"put"|"read"|"delete";value?:string|ArrayBuffer};
 const database="altnet-offline-audio";
 export const songLimit=64*1024**2,libraryLimit=256*1024**2;
 let local:Promise<IDBDatabase>|undefined;
 // Installed clients store records under the persistent application principal.
 // The browser development build uses its own origin, never an internet tab.
-async function batch(v:Vault,ops:Op[]):Promise<unknown[]>{
+export async function batch(v:Vault,ops:Op[]):Promise<unknown[]>{
   v.check();
   const native=workspaceRecords();
   if(native){
@@ -55,9 +55,10 @@ async function batch(v:Vault,ops:Op[]):Promise<unknown[]>{
     }catch{abort();}
   });
 }
-const keyFor=async(v:Vault,cid:string,i:number)=>v.profile+":"+await digest(v.scope+"|"+cid+"|"+i);
-const indexKey=(v:Vault)=>v.profile+":"+v.scope;
+export const keyFor=async(v:Vault,cid:string,i:number)=>v.profile+":"+await digest(v.scope+"|"+cid+"|"+i);
+export const indexKey=(v:Vault)=>v.profile+":"+v.scope;
 async function index(v:Vault):Promise<Entry[]>{
+  requireValue(v.section==="music");
   const [raw]=await batch(v,[{op:"read",key:indexKey(v)}]);
   if(raw===undefined||raw===null)return [];
   requireValue(typeof raw==="string");
@@ -77,7 +78,7 @@ export async function savedMusic(v:Vault):Promise<SavedSong[]>{
   return (await index(v)).map(({cid,size,title,kind,cover})=>({cid,size,title,kind,...album({cover})}));
 }
 let serial=Promise.resolve();
-function writer(v:Vault,fn:()=>Promise<void>){
+export function writer(v:Vault,fn:()=>Promise<void>){
   const job=serial.then(async()=>{if(navigator.locks)await navigator.locks.request(database+":"+v.scope,fn);else await fn();});
   serial=job.catch(()=>{});
   return job;
@@ -90,7 +91,7 @@ export async function removeMusic(v:Vault,cid:string){
     await commit(v,rows.filter(r=>r.cid!==cid),ops);
   });
 }
-async function importKey(raw:Uint8Array){
+export async function importKey(raw:Uint8Array){
   try{return await crypto.subtle.importKey("raw",raw.slice(),"AES-GCM",false,["encrypt","decrypt"]);}
   finally{raw.fill(0);}
 }

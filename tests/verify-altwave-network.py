@@ -177,6 +177,18 @@ def test(stages, profile, album, soak, shared, cinema=False):
             for n in nodes:
                 expect(n,"closed")
                 close(n)
+            log(profile,"all clients closed, starting offline video")
+            for n in nodes:
+                workers[n]=guest(stages[n],homes[n],profile,"offline",album,False,True)
+                send(n,cid=films[previous[n]],hz=tones[previous[n]])
+            for n in nodes:
+                result=expect(n,"played")
+                assert result["loopbackOnly"] and result["signalMs"]>=8000 and result["hz"]==tones[previous[n]]
+                assert result["height"]==180 and result["position"]>=10
+                checks[n]["offline"]=result
+                log(n,"offline",result)
+                expect(n,"closed")
+                close(n)
             return checks
         roots={n:[] for n in nodes}
         for i in range(3 if album else 1):

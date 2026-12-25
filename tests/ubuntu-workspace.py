@@ -819,7 +819,7 @@ class Browser:
 
 
 @contextmanager
-def session(root, *, executable="/opt/altnet-browser/altnet-browser", headless=True, require_tor_status=True, expected_socket=None):
+def session(root, *, executable="/opt/altnet-browser/altnet-browser", headless=True, require_tor_status=True, expected_socket=None, startup_timeout=60):
     data = root / "appdata"
     profile = data / "altnet/browser-profile"
     profile.mkdir(parents=True,exist_ok=True)
@@ -836,7 +836,7 @@ def session(root, *, executable="/opt/altnet-browser/altnet-browser", headless=T
                 if proc.poll() is not None: raise RuntimeError("Gecko завершился, см. "+str(log.name))
                 try: return socket.create_connection(("127.0.0.1",port),1)
                 except OSError: return None
-            with wait(connect,"Gecko startup",60) as sock:
+            with wait(connect,"Gecko startup",startup_timeout) as sock:
                 sock.settimeout(150)
                 receive(sock); client=Client(sock)
                 client.call("WebDriver:NewSession",{"capabilities":{}})

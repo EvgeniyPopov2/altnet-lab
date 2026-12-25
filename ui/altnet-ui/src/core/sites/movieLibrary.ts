@@ -108,7 +108,7 @@ export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:A
           await waitForMusic(attempt,signal);
           continue;
         }
-        if(!transfer?.music || attempt>=musicRetries)throw Error("Не удалось получить оглавление. Проверьте ссылку и доступность хранителей в выбранном профиле.");
+        if(!(transfer?.music||transfer?.video) || attempt>=musicRetries)throw Error("Не удалось получить оглавление. Проверьте ссылку и доступность хранителей в выбранном профиле.");
         await transfer.retryBlock(attempt);
         await transfer.before(0);
       }
@@ -176,6 +176,7 @@ export async function watchPlan(plan:Pick<MoviePlan,"root"|"title"|"tracks"|"car
 
 export type MovieTransfer={
   music?:boolean;
+  video?:boolean;
   musicStream?:MusicStream;
   ticket?:number;
   limited:()=>boolean;
@@ -230,7 +231,7 @@ async function fromIndex(root:string,profile:PrivacyProfile,raw:ArrayBuffer,tran
           await transfer.before(length);
           try{data=await read([id]);break;}
           catch(error){
-            if(attempt>=(transfer.music?musicRetries:2))throw error;
+            if(attempt>=(transfer.music||transfer.video?musicRetries:2))throw error;
             await transfer.retryBlock(attempt);
           }
         }

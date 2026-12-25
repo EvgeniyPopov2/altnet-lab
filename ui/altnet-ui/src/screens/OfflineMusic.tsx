@@ -9,11 +9,13 @@ import AlbumArt from "./AlbumArt";
 type Library=ReturnType<typeof useOfflineMusic>;
 export function DownloadMusic({library,tracks}:{library:Library;tracks:QueueClip[]}){
   const all=tracks.every(t=>library.has(t.cid));
+  const current=tracks.map(t=>t.cid).join(",")===library.activeCopy;
+  const partial=tracks.length===1&&!all&&library.videos.some(v=>v.cid===tracks[0].cid);
   return <div className="aw-download">
-    {library.busy?<button className="vh-action" onClick={library.cancel}>{library.busy} · Отменить</button>:
-      <button className="vh-action" disabled={all} onClick={()=>void library.update(tracks)}>
-        {all?<HardDrive size={15}/>:<Download size={15}/>}{all?"Доступно офлайн":tracks.length===1?"Скачать на устройство":"Скачать подборку"}</button>}
-    {library.note&&<small role="status">{library.note}</small>}
+    {library.busy&&current?<button className="vh-action" onClick={library.cancel}>{library.busy} · Отменить</button>:
+      <button className="vh-action" disabled={all||!!library.busy} onClick={()=>void library.update(tracks)}>
+        {all?<HardDrive size={15}/>:<Download size={15}/>}{all?"Доступно офлайн":partial?"Продолжить загрузку":tracks.length===1?"Скачать на устройство":"Скачать подборку"}</button>}
+    {current&&library.note&&<small role="status">{library.note}</small>}
   </div>;
 }
 
