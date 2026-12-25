@@ -473,7 +473,41 @@ def battery_state(root=Path("/sys/class/power_supply")):
     return min(level for level,_ in cells),False if all(s in ("Charging","Full","Not charging") for _,s in cells) else None
 
 
-def memory_state(path=Path("/proc/meminfo")):
+def cgroup_memory(total,available,membership=Path("/proc/self/cgroup"),root=Path("/sys/fs/cgroup")):
+    """Учитываем собственный лимит и общую память родительских служб cgroup v2."""
+    try:
+        with membership.open(encoding="utf-8",errors="surrogateescape") as f:
+            entry=next((line[3:].rstrip("\n") for line in f if line.startswith("0::")),None)
+    except OSError:
+        return total,available
+    if not entry or not entry.startswith("/") or ".." in entry.split("/"):
+        return total,available
+    group=root/entry.lstrip("/")
+    while True:
+        try:
+            used=int((group/"memory.current").read_text(encoding="ascii"))
+            if used<0:raise ValueError()
+        except (OSError,ValueError):
+            used=None
+        if used is not None:
+            for field in ("memory.max","memory.high"):
+                try:
+                    value=(group/field).read_text(encoding="ascii").strip()
+                    if value=="max":continue
+                    cap=int(value)
+                    if cap<0:continue
+                except (OSError,ValueError):
+                    continue
+                total=min(total,max(1,cap//MIB))
+                available=min(available,max(0,cap-used)//MIB)
+        if group==root:break
+        group=group.parent
+    return total,available
+
+
+def memory_state(path=None):
+    running=path is None
+    if running:path=Path("/proc/meminfo")
     with path.open(encoding="ascii") as f:
         values={}
         for line in f:
@@ -484,7 +518,8 @@ def memory_state(path=Path("/proc/meminfo")):
     total=values.get("MemTotal:",0)
     available=values.get("MemAvailable:",-1)
     if not 0<=available<=total or total<1024:raise ValueError()
-    return total//1024,available//1024
+    host=total//1024,available//1024
+    return cgroup_memory(*host) if running else host
 
 
 def temperature(root=Path("/sys/class")):
@@ -637,7 +672,10 @@ class ResourceGuard:
         self.weak=bool((total and total<=4096) or (cores and cores<=2))
         if total and available is not None:
             self.tight_ram=available<=max(768 if self.tight_ram else 512,total*(.16 if self.tight_ram else .10))
-            self.empty_ram=available<=max(384 if self.empty_ram else 192,total*(.08 if self.empty_ram else .04))
+            # Порог возобновления должен быть достижим и при малой квоте службы.
+            pause=min(192,total*.40)
+            resume=min(384,total*.70)
+            self.empty_ram=available<=max(resume if self.empty_ram else pause,total*(.08 if self.empty_ram else .04))
         else:self.tight_ram=self.empty_ram=False
         self.warm=temp is not None and temp>=(72 if self.warm else 80)
         self.overheat=temp is not None and temp>=(82 if self.overheat else 90)

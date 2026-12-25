@@ -53,6 +53,7 @@ def main(out, profile):
             a.send(dict(op="setup", peers=people, port=port, onion=onion))
         assert [a.read() for a in guests] == [True, True]
         print(profile, "готовы три клиента", flush=True)
+        runpy.run_path(str(Path(__file__).with_name("platform_gate.py")))["ready"]("groups")
         for n in range(1, 5):
             for a in guests:
                 a.send(dict(op="round", round=n))

@@ -107,6 +107,8 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
   for j in online:
    send(j,hosts=[{str(j):h[str(j)]} if str(j) in h else {} for h in hosts])
    assert recv(j)==dict(ready=True)
+  if dialogs or attachments:
+   runpy.run_path(str(repo/'tests/platform_gate.py'))['ready']('dialogs' if dialogs else 'mail')
   result={}
   def go(j,action,**kw):
    send(j,action=action,**kw)

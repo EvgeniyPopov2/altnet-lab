@@ -22,12 +22,20 @@ os.environ.update(HOME=os.getcwd(),TMPDIR=os.getcwd(),XDG_DATA_HOME=os.getcwd())
 import voice_transport as voice, contact_air as air
 clock=time.monotonic
 sound={}
+ingress={}
+captured=[]
+packet_received=voice.Meter.packet_received
+def received(self):
+    ingress.setdefault(self.identity,[]).append(clock())
+    packet_received(self)
+voice.Meter.packet_received=received
 class Tone:
     def __init__(self,playback=True):
         self.deadline=0
     async def read(self):
         self.deadline=max(clock(),self.deadline+.02)
         await asyncio.sleep(max(0,self.deadline-clock()))
+        captured.append(clock())
         return wave
     async def play(self,data):
         if max(memoryview(data).cast('h'))>300:
@@ -133,10 +141,16 @@ async def main():
                 '-progress','pipe:1','-f','null','-',stdout=asyncio.subprocess.PIPE)
             try:
                 sound.clear()
+                ingress.clear()
+                captured.clear()
                 visual={}
                 sizes={}
-                at=clock()
+                at=previous=clock()
+                loop_gap=0
                 while clock()-at<q['seconds']:
+                    now=clock()
+                    loop_gap=max(loop_gap,now-previous)
+                    previous=now
                     if pulse.done():pulse.result()
                     for who,(serial,jpeg,stamp) in client.video.remote.copy().items():
                         seen=visual.setdefault(who,{})
@@ -148,6 +162,7 @@ async def main():
                             dist=sizes.setdefault(who,{})
                             dist[size]=dist.get(size,0)+1
                     await asyncio.sleep(.012)
+                loop_gap=max(loop_gap,clock()-previous)
                 progress,_=await asyncio.wait_for(movie.communicate(),12)
                 elapsed=clock()-at
                 assert movie.returncode==0
@@ -161,8 +176,11 @@ async def main():
                         gapMs=round(1000*max(gaps)),p95Ms=round(1000*gaps[int(.95*(len(gaps)-1))]))
                 return dict(voice={str(ids.index(k)+1):stats(t) for k,t in sound.items() if t},
                     video={str(ids.index(k)+1):dict(**stats(t.values()),sizes=sizes.get(k,{})) for k,t in visual.items()},
+                    packets={str(ids.index(k)+1):stats(t) for k,t in ingress.items() if t},
+                    capture=stats(captured),loopGapMs=round(1000*loop_gap),
                     peers=len(client.session.state().get('participants',[])),film=movie_frames,elapsed=round(elapsed,2),
-                    local=bool(client.video.local),cameraError=bool(client.video.error))
+                    local=bool(client.video.local),cameraError=bool(client.video.error),
+                    cameraStoppedByDisconnect=client.video.error.startswith("Связь с участником"))
             finally:
                 if movie.returncode is None:
                     movie.kill()
@@ -203,7 +221,15 @@ async def main():
             policy=None
             await wait(lambda:not client.seats,10)
             assert client.session.muted and not client.video.capture
-            await client.command('airPoll',{})
+            # A stalled teardown must fail the test and leave a useful stack trace.
+            leave=asyncio.create_task(client.command('airPoll',{}))
+            done,_=await asyncio.wait([leave],timeout=8)
+            if leave not in done:
+                print(json.dumps(dict(error="leave-timeout",
+                    where=sorted({f.f_lineno for job in asyncio.all_tasks() for f in job.get_stack()
+                                  if f.f_code.co_filename.endswith(("voice_transport.py","contact_air.py"))}))),flush=True)
+                os._exit(2)
+            leave.result()
             assert not client.room
         else:raise ValueError()
         return True
@@ -221,7 +247,18 @@ async def main():
 asyncio.run(main())
 """
 
-def main(out, long=False, disconnect=False):
+def main(out, long=False, disconnect=False, candidate=False):
+    script = actor
+    if candidate:
+        import base64, zlib
+        native = Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"
+        bootstrap = ["import base64,zlib"]
+        for filename, module in (("voice_transport.py","voice"),("contact_air.py","air")):
+            encoded = base64.b64encode(zlib.compress((native/filename).read_bytes())).decode("ascii")
+            bootstrap.append(f"exec(compile(zlib.decompress(base64.b64decode('{encoded}')), "
+                             f"'candidate/{filename}', 'exec'), {module}.__dict__)")
+        assert script.count("clock=time.monotonic")==1
+        script = script.replace("clock=time.monotonic", "\n".join([*bootstrap,"clock=time.monotonic"]))
     length = 30 if long else 10
     manifest = json.loads((out/"manifest.json").read_text())
     report = out/("cinema-air-disconnect.json" if disconnect else "cinema-air-long.json" if long else "cinema-air.json")
@@ -240,7 +277,7 @@ def main(out, long=False, disconnect=False):
             home = run(c, "umask 077; mktemp -d /dev/shm/altnet-names.XXXXXXXX")
             assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}', home)
             stack.callback(test["cleanup"], c, home)
-            agents.append(test["Agent"](stack, c, home, actor))
+            agents.append(test["Agent"](stack, c, home, script))
         def all_nodes(op, **data):
             print(op, flush=True)
             for i, a in enumerate(agents):
@@ -252,6 +289,7 @@ def main(out, long=False, disconnect=False):
             return replies
         group = all_nodes("new")
         all_nodes("prepare", seconds=length)
+        runpy.run_path(str(Path(__file__).with_name("platform_gate.py")))["ready"]("air")
         all_nodes("setup", group=group)
         all_nodes("join")
         all_nodes("show")
@@ -278,21 +316,24 @@ def main(out, long=False, disconnect=False):
                 time.sleep(2)
                 sample = all_nodes("sample", seconds=6)
                 recovery.append(dict(checks=checks, sample=sample))
-        all_nodes("timeout")
         rounds = [(limited,{"1","2"},{"3"}),(together,{"1","2","3"},{"1","3"})]
         rounds.extend((v["sample"],{"1","2","3"},{"1","3"}) for v in recovery)
+        # Сохраняем измерения и при провале строгого критерия качества.
+        (out/(report.stem+"-measurements.json")).write_text(json.dumps(
+            dict(candidate=candidate,limited=limited,together=together,recovery=recovery),indent=2))
+        all_nodes("timeout")
         for sample, microphones, cameras in rounds:
             for i, r in enumerate(sample, 1):
                 assert r["peers"]==2 and r["film"]==(length*30 if sample is together else 180)
                 assert set(r["voice"])==microphones-{str(i)} and set(r["video"])==cameras-{str(i)}
                 assert all(x["fps"]>45 and x["gapMs"]<250 for x in r["voice"].values())
                 assert all(sum(x["sizes"].values())==x["frames"]>3 for x in r["video"].values())
-    report.write_text(json.dumps(dict(package=manifest["package"], synthetic=True, network="Yggdrasil",
+    report.write_text(json.dumps(dict(package=manifest["package"], candidate=candidate, synthetic=True, network="Yggdrasil",
         film="720p30 vp8/opus, ffmpeg decode",openWarmup=ready,fullWarmup=full,
         defaultMuted=True, deniedCapture=True, revoke=True, grantDoesNotCapture=True, timeout=True,
         limited=limited, together=together, recovery=recovery),indent=2))
     print("Cinema air ok", flush=True)
 
 if __name__=="__main__":
-    assert sys.argv[2:] in ([],["--long"],["--disconnect"])
-    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--disconnect" in sys.argv)
+    assert sys.argv[2:] in ([],["--long"],["--disconnect"],["--disconnect","--candidate"])
+    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--disconnect" in sys.argv,"--candidate" in sys.argv)

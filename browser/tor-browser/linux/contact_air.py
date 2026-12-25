@@ -659,6 +659,7 @@ class Lobby:
         if policy is not None:
             require(not self.room)
             self.cinema_policy(policy,host,[v["id"] for v in entries])
+            self.session.cinema_playout=True
             self.session.may_hear=lambda who:self.permit(who,1)
         if self.room:
             require(not self.cinema)
@@ -683,6 +684,7 @@ class Lobby:
         self.policy_timer=None
         self.cinema=None
         self.seats={}
+        self.session.cinema_playout=False
         self.session.may_hear=None
         self.session.room=None
         self.room=self.host=None

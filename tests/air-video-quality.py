@@ -21,6 +21,21 @@ def jpeg(width,height):
 
 
 class Quality(unittest.TestCase):
+    @unittest.skipUnless(sys.platform=="linux" and Path("/usr/bin/ffmpeg").is_file(), "native Ubuntu capture")
+    def test_video_child_yields_cpu_without_reprioritizing_the_microphone(self):
+        import os
+        voice=runpy.run_path(str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux/voice_transport.py"))
+        priority=os.getpriority(os.PRIO_PROCESS,0)
+        # Both processes have only local synthetic inputs. No Pulse connection.
+        for args,expected in ((["/usr/bin/ffmpeg","-v","error","-f","lavfi","-i","color=size=64x64",
+                                "-f","rawvideo","pipe:1"],min(19,priority+5)),(["/usr/bin/sleep","5"],priority)):
+            child=voice["start_audio"](args,True)
+            try:
+                self.assertEqual(os.getpriority(os.PRIO_PROCESS,child.pid),expected)
+                self.assertEqual(os.getpriority(os.PRIO_PROCESS,0),priority)
+            finally:
+                voice["stop_process"](child)
+
     def test_receiver_timing_distinguishes_serialization_from_round_trip(self):
         controller=camera["DistantQuality"](.8,0)
         remote=camera["DISTANT"]
@@ -99,6 +114,69 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
         self.lobby=SimpleNamespace(known={"peer":(self.contact,b"pin")},roster=[self.contact],room="same",
             session=SimpleNamespace(phase="connected",room=SimpleNamespace(members=self.members)))
         self.video=camera["Video"](self.lobby)
+
+    @unittest.skipUnless(sys.platform=="linux","native Ubuntu audio")
+    async def test_leave_retries_interrupted_cancellation_and_drains_workers(self):
+        voice=runpy.run_path(str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux/voice_transport.py"))
+        session=voice["Session"]()
+        session.dynamic=([({"selfName":"test"},None,None,"test")],b"room")
+        entered,closed=asyncio.Event(),asyncio.Event()
+        async def stalled(*args):
+            try:
+                entered.set()
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                # Model a read finishing concurrently with the leave request.
+                await asyncio.Future()
+            finally:
+                closed.set()
+        with patch.dict(voice["Room"].run.__globals__,Pulse=Mock()),patch.object(voice["Room"],"link",stalled):
+            session.join(False)
+            await asyncio.wait_for(entered.wait(),1)
+            leaving=asyncio.create_task(session.leave())
+            try:
+                done,_=await asyncio.wait([leaving],timeout=2)
+                self.assertIn(leaving,done)
+                leaving.result()
+                self.assertTrue(closed.is_set())
+                self.assertEqual(session.phase,"idle")
+                self.assertTrue(all(task.done() for task in session.room.workers))
+            finally:
+                for task in session.room.workers:
+                    task.cancel()
+                await asyncio.gather(leaving,return_exceptions=True)
+
+    @unittest.skipUnless(sys.platform=="linux","native Ubuntu audio")
+    async def test_late_audio_flushes_without_another_batch_delay(self):
+        voice=runpy.run_path(str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux/voice_transport.py"))
+        send=voice["Room"].transmit
+        queue=asyncio.Queue()
+        frames=[b"\x00\x01"+bytes([i]) for i in range(7)]
+        for frame in frames[:5]:
+            queue.put_nowait(frame)
+        meter=voice["Meter"]()
+        meter.distant_video.add("camera")
+        stamp=1.
+        batches=[]
+        async def drain():
+            nonlocal stamp
+            if len(batches)==1:
+                stamp+=.2
+                for frame in frames[5:]:
+                    queue.put_nowait(frame)
+            else:
+                raise EOFError
+        async def wait_for(job,timeout):
+            if timeout!=5 and queue.empty():
+                job.close()
+                self.fail("overdue speech is waiting for another frame")
+            return await job
+        writer=SimpleNamespace(write=batches.append,drain=drain)
+        with patch.dict(send.__globals__,time=SimpleNamespace(monotonic=lambda:stamp),
+                        asyncio=SimpleNamespace(wait_for=wait_for,TimeoutError=asyncio.TimeoutError)):
+            with self.assertRaises(EOFError):
+                await send(None,writer,queue,meter)
+        self.assertEqual(batches,[b"".join(frames[:5]),b"".join(frames[5:])])
 
     @unittest.skipUnless(sys.platform=="linux","native Ubuntu audio")
     async def test_long_route_groups_opus_without_changing_packets(self):

@@ -8,13 +8,7 @@ import {writeFileSync} from "node:fs";
 import {join} from "node:path";
 const {values:{url}}=parseArgs({options:{url:{type:"string"}}});
 assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
-const screens={
-  profile:".an-preferences",feed:".an-overview",messages:"[data-dialog-empty]",
-  servers:".cm-empty h1",video:"[data-video-hub]",explore:"[data-communities]",
-  mail:".im-address",reputation:".rep-page",security:"[data-security-center]",
-  builder:".builder-sidebar .studio-widgets,button[aria-label='Открыть панель виджетов']",
-  browser:".browser-return"
-};
+import {screens} from "./qa-sections.mjs";
 const themes=["pulse","folio"],accents=["default","mint","violet","blue","amber"];
 const results=[];
 const browser=await chromium.launch();

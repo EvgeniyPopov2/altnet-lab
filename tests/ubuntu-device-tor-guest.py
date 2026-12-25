@@ -144,6 +144,37 @@ def save_identity(browser,setup):
     assert browser.panel("return (await win.altNetRecords.batch('altnet-account-v1',[{op:'put',key:'current',value:{expected:0,next:args[0]}}]))[0]===true;",item.pop('row'))
     return item
 
+def visit_sections(offset):
+    """Фиксируем отрисовку конкретного содержимого, а не только смену адреса."""
+    global phase
+    screens=[
+        ("profile","[data-identity-action=lock]"),("feed",".an-overview"),
+        ("messages","[data-dialog-empty],.an-preferences,.dm-panel"),("servers",".cm-empty h1,.cm-room"),
+        ("video","[data-video-hub=anon]"),("explore","[data-communities]"),
+        ("mail",".im-address"),("reputation",".rep-page"),
+        ("security","[data-security-center=anon]"),
+        ("builder",".builder-sidebar .studio-widgets,button[aria-label='Открыть панель виджетов']"),
+        ("browser",".browser-return"),
+    ]
+    assert offset in (0,4,8)
+    rows=[]
+    for _ in range(4):
+        for name,selector in screens[offset:]+screens[:offset]:
+            phase="load-"+name
+            start=time.monotonic()
+            browser.panel("win.location.hash='#section/'+args[0];return true;",name)
+            wait(lambda:browser.panel("""
+              const [name,selector]=args,d=win.document;
+              const active=name==='browser'||name==='builder'||d.querySelector('[data-section="'+name+'"]');
+              return !!active && [...d.querySelectorAll(selector)].some(el=>el.getClientRects().length &&
+                  win.getComputedStyle(el).visibility!=='hidden');
+            """,name,selector),phase,20)
+            rows.append([name,round(1000*(time.monotonic()-start))])
+            time.sleep(.92)
+    profile()
+    return rows
+
+
 def run():
     global phase,browser
     base=Path(sys.argv[1]).resolve(strict=True)
@@ -205,6 +236,10 @@ def run():
                             time.sleep(.6)
                         wait(lambda:not m['visible']("[data-login-alert]"),phase,15)
                         send(status='done')
+                        continue
+                    if op=='sections':
+                        assert not locked
+                        send(status='visited',rows=visit_sections(msg['offset']))
                         continue
                     if op=='check':
                         current=check()

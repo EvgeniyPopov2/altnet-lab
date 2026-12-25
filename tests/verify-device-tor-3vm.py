@@ -6,7 +6,7 @@ lab=runpy.run_path(str(tests/'verify-mailbox-3vm.py'))
 qa=lab['qa']
 nodes=lab['nodes']
 
-def main(dist,out,installed_manifest=None,linked=False):
+def main(dist,out,installed_manifest=None,linked=False,sections=False):
     assert __debug__ and not out.exists() and out.parent.resolve()==dist.parent.resolve()==qa['QA'].resolve()
     installed=json.loads(installed_manifest.read_text(encoding='utf-8')) if installed_manifest else None
     if linked:assert installed
@@ -75,6 +75,17 @@ def main(dist,out,installed_manifest=None,linked=False):
         if linked:
             action(b,'on',c);action(c,'on',b)
         log('armed')
+        if sections:
+            runpy.run_path(str(tests/"platform_gate.py"))["ready"]("tor")
+            for i,n in enumerate(nodes):
+                guests[n].send(dict(op='sections',offset=i*4))
+            visits={n:receive(n,'visited')['rows'] for n in nodes}
+            for rows in visits.values():
+                names=[name for name,ms in rows]
+                assert len(names)==44 and len(set(names))==11 and all(names.count(s)==4 for s in set(names))
+            report['visits']=visits
+            checks['sectionsDuringSync']=True
+            log('sections complete')
         def synced(rows):
             return all(r['phase']=='listening' and r['marks']==[1,2,3] and r['contact'] and r['vote'] and r['confirmed']==r['enabled']>0 and not r['review'] for r in rows)
         until(nodes,synced)
@@ -170,4 +181,5 @@ if __name__=='__main__':
     parser.add_argument('out',type=Path)
     parser.add_argument('--installed-manifest',type=Path)
     parser.add_argument('--linked',action='store_true')
+    parser.add_argument('--sections',action='store_true')
     main(**vars(parser.parse_args()))

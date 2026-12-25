@@ -104,6 +104,56 @@ class ResourceLimits(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(g.report()["link"],"unknown")
         self.assertEqual(set(g.report()),{"cpu","battery","draining","free","link","flags","limit","hold","full","ram","available","temp","cores","weak","budget"})
 
+    def test_nested_cgroup_memory_and_unlimited_child(self):
+        tree=self.root/"cgroup"
+        group=tree/"slice"/"service"
+        group.mkdir(parents=True)
+        member=self.root/"self"
+        member.write_text("0::/slice/service\n")
+        def limits(path,used,maximum,high):
+            for name,value in (("current",used),("max",maximum),("high",high)):
+                (path/("memory."+name)).write_text(str(value*store.MIB if isinstance(value,int) else value)+"\n")
+        def read():return store.cgroup_memory(4096,2500,member,tree)
+        limits(group,50,"max","max")
+        self.assertEqual(read(),(4096,2500))
+        limits(group.parent,1900,2048,"max")
+        self.assertEqual(read(),(2048,148))
+        limits(group,450,1024,512)
+        self.assertEqual(read(),(512,62))
+        self.assertEqual(store.cgroup_memory(4096,10,member,tree),(512,10))
+        limits(group,530,1024,512)
+        self.assertEqual(read(),(512,0))
+        (group/"memory.current").unlink()
+        self.assertEqual(read(),(2048,148))
+        member.write_text("0::/../other\n")
+        self.assertEqual(read(),(4096,2500))
+        member.write_text("2:cpu:/other\n")
+        self.assertEqual(read(),(4096,2500))
+
+    def test_small_cgroup_resumes_without_ignoring_full_disk(self):
+        for total,low,recover in [(256,80,220),(512,144,480),(4096,180,1200)]:
+            self.guard.metrics(total,low,None,2)
+            self.assertFalse(self.window.allows())
+            self.assertFalse(self.window.allows(True))
+            self.guard.update(None,None,None,0,(total,recover,None,2))
+            self.assertFalse(self.window.allows())
+            self.assertTrue(self.window.allows(True))
+            self.guard.update(None,None,None,1024)
+            self.assertTrue(self.window.allows())
+
+    def test_combined_pressure_only_reopens_a_direction_when_all_its_guards_clear(self):
+        for ticks,available,free,cpu,download,upload in [
+                ((100,70),480,900,False,True,True),
+                ((200,71),140,0,False,False,False),
+                ((300,72),140,0,True,False,False),
+                ((400,82),480,900,True,False,False),
+                ((500,122),480,0,False,False,True),
+                ((600,192),480,900,False,True,True)]:
+            self.guard.update(ticks,None,None,free,(512,available,None,2))
+            self.assertEqual(self.guard.critical,cpu)
+            self.assertEqual(self.window.allows(),download)
+            self.assertEqual(self.window.allows(True),upload)
+
     def test_available_ram_and_real_temperature_sources(self):
         info=self.root/"meminfo"
         info.write_text("MemTotal: 4194304 kB\nMemFree: 1 kB\nMemAvailable: 786432 kB\n")

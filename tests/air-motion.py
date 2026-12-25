@@ -209,6 +209,64 @@ class Motion(unittest.IsolatedAsyncioTestCase):
                 session.cancel()
                 await asyncio.gather(session,return_exceptions=True)
 
+    async def test_cinema_prebuffers_but_checks_permission_again_before_playout(self):
+        import voice_transport as voice
+        for cinema, revoke in ((False,False),(True,False),(True,True)):
+            meter = voice.Meter()
+            meter.identity = "guest"
+            reader = asyncio.StreamReader()
+            decoded = asyncio.Event()
+            played = asyncio.Event()
+            allowed = True
+            session = SimpleNamespace(cinema_playout=cinema,may_hear=lambda who: allowed and who=="guest")
+            def decode(data):
+                decoded.set()
+                return data * voice.SAMPLES*2
+            async def play(pcm):
+                played.set()
+            reader.feed_data(b"\x00\x01m")
+            task = asyncio.create_task(voice.Session.receive(session,reader,SimpleNamespace(decode=decode),
+                                                            meter,SimpleNamespace(play=play)))
+            try:
+                await asyncio.wait_for(decoded.wait(),1)
+                if cinema:
+                    await asyncio.sleep(.035)
+                    self.assertFalse(played.is_set())
+                if revoke:
+                    allowed=False
+                    await asyncio.sleep(.25)
+                    self.assertFalse(played.is_set())
+                    self.assertFalse(task.done())
+                else:
+                    await asyncio.wait_for(played.wait(),1)
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+
+    async def test_enabling_distant_video_during_playback_keeps_speech_running(self):
+        import voice_transport as voice
+        reader = asyncio.StreamReader()
+        meter = voice.Meter()
+        played = []
+        complete = asyncio.Event()
+        async def play(pcm):
+            played.append((pcm[0],time.monotonic()))
+            if len(played)==5:
+                meter.distant_video.add("new camera")
+            if len(played)==18:
+                complete.set()
+        reader.feed_data(b"".join(b"\x00\x01"+bytes([n]) for n in range(1,19)))
+        codec = Mock(decode=lambda data: data * voice.SAMPLES*2)
+        task = asyncio.create_task(voice.Session.receive(SimpleNamespace(),reader,codec,meter,SimpleNamespace(play=play)))
+        try:
+            await asyncio.wait_for(complete.wait(),2)
+            self.assertEqual([n for n,_ in played],list(range(1,19)))
+            self.assertLess(played[5][1]-played[4][1],.08)
+            self.assertGreater(played[-1][1]-played[5][1],.20)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
     async def test_recovered_camera_does_not_stop_playing_speech_for_another_prefill(self):
         import voice_transport as voice
         reader = asyncio.StreamReader()

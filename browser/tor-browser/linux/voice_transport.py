@@ -941,9 +941,16 @@ _LIBC = C.CDLL(None)
 def start_audio(args, recording):
     # In addition to orderly EOF/leave, SIGKILL of the helper tears down its audio children.
     parent_pid = os.getpid()
+    # Keep the microphone and speaker at normal priority when capture competes for CPU.
+    camera = recording and args[0] == "/usr/bin/ffmpeg"
     def child_lifetime():
         if _LIBC.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent_pid:
             os._exit(1)
+        if camera:
+            try:
+                os.nice(5)
+            except OSError:
+                pass  # Scheduling is optional on restricted devices.
     proc = subprocess.Popen(args, stdin=subprocess.DEVNULL if recording else subprocess.PIPE,
                             stdout=subprocess.PIPE if recording else subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, bufsize=0, close_fds=True, preexec_fn=child_lifetime)
@@ -1165,6 +1172,19 @@ def load_room():
     return routes, b"ALTNET-ROOM\x01" + roster
 
 
+async def stop_media_tasks(tasks, grace=.25):
+    """Drain owned media workers even if a completed read won the first cancellation race."""
+    tasks=tuple(tasks)
+    if not tasks:
+        return
+    for task in tasks:
+        task.cancel()
+    _,pending=await asyncio.wait(tasks,timeout=grace)
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*tasks,return_exceptions=True)
+
+
 class Room:
     """One microphone/encoder, one pinned TLS stream and one playback/meter per peer."""
     def __init__(self, session, config):
@@ -1173,6 +1193,7 @@ class Room:
         self.members = {}
         self.ready = asyncio.Event()
         self.channels = set()
+        self.stopping = False
         self.session.self_name = self.routes[0][0]["selfName"]
 
     def people(self):
@@ -1217,6 +1238,7 @@ class Room:
                 codec.close()
 
     async def transmit(self, writer, queue, meter):
+        last_write = None
         while True:
             first=await queue.get()
             group=[first]
@@ -1224,12 +1246,23 @@ class Room:
                 # На дальнем маршруте пять исходных 20-мс кадров могут разделить
                 # один заголовок TLS/TCP. Граница каждого кадра сохраняется.
                 deadline=time.monotonic()+.084
+                # Если процессор или канал уже задержал следующий блок,
+                # не добавляем к паузе ещё 84 мс ожидания полной пачки.
+                if last_write is not None:
+                    deadline=min(deadline,last_write+5*SAMPLES/RATE+.004)
                 while len(group)<5:
+                    if not queue.empty():
+                        group.append(queue.get_nowait())
+                        continue
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:
+                        break
                     try:
-                        group.append(await asyncio.wait_for(queue.get(),deadline-time.monotonic()))
+                        group.append(await asyncio.wait_for(queue.get(),remaining))
                     except asyncio.TimeoutError:
                         break
             writer.write(b"".join(group))
+            last_write=time.monotonic()
             await asyncio.wait_for(writer.drain(), 5)
 
     async def link(self, route, context, pin, identity):
@@ -1282,7 +1315,7 @@ class Room:
 
     async def media_loop(self, route, identity, channels):
         recent_video=False
-        while True:
+        while not self.stopping:
             writer = codec = output = None
             pumps = []
             marker = None
@@ -1366,10 +1399,10 @@ class Room:
             self.extend(self.routes)
             await self.failure
         finally:
+            self.stopping = True
             self.failure.cancel()
-            for task in self.workers:
-                task.cancel()
-            await asyncio.gather(*self.workers, return_exceptions=True)
+            # Give nested ingress/playout cleanup time to finish before retrying.
+            await stop_media_tasks(self.workers,grace=1.)
 
 
 class Session:
@@ -1383,6 +1416,7 @@ class Session:
         self.dynamic = None
         self.noise = MicrophoneFilter()
         self.on_peer_left = None
+        self.cinema_playout = False
         self.room = None
         self.challenge = {}
 
@@ -1501,6 +1535,7 @@ class Session:
         async def playout():
             deadline = None
             first_frame = True
+            cinema = getattr(self, "cinema_playout", False)
             while True:
                 pcm = await packets.get()
                 if not pcm:
@@ -1508,14 +1543,33 @@ class Session:
                     meter.reset()
                     deadline = None
                     continue
-                if meter.video_playout():
+                distant = meter.video_playout()
+                if distant or cinema:
                     # Оставляем короткий запас настоящей речи, пока сеть читает
                     # следующие пакеты. Pulse получает их по часам аудиокадров.
                     now = time.monotonic()
                     if deadline is None:
-                        await asyncio.sleep(.42)
-                        now = time.monotonic()
-                        deadline = now - .12
+                        if reserve.started:
+                            # Камера договорилась о режиме уже во время речи.
+                            # Продолжаем выдавать кадры из живой очереди без
+                            # второй стартовой паузы между словами.
+                            deadline = now
+                        elif cinema and not distant:
+                            # В кинозале входящие пакеты часто приходят пачками
+                            # при одновременном декодировании фильма. Держим
+                            # семь кадров в очереди и два передаём устройству.
+                            await asyncio.sleep(9*SAMPLES/RATE)
+                            now = time.monotonic()
+                            deadline = now - 2*SAMPLES/RATE
+                        else:
+                            await asyncio.sleep(.42)
+                            now = time.monotonic()
+                            deadline = now - .12
+                    elif (cinema and not distant and now - deadline > .06
+                          and (reserve.milliseconds(now) or 0) <= 140):
+                        # После опоздания не выгружаем сразу всю следующую
+                        # пачку. Продолжаем с текущего блока без нового ожидания.
+                        deadline = now - 2*SAMPLES/RATE
                     elif now - deadline > .6:
                         deadline = now - .12
                     await asyncio.sleep(max(0, deadline - now))
@@ -1537,10 +1591,10 @@ class Session:
         try:
             await asyncio.gather(*pumps)
         finally:
-            for pump in pumps:
-                pump.cancel()
-            await asyncio.gather(*pumps, return_exceptions=True)
-            if meter.playout is reserve:meter.playout=None
+            try:
+                await stop_media_tasks(pumps)
+            finally:
+                if meter.playout is reserve:meter.playout=None
 
     async def run(self):
         writer, codec, pumps = None, None, []
