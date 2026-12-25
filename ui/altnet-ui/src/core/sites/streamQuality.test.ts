@@ -74,6 +74,19 @@ describe("Качество по реальной доставке блоков",
     load(0,0,.15,true);
     expect(selector.select(state,true)).toBe(0);
   });
+  it("восстанавливает HD после двух быстрых чтений, но не по кэшу и не при перегрузке",()=>{
+    const {selector,load}=reader();
+    load(0,512*1024,16);
+    load(0);load(0,0);load(0,0);
+    expect(selector.select(state,true)).toBe(0);
+    load(0);
+    expect(selector.select(state,true)).toBe(1);
+    expect(selector.select({...state,overloaded:true},true)).toBe(0);
+    load(1);load(1);
+    expect(selector.select({...state,overloaded:true},true)).toBe(0);
+    expect(playbackState({...state,overloaded:true}).overloaded).toBe(true);
+    expect(playbackState({...state,overloaded:1 as unknown as boolean}).overloaded).toBeUndefined();
+  });
   it("учитывает объём и время, холодное открытие и короткий хвост не сбрасывают качество",()=>{
     const {selector,load}=reader();
     load(0,512*1024,.35);load(0,512*1024,.33);

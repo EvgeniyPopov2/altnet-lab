@@ -45,6 +45,28 @@
 .vh-welcome>div {padding:clamp(18px,4cqw,42px);display:grid;justify-items:start;gap:14px}
 .vh-welcome p {max-width:48ch;font-size:14px}
 .vh-welcome .vh-art {height:100%;max-height:270px;min-height:205px}
+.vh-resume {display:grid;grid-template-columns:clamp(128px,17cqw,184px) minmax(0,1fr) auto;gap:clamp(14px,2.4cqw,30px);
+  align-items:center;border:1px solid var(--an-line);border-radius:16px;text-align:left;background:var(--an-panel);
+  padding:10px clamp(14px,2.4cqw,30px) 10px 10px;color:var(--an-ink)}
+.vh-resume:hover {border-color:var(--an-accent)}
+.vh-still {display:grid;place-items:center;position:relative;overflow:hidden;border-radius:10px;aspect-ratio:16/9}
+.vh-still .vh-art {position:absolute;height:100%}
+.vh-still svg:not(.vh-art) {z-index:1;width:36px;height:36px;border-radius:50%;padding:9px;color:white;background:#091319bb}
+.vh-return {display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+.vh-return strong {font-size:clamp(16px,2.2cqw,22px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.vh-return .vh-kicker {font-size:12px;font-weight:700}
+.vh-left {text-align:right;font-size:14px;font-variant-numeric:tabular-nums}
+.vh-left small {display:block}
+.vh-return progress {appearance:none;background:var(--an-line);border-radius:8px;overflow:hidden}
+.vh-return progress::-webkit-progress-bar {background:var(--an-line)}
+.vh-return progress::-webkit-progress-value {background:var(--an-accent)}
+.vh-return progress::-moz-progress-bar {background:var(--an-accent)}
+@container(max-width:550px){
+  .vh-resume {grid-template-columns:26% minmax(0,1fr);padding:10px;gap:5px 12px}
+  .vh-still {grid-row:span 2;aspect-ratio:1.12}
+  .vh-left {grid-column:2;display:flex;justify-content:space-between;font-size:12px;text-align:left;flex-wrap:wrap}
+  .vh-left small {font-size:12px}
+}
 .vh-art {display:block;width:100%;height:auto;object-fit:cover}
 .vh-grid,.vh-channels {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,276px),1fr));gap:26px 18px}
 .vh-grid article,.vh-channels article {min-width:0;display:flex;flex-direction:column;align-items:stretch;gap:10px}

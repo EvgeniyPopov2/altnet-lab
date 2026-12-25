@@ -32,9 +32,26 @@
   background:var(--signal);color:var(--an-on-accent,#192216);border-radius:100%;
 }
 .an-theatre .deck-buttons .deck-sync{display:flex;justify-content:center;gap:4px;flex-basis:auto;width:auto;font-size:12px;padding:0 7px;color:var(--signal)}
+.deck-buttons .deck-skip{position:relative}
+.an-theatre .deck-buttons .deck-skip svg{width:24px;height:24px;stroke-width:1.5}
+.deck-skip span{position:absolute;font:bold 10px/1 system-ui;top:15px}
+.deck-swipe{font-size:12px;color:var(--dim);white-space:nowrap}
+.ds-reel .deck-buttons small{flex-shrink:0}
+@container(max-width:405px){
+  .an-theatre .deck-buttons{gap:4px}
+}
+@container(max-width:316px){
+  .deck-swipe{display:none}
+  .an-theatre .deck-volume{display:none}
+}
 .deck-buttons small{margin-left:auto;font-variant-numeric:tabular-nums}
 .an-theatre .deck-meter{font-size:11px;font-variant-numeric:tabular-nums;color:var(--dim)}
 .an-theatre .deck-meter input[type=range]{cursor:pointer;padding:0;height:18px;min-height:0;border:0;flex:1;accent-color:var(--signal);background:none}
+.an-theatre .deck-meter input[type=range]{appearance:none;min-width:0;margin-inline:3px;touch-action:pan-y}
+.an-theatre .deck-meter input[type=range]::-webkit-slider-thumb{appearance:none;width:12px;height:12px;border-radius:50%;background:var(--signal)}
+.an-theatre .deck-meter input[type=range]::-moz-range-thumb{width:12px;height:12px;border:0;border-radius:50%;background:var(--signal)}
+.an-theatre .deck-meter input[type=range]::-moz-range-track{background:transparent}
+@media (forced-colors:active){.an-theatre .deck-meter input[type=range]{appearance:auto}}
 .deck-extra:not([hidden]){flex-wrap:wrap;border-top:1px solid var(--rim);padding-top:12px}
 .deck-extra[hidden]{display:none}
 .deck-extra>code{font:11px/1.6 monospace;overflow-wrap:anywhere;user-select:all;max-width:100%}
@@ -58,6 +75,7 @@
 .an-mini.an-song .cinema-deck{grid-template-columns:52px minmax(0,1fr);column-gap:9px}
 .an-mini.an-song .vh-frame{height:52px;min-height:0;grid-area:1/1;border-radius:11px;pointer-events:none}
 .an-mini.an-song .deck-title{grid-area:1/2}
+.cinema-deck .deck-output{grid-column:1/-1;color:var(--an-warning,#f1c785)}
 .an-mini.an-song :is(.deck-buttons,.deck-meter){grid-column:span 2}
 .cinema-lobby,.cinema-start{
   color:var(--an-ink);padding:12px 14px;border:1px solid var(--an-line);border-radius:14px;

@@ -43,16 +43,16 @@ function player(stage=false) {
     MediaSource, HTMLVideoElement:Video, HTMLAudioElement:class {}, IntersectionObserver:class {},
     URL:{createObjectURL:()=>"blob:film",revokeObjectURL:revoke}, performance:{now:()=>now},
     Option:class {},
-    document:{body:{classList:{toggle:vi.fn()}},querySelectorAll:()=>[video],querySelector:()=>({append:vi.fn()}),
-      createElement:(tag:string)=>tag==="select"?Object.assign(new EventTarget(),{add:vi.fn(),setAttribute:vi.fn()}):button},
+    document:{body:{classList:{toggle:vi.fn()}},querySelectorAll:()=>[video],querySelector:()=>({append:vi.fn(),prepend:vi.fn()}),
+      createElement:(tag:string)=>tag==="select"?Object.assign(new EventTarget(),{add:vi.fn(),setAttribute:vi.fn(),value:"-1",options:[{textContent:""}]}):button},
     addEventListener:page.addEventListener.bind(page), parent,
   });
   const emit=(type="timeupdate")=>video.dispatchEvent(new Event(type));
-  const respond=(start:number,until:number,delay=50,source=parent,music=false,size=4)=>{
+  const respond=(start:number,until:number,delay=50,source=parent,music=false,size=4,levels?:number[])=>{
     now+=delay;
     if(source===parent)end=until;
     const event=Object.assign(new Event("message"),{source,data:{type:"altnet.media-result",id:0,
-      part:{mime:"video/webm",start,end:until,duration:180,music,bytes:new Uint8Array(size)}}});
+      part:{mime:"video/webm",start,end:until,duration:180,music,levels,bytes:new Uint8Array(size)}}});
     page.dispatchEvent(event);
   };
   const position=(at:number)=>page.dispatchEvent(Object.assign(new Event("message"),{source:parent,data:{type:"altnet.movie-position",at}}));
@@ -63,6 +63,22 @@ function player(stage=false) {
 }
 
 describe("Запас потокового видео",()=>{
+  it("отличает перегрузку декодера от разовой потери кадров и перемотки",()=>{
+    for(const mode of ["single","repeat","seek"]){
+      const p=player(true);
+      let totalVideoFrames=24,droppedVideoFrames=0;
+      Object.assign(p.video,{videoHeight:1080,getVideoPlaybackQuality:()=>({totalVideoFrames,droppedVideoFrames})});
+      p.position(0);p.emit("click");p.respond(0,30,50,undefined,false,4,[360,720,1080]);
+      p.emit();
+      totalVideoFrames+=24;droppedVideoFrames+=4;p.emit();
+      if(mode==="seek")p.emit("seeking");
+      totalVideoFrames+=24;droppedVideoFrames+=mode==="single"?1:4;
+      p.video.currentTime=29;p.emit();
+      expect(p.messages.filter(m=>"type" in m&&m.type==="altnet.media").at(-1)).toMatchObject({
+        overloaded:mode==="repeat",at:30.001,
+      });
+    }
+  });
   it("отбрасывает запоздавший фрагмент при двух перемотках до открытия дорожки",()=>{
     const p=player(true);
     p.position(0);p.emit("click");

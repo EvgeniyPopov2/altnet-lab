@@ -4,19 +4,21 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 const dir=mkdtempSync(join(tmpdir(),"altnet-film-"));
 const song=process.argv.includes("--song");
-const tone=song?Number(process.argv.find(arg=>arg.startsWith("--tone="))?.slice(7)??440):440;
+const cinema=process.argv.includes("--cinema");
+const tone=song||cinema?Number(process.argv.find(arg=>arg.startsWith("--tone="))?.slice(7)??440):440;
 if(!Number.isInteger(tone)||tone<200||tone>2000)throw Error("Invalid test frequency");
 const short=process.argv.includes("--short-clip")||song;
 const feature=process.argv.includes("--feature");
 const continuity=process.argv.includes("--continuity");
-const duration=continuity?(song?132:76):feature?96:short?6:process.argv.includes('--buffer')?44:20;
+const vp9=process.argv.includes("--vp9");
+const duration=cinema?180:continuity?(song?132:76):feature?96:short?6:process.argv.includes('--buffer')?44:20;
 function movie(width,height,rate){
   const path=join(dir,height+".webm");
   try{
     execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
-      "-nostdin","-loglevel","error",...(song?[]:["-f","lavfi","-i","testsrc2=size="+width+"x"+height+":rate="+(feature?2:24)+":duration="+duration]),
+      "-nostdin","-loglevel","error",...(song?[]:["-f","lavfi","-i","testsrc2=size="+width+"x"+height+":rate="+(cinema?12:feature?2:24)+":duration="+duration]),
       "-f","lavfi","-i","sine=frequency="+tone+":sample_rate=48000:duration="+duration,
-      ...(song?[]:["-c:v",process.argv.includes("--vp9")?"libvpx-vp9":"libvpx","-g","48","-threads","2","-b:v",rate+"k","-deadline","realtime"]),
+      ...(song?[]:["-c:v",vp9?"libvpx-vp9":"libvpx","-g","48","-threads",vp9?"6":"2",...(vp9&&continuity?["-cpu-used","7","-row-mt","1","-tile-columns","2"]:[]),"-b:v",rate+"k","-deadline","realtime"]),
       "-c:a","libopus","-b:a",continuity&&song?"192k":"40k","-metadata","title=source-only-metadata",
       "-metadata","comment=private-comment","-metadata:s:v:0","title=private-video","-metadata:s:a:0","title=private-sound",path
     ],{windowsHide:true});
@@ -25,7 +27,14 @@ function movie(width,height,rate){
 }
 try{
   const encode=process.argv.includes("--encode");
-  const variants=continuity?[process.argv.includes("--hd")&&!song?movie(1280,720,1600):movie(640,360,600)]:short?[movie(320,180,210)]:encode?[]:feature?[movie(320,180,90)]:process.argv.includes("--auto-hd")?
+  const continuityFilm=()=>{
+    if(song)return [movie(640,360,600)];
+    if(process.argv.includes("--uhd"))return [movie(3840,2160,4600)];
+    if(process.argv.includes("--full-hd"))return [movie(1920,1080,2800)];
+    if(process.argv.includes("--adaptive"))return [movie(640,360,650),movie(1280,720,1600),movie(1920,1080,2800)];
+    return [process.argv.includes("--hd")?movie(1280,720,1600):movie(640,360,600)];
+  };
+  const variants=cinema?[movie(320,180,118)]:continuity?continuityFilm():short?[process.argv.includes("--portrait")?movie(180,320,210):movie(320,180,210)]:encode?[]:feature?[movie(320,180,90)]:process.argv.includes("--auto-hd")?
     [movie(640,360,650),movie(1280,720,2000),movie(1920,1080,4200)]:
     [movie(320,180,210),movie(640,360,600)];
   if(encode){

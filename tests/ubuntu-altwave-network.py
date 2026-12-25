@@ -19,6 +19,7 @@ mail = runpy.run_path(str(src/"ubuntu-mailbox-guest.py"))
 ws, click, wait = mail["ws"], mail["click"], mail["wait"]
 folder = Path.home()
 profile, mode, node = sys.argv[1:4]
+cinema = sys.argv[4:] == ["cinema"]
 soak = sys.argv[4:] == ["soak"]
 album = soak or sys.argv[4:] == ["album"]
 assert profile in ("anon", "fast") and mode in ("online", "offline")
@@ -34,7 +35,7 @@ def emit(event, **fields):
 
 
 def receive():
-    line = sys.stdin.readline(3000000 if album else 300000)
+    line = sys.stdin.readline(12000000 if cinema else 3000000 if album else 300000)
     if not line:
         raise EOFError()
     return json.loads(line)
@@ -191,9 +192,10 @@ def connect(peers):
     b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
 
 
-def music():
-    route("music")
-    see('[data-media-section=music][data-video-hub='+profile+']')
+def media_section():
+    name="video" if cinema else "music"
+    route(name)
+    see('[data-media-section='+name+'][data-video-hub='+profile+']')
 
 
 def publish(index=0):
@@ -203,13 +205,13 @@ def publish(index=0):
         tap("[data-copy-apply]")
         wait(lambda: mail["replica_state"]()[0] == 128*1024**2, "quota", 20)
         tap("dialog[open] [data-copy-close]")
-    music()
+    media_section()
     if not shown("[data-film-files]"):
         tap(".vh-page>header .vh-primary")
     see("[data-film-files]")
-    step("prepare-audio")
-    raw = receive()["song"]
-    assert 5000 < len(raw) < (2400000 if album else 280000)
+    step("prepare-video" if cinema else "prepare-audio")
+    raw = receive()["film" if cinema else "song"]
+    assert 5000 < len(raw) < (11500000 if cinema else 2400000 if album else 280000)
     put("[data-film-title]", "AltWave "+node+" "+profile+" "+str(index+1))
     for pos in range(0,len(raw),100000):
         assert b.panel("win.__audio=(win.__audio||'')+args[0];return true;",raw[pos:pos+100000])
@@ -217,11 +219,11 @@ def publish(index=0):
         const el=win.document.querySelector("[data-film-files]"), dt=new content.DataTransfer();
         const a=Uint8Array.from(atob(win.__audio),x=>x.charCodeAt(0));
         delete win.__audio;
-        dt.items.add(new content.File(Cu.cloneInto([a],content),"music.webm",Cu.cloneInto({type:"audio/webm"},content)));
+        dt.items.add(new content.File(Cu.cloneInto([a],content),"media.webm",Cu.cloneInto({type:args[0]},content)));
         el.files=dt.files;
         el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
         return el.files.length===1;
-    """)
+    ""","video/webm" if cinema else "audio/webm")
     see("[data-film-encoding]")
     put("[data-film-encoding]", "source")
     tap("[data-film-prepare]:enabled")
@@ -250,7 +252,7 @@ def traffic():
 
 
 def check_remote(cid):
-    music()
+    media_section()
     assert re.fullmatch("b[a-z2-7]{58}", cid)
     step("check-empty")
     assert b.panel("""
@@ -269,6 +271,46 @@ def open_remote(cid):
     deck = '[data-video-player="'+cid+'"]'
     see(deck, 120)
     return deck,started
+
+
+def watch_video(cid,hz):
+    deck,started=open_remote(cid)
+    start_if_paused()
+    def state():
+        return b.panel("""
+          const d=win.document.querySelector(args[0]);
+          return [Number(d?.querySelector('.deck-meter input')?.value)||0,
+                  Number(d?.querySelector('[data-playing-height]')?.dataset.playingHeight)||0];
+        """,deck)
+    wait(lambda:state()[0]>=2,"video start",120)
+    step("video-output")
+    start_ms=round((time.monotonic()-started)*1000)
+    seen=0
+    worst=0
+    with capture("movie-pcm") as target:
+        last=time.monotonic()
+        at,height=state()
+        assert height==180
+        while at<177:
+            time.sleep(.35)
+            position,height=state()
+            if position>at:
+                assert height==180 and position-at<8
+                seen+=1
+                now=time.monotonic()
+                worst=max(worst,now-last)
+                last=now
+                at=position
+            if time.monotonic()-last>85 or time.monotonic()-started>550:
+                raise RuntimeError("video stopped at "+str(at))
+    frames=tones(target)
+    heard=sum(abs(v-hz)<=15 for v in frames)
+    assert heard>1600 and seen>100
+    incoming,outgoing=traffic()
+    assert incoming>1024**2
+    emit("played",ms=start_ms,until=at,seen=seen,maxStepMs=round(worst*1000),height=height,
+         liveAudio=silence(frames),silentWindowsMs=[i*100 for i,v in enumerate(frames) if not v][:30],
+         signalMs=heard*100,incoming=incoming,outgoing=outgoing)
 
 
 def download(cid):
@@ -445,7 +487,7 @@ def download_album(roots,hz,shared=False):
 
 def play(cid, hz):
     assert socket.if_nameindex()==[(1,"lo")]
-    music()
+    media_section()
     tap('[data-video-tab="Офлайн"]')
     see(".aw-offrow")
     assert b.panel("return win.document.querySelectorAll('.aw-offrow').length===args[0]",3 if album else 1)
@@ -522,7 +564,9 @@ def main():
                 for i in range(3 if album else 1):
                     publish(i)
                 request=receive()
-                if album:
+                if cinema:
+                    watch_video(request["cid"],request["hz"])
+                elif album:
                     download_album(request["cid"],request["hz"],request["shared"])
                 else:
                     download(request["cid"])

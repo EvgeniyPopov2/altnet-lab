@@ -182,9 +182,10 @@ export function privateFilm(size:number,fetch:Fetch,screen:Screen,check:()=>void
         const {offset,size}=levels[n].clips[position];
         return Math.ceil(((offset%PART)+size)/PART)*PART/Math.max(1,speed)+processing;
       };
-      if(seeking||state.stalled)stable=0;
+      if(seeking||state.stalled||state.overloaded)stable=0;
       let use=current;
       if(Number.isInteger(quality)&&quality>=0&&quality<levels.length)use=quality;
+      else if(state.overloaded)use=Math.max(0,current-1);
       // В первом блоке уже есть начало экономичной дорожки. При быстрой
       // выдаче оглавления начинаем с обычной, при задержке не ждём второй запрос.
       else if(lastEnd<0&&!state.stalled&&levels.length>=3&&cost(1)<1.6/state.rate)use=1;

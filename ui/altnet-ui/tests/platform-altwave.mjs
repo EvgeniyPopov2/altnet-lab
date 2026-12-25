@@ -5,7 +5,7 @@ import {testPages} from "./qa-test-pages.mjs";
 import {register} from "./qa-accounts.mjs";
 const [audio]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--song"],{windowsHide:true}));
 const [longSong]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--song","--feature"],{windowsHide:true,maxBuffer:3000000}));
-const [video]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--short-clip"],{windowsHide:true}));
+const [video]=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--short-clip","--portrait"],{windowsHide:true}));
 await testPages(async({p,url,click,btn,width})=>{
   const out=process.env.ALT_QA_OUT;
   const external=[];
@@ -22,6 +22,17 @@ await testPages(async({p,url,click,btn,width})=>{
     return route.fulfill({response,body:(await response.text()).replaceAll("workspaceRecords()","window.testRecords")});
   });
   if(width===390)await p.addInitScript(()=>{if(window===window.top)localStorage.setItem("altnet.appearance.v1","folio");});
+  // На машине без аудиовыхода Firefox сообщает OnMediaSinkAudioError.
+  // В тестовом контексте получаем декодированные дорожки прямо из элемента.
+  const checkOutput=process.env.ALT_QA_NO_SINK==="1"&&width===390;
+  if(width===390)await p.addInitScript(check=>{
+    document.addEventListener("loadstart",event=>{
+      const v=event.target;
+      if(!v.mozCaptureStream||!v.classList.contains("an-stage"))return;
+      if(check&&!window.skipped){window.skipped=true;return;}
+      window.testStream=v.mozCaptureStream();
+    },true);
+  },checkOutput);
   await p.goto(url+"admin#section/profile");
   await p.locator("[data-identity-state=absent]").waitFor();
   await p.evaluate(()=>{
@@ -179,6 +190,17 @@ await testPages(async({p,url,click,btn,width})=>{
     }));
     return deck.getAttribute("data-video-player");
   };
+  if(checkOutput){
+    const alert=deck.locator(".deck-output");
+    await alert.waitFor();
+    assert.ok(await player.evaluate(v=>v.paused&&v.error?.message==="OnMediaSinkAudioError"));
+    await click("Воспроизвести",deck);
+    await alert.waitFor({state:"detached"});
+    await moving();
+    assert.ok(await player.evaluate(()=>window.testStream.getAudioTracks().some(t=>t.readyState==="live")));
+    console.log("Firefox · остановка при недоступном аудиовыходе и повторный запуск с захватом дорожки");
+    return;
+  }
   const initial=await moving();
   const reads=await p.evaluate(()=>window.reads);
   assert.equal(reads.length,2);
@@ -299,7 +321,9 @@ await testPages(async({p,url,click,btn,width})=>{
   await panel.getByLabel("Жанр").selectOption("travel");
   await click("Включить видеопоток",panel);
   const clip=await moving();
-  assert.ok(await player.evaluate(v=>v.videoWidth>0));
+  if(process.env.ALT_QA_OUT)await p.screenshot({path:process.env.ALT_QA_OUT+"/clip-"+p.viewportSize().width+".png"});
+  assert.ok(await player.evaluate(v=>v.videoWidth>0&&v.videoHeight>v.videoWidth));
+  assert.ok(await deck.locator(".deck-buttons small").evaluate(el=>el.clientWidth>=el.scrollWidth));
   await player.evaluate(v=>{v.currentTime=v.duration-.25;});
   await p.locator('[data-video-player="'+clip+'"]').waitFor({state:"detached"});
   assert.notEqual(await moving(),clip);

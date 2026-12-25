@@ -374,6 +374,14 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       <label><Search size={16}/><input aria-label={music?"Поиск музыки и каналов":"Поиск видео и каналов"} placeholder={tab==="Офлайн"?"Поиск в скачанном":"Найти в подборке"} type="search" value={query} onChange={e=>{search(e.target.value);more(24);}}/></label>
     </nav>
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
+    {seePaused && <button className="vh-resume" onClick={()=>void open(paused.cid)} data-video-resume>
+      <span className="vh-still"><MovieCover cid={paused.cid}/><Play size={20} fill="currentColor"/></span>
+      <span className="vh-return"><span className="vh-kicker"><History size={15}/>Продолжить просмотр</span>
+        <strong dir="auto">{paused.title}</strong>
+        <progress value={paused.at} max={paused.duration} aria-label="Просмотрено"/>
+      </span>
+      <span className="vh-left">Осталось {time(Math.floor(paused.duration)-Math.floor(paused.at))}<small>{time(paused.at)} из {time(paused.duration)}</small></span>
+    </button>}
     {!q&&!tag&&!channel&&(tab==="Музыка"||tab==="Для вас"||tab==="Клипы")&&
       <AltWave download={download} key={"wave-"+tab} owner={owner} sources={sources} data={data} marks={marks} change={change} play={playList}
         kind={tab==="Музыка"?"music":tab==="Клипы"?"short":"film"}/>}
@@ -387,10 +395,6 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {tab==="История" && <div className="vh-row"><p>{profile==="anon"?"Просмотры доступны до блокировки профиля.":"Последние 80 просмотров хранятся на этом устройстве в зашифрованном виде."}</p>
       {data.history.some(c=>(c.kind==="music")===!!music)&&<button className="vh-action" title={music?"Очистить только историю музыки":"Очистить только историю видео"} onClick={()=>change({op:"forget",section:music?"music":"video"})}><Trash2 size={15}/>Очистить историю</button>}</div>}
     {tab==="Сохранённые" && <p>Ссылки на этом устройстве. Для постоянной раздачи закрепите ролик в медиатеке.</p>}
-    {seePaused && <button className="vh-welcome" onClick={()=>void open(paused.cid)} data-video-resume>
-      <MovieCover cid={paused.cid}/><div><span className="vh-kicker"><History size={15}/>Продолжить · {time(paused.at)} / {time(paused.duration)}</span>
-      <h1 dir="auto">{paused.title}</h1><progress value={paused.at} max={paused.duration} aria-label="Просмотрено"/></div>
-    </button>}
     {(directory||tab==="Подписки")&&!person && <>
       <p>Подписки видны только вам. Новые ролики появляются при обновлении подписанной карточки контакта.</p>
       <div className="vh-channels">{cards.slice(0,limit).map(c=><article key={c.id}>
@@ -418,7 +422,9 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
         </article>;
       })}</div>
     </>}
-    {result===0 && <div className="vh-welcome"><MovieCover cid={owner.id}/><div><h1>{q?"Ничего не найдено":tab==="История"?"История пуста":tab==="Подписки"?"Пока нет выпусков":music?"Здесь появятся треки":"Добавьте первый ролик"}</h1>
+    {result===0&&seePaused&&data.saved.some(c=>c.kind!=="music")&&
+      <button className="vh-action" onClick={()=>show("Сохранённые")}><Bookmark size={16}/>К сохранённым видео</button>}
+    {result===0&&!seePaused && <div className="vh-welcome"><MovieCover cid={owner.id}/><div><h1>{q?"Ничего не найдено":tab==="История"?"История пуста":tab==="Подписки"?"Пока нет выпусков":music?"Здесь появятся треки":"Добавьте первый ролик"}</h1>
       <p>{q?"Измените запрос или выберите другую подборку.":tab==="Подписки"?"Откройте «Каналы» и выберите, за кем следить.":music?"Слушайте записи с устройства или добавьте треки из каналов.":"Откройте ссылку IPFS или подготовьте видео в медиатеке. Чтобы поделиться, добавьте его в свой канал."}</p></div></div>}
     {Math.max(result,tab==="Подписки"?cards.length:0)>limit && <button className="vh-action" onClick={()=>more(limit+24)}>Показать ещё</button>}
     </>}

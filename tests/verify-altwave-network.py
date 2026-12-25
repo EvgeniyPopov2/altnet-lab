@@ -25,7 +25,7 @@ def log(*args):
     print(round(time.monotonic()-start,1), *args, flush=True)
 
 
-def guest(stage, home, profile, mode, album, soak):
+def guest(stage, home, profile, mode, album, soak, cinema=False):
     d = stage.directory
     assert re.fullmatch(r"/dev/shm/altnet-gecko-child-qa\.[A-Za-z0-9]{8}",d)
     private = mode=="offline"
@@ -49,7 +49,9 @@ def guest(stage, home, profile, mode, album, soak):
     cmd=["sudo","-n","unshare","--mount","--propagation","private"]+(["--net"] if private else [])
     cmd+=["sh","-ec","; ".join(commands),"qa","timeout","850","dbus-run-session","--","xvfb-run","-a",
           "-s","-screen 0 1440x1000x24 -nolisten tcp","python3","-IBu",d+"/ubuntu-altwave-network.py",profile,mode,stage.node]
-    if album:
+    if cinema:
+        cmd.append("cinema")
+    elif album:
         cmd.append("soak" if soak else "album")
     return stage.ssh.exec_command(shlex.join(cmd),timeout=850 if album else 390)
 
@@ -103,7 +105,7 @@ def disconnect(stage, profile):
     return dict(outageMs=duration,interruptedPackets=sum(counters),userPackets=counters[-1])
 
 
-def test(stages, profile, album, soak, shared):
+def test(stages, profile, album, soak, shared, cinema=False):
     homes={}
     workers={}
     checks={}
@@ -149,13 +151,33 @@ def test(stages, profile, album, soak, shared):
         stack.callback(stop)
         log(profile,"online")
         for n in nodes:
-            workers[n]=guest(stages[n],homes[n],profile,"online",album,soak)
+            workers[n]=guest(stages[n],homes[n],profile,"online",album,soak,cinema)
         cards={n:expect(n,"card")["card"] for n in nodes}
         assert len({c["issuer"] for c in cards.values()})==3
         for n in nodes:
             send(n, peers=[cards[k] for k in nodes if k!=n])
         for n in nodes:
             expect(n,"ready")
+        if cinema:
+            # Передаём только собственный исходник каждому автору. Соседи получают CID.
+            for n in nodes:
+                fixture=["node","tests/movie-fixture.mjs","--cinema","--tone="+str(tones[n])]
+                film,=json.loads(subprocess.check_output(fixture,cwd=tests.parent/"ui/altnet-ui",timeout=75))
+                send(n,film=film)
+            films={n:expect(n,"published")["cid"] for n in nodes}
+            assert len(set(films.values()))==3
+            for n in nodes:
+                send(n,cid=films[previous[n]],hz=tones[previous[n]])
+            for n in nodes:
+                checks[n]=dict(source=previous[n],**expect(n,"played"))
+                log(n, "video",checks[n])
+                assert checks[n]["liveAudio"]["longestSilenceMs"]<500, n+" video audio gap"
+            for n in nodes:
+                send(n,op="close")
+            for n in nodes:
+                expect(n,"closed")
+                close(n)
+            return checks
         roots={n:[] for n in nodes}
         for i in range(3 if album else 1):
             for n in nodes:
@@ -215,6 +237,7 @@ def main(args):
     cfg=json.loads(args.connections.read_text(encoding="utf-8-sig"))
     assert __debug__ and not args.out.exists()
     assert not (args.soak or args.shared) or args.album
+    assert not args.cinema or (args.album and not args.shared and not args.soak)
     if args.album:
         assert re.fullmatch("[0-9a-f]{64}",args.album)
     files=lab["build"](args.dist.resolve(),installed=bool(args.album))
@@ -238,7 +261,7 @@ def main(args):
             return stage
         stages=dict(zip(nodes,pool.map(prepare,nodes)))
         for profile in args.profiles:
-            report["results"][profile]=test(stages,profile,bool(args.album),args.soak,args.shared)
+            report["results"][profile]=test(stages,profile,bool(args.album),args.soak,args.shared,args.cinema)
     with args.out.open("x", encoding="utf-8") as f:
         json.dump(report,f,indent=2)
 
@@ -251,5 +274,6 @@ if __name__=="__main__":
     parser.add_argument("--album",metavar="INSTALLED_SHA256",
                         help="Idle lab only. Interrupt the selected transport for 16 seconds on all three guests.")
     parser.add_argument("--soak",action="store_true",help="With --album: two interruptions and two complete playback cycles.")
+    parser.add_argument("--cinema",action="store_true",help="С проверкой сборки --album. Три разных ролика по 180 секунд вместо музыки.")
     parser.add_argument("--shared",action="store_true",help="With --album: import one AltWave link instead of three individual CIDs.")
     main(parser.parse_args())

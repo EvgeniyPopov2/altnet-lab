@@ -5,11 +5,32 @@ import {build} from "esbuild";
 import {readFile} from "node:fs/promises";
 import {chromium,firefox} from "playwright";
 import assert from "node:assert/strict";
-const fixture=await readFile(process.env.ALTNET_TEST_FILM);
+const tracks=process.argv.includes("--tracks");
+async function twoTracks(){
+  const {execFileSync}=await import("node:child_process");
+  const {mkdtemp,unlink,rmdir}=await import("node:fs/promises");
+  const {join}=await import("node:path"),{tmpdir}=await import("node:os");
+  const dir=await mkdtemp(join(tmpdir(),"altnet-tracks-")),file=join(dir,"test.webm");
+  try{
+    execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",["-nostdin","-loglevel","error",
+      "-f","lavfi","-i","testsrc2=size=320x180:rate=24:duration=8",
+      ...[440,880].flatMap(hz=>["-f","lavfi","-i","sine=frequency="+hz+":sample_rate=48000:duration=8"]),
+      "-map","0:v","-map","1:a","-map","2:a","-c:v","libvpx","-g","48","-b:v","160k",
+      "-deadline","realtime","-c:a","libopus","-b:a","48k",file],{windowsHide:true});
+    const clip=await readFile(file);
+    const subs=["<b>Первый</b>","Второй"].map(name=>Buffer.from("1\n00:00:00,000 --> 00:00:12,000\n"+name+"\n\n2\n00:00:12,000 --> 00:00:24,000\nФинал"));
+    const index=Buffer.from(JSON.stringify({ms:24000,levels:[{height:180,sizes:Array(3).fill(clip.length)}],audio:2,subs:subs.map(s=>s.length)}));
+    const prefix=Buffer.alloc(12);prefix.write("ALTVOD2\n");prefix.writeUInt32BE(index.length,8);
+    return Buffer.concat([prefix,index,clip,clip,clip,...subs,Buffer.from([0])]);
+  }finally{await unlink(file).catch(e=>{if(e.code!=="ENOENT")throw e;});await rmdir(dir);}
+}
+const fixture=tracks?await twoTracks():await readFile(process.env.ALTNET_TEST_FILM);
+if(!tracks){
 assert.equal(fixture.length,8400001);
 assert.equal(fixture.toString("ascii",0,8),"ALTVOD1\n");
 const header=JSON.parse(fixture.toString("utf8",12,12+fixture.readUInt32BE(8)));
 assert.deepEqual(header.levels.map(l=>l.height),[120,180,240],"Use the three-quality 48 second test film");
+}
 const bundle=await build({stdin:{contents:`
 import {createRoot} from "react-dom/client";
 import {TransferList} from "./src/components/identity/ContactFiles";
@@ -100,6 +121,77 @@ try{
         }
         throw Error("Нет ожидаемого воспроизведения");
       };
+      if(tracks){
+        const sound=f.getByRole("combobox",{name:"Звуковая дорожка"}),subs=f.getByRole("combobox",{name:"Субтитры"});
+        const tone=()=>video.evaluate(async v=>{
+          if(v.mozCaptureStream){
+            const stream=v.mozCaptureStream(),data=[];
+            try{
+              const rec=new MediaRecorder(new MediaStream(stream.getAudioTracks()),{mimeType:"audio/ogg;codecs=opus"});
+              rec.ondataavailable=e=>data.push(e.data);
+              const ended=new Promise(resolve=>rec.onstop=resolve);
+              rec.start();await new Promise(r=>setTimeout(r,900));rec.stop();await ended;
+              const decoded=await new OfflineAudioContext(1,1,16000).decodeAudioData(await new Blob(data).arrayBuffer());
+              const pcm=decoded.getChannelData(0);
+              const tones=[];
+              for(let i=0;i+1600<=pcm.length;i+=1600){
+                const part=pcm.subarray(i,i+1600);
+                if(Math.sqrt(part.reduce((s,n)=>s+n*n,0)/1600)<.01)continue;
+                let count=0;
+                for(let j=1;j<part.length;j++)if(part[j-1]<0&&part[j]>=0)count++;
+                tones.push(10*count);
+              }
+              if(tones.length<5)throw Error("Недостаточно сигнала: "+tones.join(","));
+              return tones.sort((a,b)=>a-b)[Math.floor(tones.length/2)];
+            }finally{stream.getTracks().forEach(t=>t.stop());}
+          }
+          const ctx=new AudioContext(),meter=ctx.createAnalyser();
+          const stream=(v.captureStream||v.mozCaptureStream).call(v);
+          try{
+            ctx.createMediaStreamSource(stream).connect(meter);
+            const data=new Float32Array(meter.frequencyBinCount);
+            for(let i=0;i<30;i++){
+              await new Promise(resolve=>setTimeout(resolve,80));
+              meter.getFloatFrequencyData(data);
+              const peak=Math.max(...data);
+              if(peak>-60)return Math.round(ctx.sampleRate*data.indexOf(peak)/meter.fftSize);
+            }
+            throw Error("Нет звука: "+ctx.state);
+          }finally{stream.getTracks().forEach(t=>t.stop());await ctx.close();}
+        });
+        await wait(s=>s.time>1&&s.decoded>12);
+        const first=await tone();assert(Math.abs(first-440)<25,"Дорожка 1: "+first);
+        const at=await video.evaluate(v=>{v.pause();return v.currentTime;});
+        const held=async()=>{
+          await wait(s=>s.paused&&!s.seeking&&s.height===180&&Math.abs(s.time-at)<.2&&s.ranges.length>0);
+          await page.waitForTimeout(300);
+          assert(await video.evaluate(v=>v.paused));
+        };
+        await sound.selectOption("1");await held();
+        const cue=async name=>{
+          for(let i=0;i<50;i++){
+            const active=await video.evaluate(v=>Array.from(v.textTracks[0].activeCues??[],c=>c.text));
+            if(JSON.stringify(active)===JSON.stringify(name?[name]:[]))return;
+            await page.waitForTimeout(100);
+          }
+          throw Error("Неверные субтитры: "+name);
+        };
+        await subs.selectOption("0");await held();await cue("Первый");
+        await subs.selectOption("1");await held();await cue("Второй");
+        await video.evaluate(v=>v.play());
+        await wait(s=>s.time>at+.5);
+        const second=await tone();assert(Math.abs(second-880)<25,"Дорожка 2: "+second);
+        await video.evaluate(v=>{v.currentTime=16.5;});
+        await wait(s=>s.time>17&&s.decoded>12);await cue("Финал");
+        await subs.selectOption("-1");await cue("");
+        await wait(s=>s.time>18&&!s.paused);
+        assert(await video.evaluate(v=>v.clientHeight>70&&document.body.scrollWidth<=innerWidth));
+        await page.getByText("Закрыть просмотр").click();
+        await page.waitForFunction(()=>window.stops===1);
+        assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
+        console.log(JSON.stringify({engine:engine.name(),width,first,second,paused:true,subtitles:true,seek:true}));
+        continue;
+      }
       if(slow){
         // 15 с на один запрос. После старта считаем голодание буфера на всём ролике.
         await video.evaluate(v=>{

@@ -1,6 +1,6 @@
 import {createPortal} from "react-dom";
 import {useEffect,useRef,useState,type ReactNode} from "react";
-import {ChevronDown,ChevronLeft,ChevronRight,Clapperboard,GripHorizontal,Maximize,Minimize,Maximize2,Music2,Pause,Play,Repeat,RotateCcw,Volume2,VolumeX,X} from "lucide-react";
+import {ChevronDown,ChevronLeft,ChevronRight,Clapperboard,GripHorizontal,RotateCw,Maximize,Minimize,Maximize2,Music2,Pause,Play,Repeat,RotateCcw,Volume2,VolumeX,X} from "lucide-react";
 import type {Communities} from "../core/communities/useCommunities";
 import {hosted} from "../core/communities/rooms";
 import {currentCinema,useMediaEvent} from "./cinemaSession";
@@ -15,7 +15,7 @@ import type {WatchRequest} from "../core/communities/cinema";
 import "./cinema.css";
 
 export type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number;kind:"film"|"music"|"short";room?:Watching};
-type Sample={at:number;rate:number;paused:boolean;muted:boolean;volume:number;waiting:boolean;reason:string};
+type Sample={at:number;until?:number;height?:number;rate:number;paused:boolean;muted:boolean;volume:number;waiting:boolean;reason:string};
 type Sound={muted:boolean;volume:number};
 type Props={
   fade?:number;cover?:string;sound:Sound;onSound:(value:Sound)=>void;
@@ -40,6 +40,9 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
     const play=direction>0?next:prev;
     if(play){lastStep.current=at;play();}
   });
+  const scrub=useRef<number|null>(null);
+  const release=useRef<{at:number;stamp:number}>(null);
+  const [preview,showPreview]=useState<number>();
   const [full,expand]=useState(false);
   const [overlay,mount]=useState<HTMLDivElement|null>(null);
   const [offset,place]=useState<{left:number;top:number}>();
@@ -47,6 +50,7 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
   const [sample,update]=useState<Sample>({at:film.start,paused:true,...sound,rate:1,waiting:false,reason:""});
   const [local,detach]=useState(false),[warning,warn]=useState(false);
   const [ready,setReady]=useState(false);
+  const [noSound,missingOutput]=useState(false);
   const {room,duration}=film;
   const guest=room?.guest;
   const cinema=room&&currentCinema(hub,room);
@@ -58,7 +62,12 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
   const sync=(s:Screening)=>send("sync",{at:position(s,duration),running:s.running,rate:s.rate});
   const togglePlay=useMediaEvent(()=>{
     if(guest)detach(true);
-    send(sample.paused?"play":"pause");
+    send(noSound||sample.paused?"play":"pause");
+  });
+  const skip=useMediaEvent((delta:number)=>{
+    if(!ready||scrub.current!==null)return;
+    if(guest)detach(true);
+    send("seek",{at:Math.max(0,Math.min(duration-.05,sample.at+delta))});
   });
   const follow=useMediaEvent(()=>{if(guest&&!local&&cinema?.session===guest.session&&ready)sync(cinema);});
   useEffect(()=>{
@@ -72,13 +81,16 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
         e.preventDefault();step(e.key==="ArrowDown"?1:-1);return;
       }
       if(e.key==="Escape"){if(full)expand(false);else minimize();}
+      if(!e.repeat&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&e.target===document.body&&["KeyJ","KeyL","ArrowLeft","ArrowRight"].includes(e.code)){
+        e.preventDefault();skip(e.code==="KeyJ"||e.code==="ArrowLeft"?-10:10);
+      }
       if(e.code==="Space"&&!e.repeat&&e.target===document.body){e.preventDefault();togglePlay();}
     };
     window.addEventListener("resize",reset);
     window.addEventListener("keydown",keyboard);
     if(ready)send("compact",{compact:mini});
     return ()=>{window.removeEventListener("resize",reset);window.removeEventListener("keydown",keyboard);};
-  },[mini,ready,full,minimize,togglePlay,reel,room,step]);
+  },[mini,ready,full,minimize,togglePlay,reel,room,step,skip]);
   useEffect(()=>{
     if(guest&&ready)send("follow",{follow:!local});
   },[guest,ready,local]);
@@ -117,15 +129,20 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
       if(!event.source||event.source!==frame.current?.contentWindow||event.origin!=="null"||
          event.data?.id!==0)return;
       if(event.data.type==="altnet.wave-unavailable"){onFault?.();return;}
+      if(event.data.type==="altnet.audio-output-missing"){missingOutput(true);return;}
       if(event.data.type==="altnet.stage-toggle"){togglePlay();return;}
       if(event.data.type!=="altnet.stage-state")return;
       const {at,paused,muted,volume,waiting,reason,rate}=event.data;
       if(!Number.isFinite(volume)||volume<0||volume>1)return;
       if(!Number.isFinite(at)||at<0||at>duration+.3||![.5,.75,1,1.25,1.5,2].includes(rate)||
         [paused,muted,waiting].some(v=>typeof v!=="boolean")||typeof reason!=="string")return;
+      if(reason==="playing"&&!paused)missingOutput(false);
       if(reason==="volumechange"||reason==="sound")onSound({volume,muted});
       if(!paused&&!waiting&&at>0&&reason==="timeupdate")onPulse?.(duration-at);
-      update({at,paused,muted,volume,waiting,reason,rate});
+      const {height,until}=event.data;
+      update({at,paused,muted,volume,waiting,reason,rate,
+        height:Number.isSafeInteger(height)&&height>0&&height<=8640?height:undefined,
+        until:Number.isFinite(until)&&until>=at?Math.min(until,duration):at});
       if(room&&!guest&&["seeked","pause","playing","waiting","ratechange","ended"].includes(reason)){
         window.clearTimeout(signal.current);
         signal.current=window.setTimeout(()=>void publish(),250);
@@ -142,6 +159,8 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
     if(guest)detach(true);
     send(op,{at});
   };
+  const displayAt=preview??sample.at;
+  const cancelScrub=()=>{scrub.current=null;showPreview(undefined);};
   const vertical=reel&&!mini&&!room&&!full;
   return createPortal(<div className={"an-theatre"+(vertical?" ds-reel":"")+(mini?" an-mini":"")+(audio?" an-song":"")+(full&&!mini?" an-wide":"")} data-media-mode={mini?"mini":"expanded"}
     onClick={e=>{if(e.target===e.currentTarget&&!mini)minimize();}}>
@@ -158,8 +177,9 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
           place({left:Math.max(4,Math.min(innerWidth-rect.width-4,e.clientX-drag.current.x)),
             top:Math.max(4,Math.min(innerHeight-rect.height-4,e.clientY-drag.current.y))});
         }} onLostPointerCapture={()=>drag.current=null}>{mini?<GripHorizontal/>:audio&&cover?<AlbumArt cid={film.cid} cover={cover}/>:audio?<Music2/>:<Clapperboard/>}</span>
-        <div><small>{room?(guest?"Вместе · ":"Ведущий · ")+label:radio?"ALT / РАДИО":wave?"ALT / WAVE":audio?"ALT / SOUND":vertical?"ALT / КЛИПЫ":"ALT / КИНО"}</small>
+        <div><small>{room?(guest?"Вместе · ":"Ведущий · ")+label:vertical?"ALT / КЛИПЫ":radio?"ALT / РАДИО":wave?"ALT / WAVE":audio?"ALT / SOUND":"ALT / КИНО"}</small>
           <strong dir="auto" title={film.title}>{film.title}</strong></div>
+        {vertical&&<span className="deck-swipe">Листайте ↕</span>}
         <button aria-label={mini?"Развернуть плеер":"Свернуть плеер"} onClick={()=>mini?fold(false):minimize()}>{mini?<Maximize2/>:<ChevronDown/>}</button>
         <button data-video-close aria-label={room&&!guest?"Завершить показ":"Закрыть плеер"} onClick={()=>stop()}><X/></button>
       </header>
@@ -188,23 +208,48 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
       {room&&<div ref={mount} className="hall-sparks" aria-hidden="true"/>}
       </div>
       <div className="deck-meter">
-        <span>{time(sample.at)}</span><input type="range" min={0} max={Math.max(.05,duration-.05)} step={.05} value={Math.min(sample.at,duration-.05)}
-          aria-label="Позиция воспроизведения" onChange={e=>controls("seek",Number(e.target.value))}/><span>{time(duration)}</span>
+        <span>{time(displayAt)}</span><input type="range" min={0} max={Math.max(.05,duration-.05)} step={.05} value={Math.min(displayAt,duration-.05)}
+          aria-label="Позиция воспроизведения" aria-valuetext={time(displayAt)+" из "+time(duration)}
+          title={"Загружено вперёд на "+Math.floor(Math.max(0,(sample.until??sample.at)-sample.at)/sample.rate)+" с"}
+          style={{background:'linear-gradient(to right, var(--signal) 0 '+(100*displayAt/duration)+'%, var(--dim) 0 '+(100*(sample.until??sample.at)/duration)+'%, var(--rim) 0) center / 100% 4px no-repeat'}}
+          onPointerDown={e=>{
+            if(!e.isPrimary||e.button!==0)return;
+            release.current=null;scrub.current=e.pointerId;e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerUp={e=>{
+            if(scrub.current!==e.pointerId)return;
+            release.current={at:e.currentTarget.valueAsNumber,stamp:performance.now()};
+            controls("seek",release.current.at);cancelScrub();
+          }}
+          onPointerCancel={cancelScrub} onLostPointerCapture={cancelScrub} onBlur={cancelScrub}
+          onChange={e=>{
+            // Firefox после pointerup иногда дублирует конечное значение событием input.
+            const last=release.current;release.current=null;
+            if(last&&last.at===e.target.valueAsNumber&&performance.now()-last.stamp<250)return;
+            if(scrub.current!==null)showPreview(e.target.valueAsNumber);
+            else controls("seek",e.target.valueAsNumber);
+          }}/><span>{time(duration)}</span>
       </div>
       <div className="deck-buttons">
         {count&&<button aria-label="Назад" disabled={!prev} onClick={prev}><ChevronLeft/></button>}
+        {!mini&&!audio&&!vertical&&!count&&<button className="deck-skip" aria-label="Назад на 10 секунд" title="Назад на 10 секунд · J" disabled={!ready} onClick={()=>skip(-10)}><RotateCcw/><span>10</span></button>}
         <button className="deck-main" aria-label={sample.paused?"Воспроизвести":"Пауза"} onClick={togglePlay}>
           {sample.paused?<Play fill="currentColor"/>:<Pause fill="currentColor"/>}</button>
+        {!mini&&!audio&&!vertical&&!count&&<button className="deck-skip" aria-label="Вперёд на 10 секунд" title="Вперёд на 10 секунд · L" disabled={!ready} onClick={()=>skip(10)}><RotateCw/><span>10</span></button>}
         {count&&<button aria-label="Дальше" disabled={!next} onClick={next}><ChevronRight/></button>}
         {count&&!wave&&!radio&&<button aria-label="Повтор списка" aria-pressed={repeat} onClick={toggle}><Repeat/></button>}
         <button aria-label={sample.muted?"Включить звук":"Выключить звук"} onClick={()=>send("mute")}>{sample.muted?<VolumeX/>:<Volume2/>}</button>
         {!mini&&<input className="deck-volume" type="range" min={0} max={1} step={.02} aria-label="Громкость"
           value={sample.muted?0:sample.volume} onChange={e=>send("volume",{volume:Number(e.target.value)})}/>}
         {guest&&<button className="deck-sync" title="Вернуться к позиции ведущего" onClick={()=>{detach(false);if(cinema)sync(cinema);}}><RotateCcw/>{local?"К эфиру":"Синхр."}</button>}
-        <small>{sample.waiting?"Загрузка…":count??(audio?"Opus":film.levels.at(-1)+"p")}</small>
+
+        <small data-playing-height={sample.height} title={audio?undefined:"Текущее разрешение видео"}>
+          {sample.waiting?"Загрузка…":count??(audio?"Opus":sample.height?(mini?"−"+time(Math.floor(duration)-Math.floor(sample.at))+" · ":"")+sample.height+"p":"…")}
+        </small>
         {!mini&&!audio&&<button aria-label={full?"Выйти из полноэкранного режима":"На весь экран"}
           onClick={()=>expand(!full)}>{full?<Minimize/>:<Maximize/>}</button>}
       </div>
+      {audio&&noSound&&<small role="alert" className="deck-output">Нет звука. Подключите наушники или выберите устройство вывода в системе и нажмите «Воспроизвести».</small>}
       {warning&&<small role="alert">Не удалось обновить показ. Повторяем…</small>}
       <div className="deck-extra" hidden={mini}>
         {room&&<small>{guest?local?"Личная пауза или перемотка. Нажмите «К эфиру», чтобы вернуться.":"Следуем за ведущим. Качество и громкость выбираете вы.":"Вы управляете показом. Закрытие завершит сеанс для канала."}</small>}

@@ -44,7 +44,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       // Одна заявка за раз. Измеряем ожидание вместе с проверкой CID и сборкой фрагмента.
       const stage=target.getAttribute("class")==="an-stage";
       const toolbar=stage&&document.querySelector(".an-tools");
-      let changing=false, cueTrack, hold=false, speedMenu, lastSample=0;
+      let changing=false, cueTrack, hold=false, outputLost=false, retrySound=false, speedMenu, lastSample=0;
       // Music only. The envelope never feeds back into the user's volume setting.
       let levelUser=1,fadeSeconds=0,fadeTimer;
       const envelope=()=>{
@@ -60,13 +60,39 @@ export const MEDIA_RUNTIME = String.raw`(() => {
           fadeTimer=setTimeout(envelope,gain===1?Math.max(25,Math.min(2000,(remaining-span)*1000/target.playbackRate)):25);
         }
       };
+      // Два подряд замера отличают длительную перегрузку от разового
+      // пропуска при старте или перемотке. Счётчики остаются внутри кадра.
+      let lastFrames, slowWindows=0, pressureUntil=0;
+      const checkDecoder = () => {
+        if (!target.videoHeight || !target.getVideoPlaybackQuality || target.paused || document.hidden) {
+          lastFrames=undefined; slowWindows=0; return;
+        }
+        const now = target.getVideoPlaybackQuality();
+        const previous = lastFrames;
+        if(!previous || now.totalVideoFrames < previous.totalVideoFrames){
+          lastFrames=now; slowWindows=0; return;
+        }
+        const total = now.totalVideoFrames-previous.totalVideoFrames;
+        if(total<24)return;
+        lastFrames=now;
+        const missed = now.droppedVideoFrames-previous.droppedVideoFrames;
+        slowWindows = missed>total*.1 ? slowWindows+1 : 0;
+        if(slowWindows>=2)pressureUntil=performance.now()+8000;
+      };
       const sample=event=>{
         if(fadeSeconds&&["playing","pause","seeked","ratechange","ended","loadeddata"].includes(event.type))envelope();
         if(event.type==="volumechange"&&fadeSeconds)return;
+        if(!disposed&&started&&toolbar&&event.type==="timeupdate"&&!target.seeking&&level)checkDecoder();
         if(!tracking||disposed||!started||!toolbar||target.seeking)return;
         if(event.type==="timeupdate"&&performance.now()-lastSample<500)return;
         lastSample=performance.now();
-        parent.postMessage({type:"altnet.stage-state",id,at:target.currentTime,rate:target.playbackRate,
+        const at=target.currentTime;
+        let until=at;
+        const ranges=target.buffered;
+        for(let i=0;ranges&&i<ranges.length;i++){
+          if(ranges.start(i)<=at+.05&&ranges.end(i)>=at){until=ranges.end(i);break;}
+        }
+        parent.postMessage({type:"altnet.stage-state",id,at,until,height:target.videoHeight,rate:target.playbackRate,
           paused:target.paused,muted:target.muted,volume:fadeSeconds?levelUser:target.volume,waiting:!target.paused&&target.readyState<3&&!target.ended,reason:event.type},"*");
       };
       const events = ["seeking","timeupdate","waiting","play","pause","ratechange"];
@@ -107,6 +133,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         button.textContent = "Загружаем…";
         target.setAttribute("aria-busy","true");
         parent.postMessage({type:"altnet.media",id,at,quality:level?Number(level.value):-1,
+          overloaded:performance.now()<pressureUntil,
           sound:sound?Number(sound.value):0,subtitles:text?Number(text.value):-1,reserve,rate:target.playbackRate,stalled},"*");
         stalled=false;
       };
@@ -137,7 +164,12 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         if (disposed || failed) return;
         if(slot.pending || buffer?.updating){changing=true;return;}
         changing=false;
-        if (started) resume=target.currentTime;
+        if (started) {
+          resume=target.currentTime;
+          hold=target.paused&&!retrySound;
+        }
+        retrySound=false;
+        lastFrames=undefined;slowWindows=0;pressureUntil=0;
         reset();
         target.pause();
         started=false;
@@ -150,6 +182,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       const menu = (name,options,first,action) => {
         const node=document.createElement("select");
         node.setAttribute("aria-label",name);
+        node.title=name;
         for(let i=0;i<options.length;i++)node.add(new Option(options[i],String(i+first)));
         node.addEventListener("change",()=>action(Number(node.value)));
         toolbar.append(node);
@@ -159,10 +192,20 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         const speeds=["0.5","0.75","1","1.25","1.5","2"];
         speedMenu=menu("Скорость",speeds.map(s=>s+"×"),0,i=>{target.defaultPlaybackRate=target.playbackRate=Number(speeds[i]);});
         speedMenu.value="2";
-        for(const name of ["playing","pause","waiting","timeupdate","seeked","ratechange","volumechange","ended","loadeddata"]){
+        for(const name of ["playing","pause","waiting","timeupdate","seeked","ratechange","volumechange","ended","loadeddata","resize"]){
           target.addEventListener(name,sample);
         }
         target.addEventListener("play",()=>{hold=false;});
+        // Firefox может продолжить счёт времени без звука и пропустить весь альбом.
+        // Это локальная ошибка, запрос к другому хранителю здесь не поможет.
+        target.addEventListener("error",()=>{
+          if(disposed||failed||!tracking||!music||target.error?.message!=="OnMediaSinkAudioError")return;
+          outputLost=true;
+          hold=true;
+          cancelLaunch();
+          target.pause();
+          parent.postMessage({type:"altnet.audio-output-missing",id},"*");
+        });
         for(const name of ["playing","pause","waiting","ended"]){
           target.addEventListener(name,()=>{
             document.body.classList.toggle("running",name==="playing");
@@ -191,7 +234,9 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         if (event && ["seeking","play","pause"].includes(event.type)) cancelLaunch();
         if (!buffer || disposed || failed || target.ended || stream.readyState === "closed") return;
         const time = target.currentTime;
-        if (event?.type === "seeking") { anchor = time; position++; stalled=false; }
+        if (event?.type === "seeking") {
+          anchor = time; position++; stalled=false; lastFrames=undefined;slowWindows=0;
+        }
         if (event?.type === "waiting" && time > 0 && !target.seeking && !target.paused) {
           stalled=true;
           penalty = Math.min(10, penalty + 4);
@@ -291,6 +336,12 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         if(op==="mute"){target.muted=!target.muted;if(fadeSeconds)sample({type:"sound"});return;}
         if(op==="pause"){hold=true;cancelLaunch();target.pause();return;}
         if(op==="play"){
+          if(outputLost){
+            outputLost=false;
+            retrySound=true;
+            switchTrack();
+            return;
+          }
           hold=false;
           if(!started){if(!slot.pending)slot.request();}
           else target.play().catch(()=>{});
@@ -441,4 +492,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "S/hYVCNitpZt0DNmoGSjMkAYCwrq8whOAGXfM+3bKms=";
+export const MEDIA_HASH = "J5oKkaa7EeGKf1hgAfXNTxsFm3MljW7VJy7F9DVNyLY=";

@@ -63,7 +63,18 @@ await testPages(async ({p,click,btn,url})=>{
   assert.equal(await p.evaluate(()=>window.server),"a".repeat(64)+":c123456789012345");
   await click("К видео");
   await btn("К видео").waitFor({state:"detached"});
-  await p.locator("[data-video-resume]").click();
+  await p.evaluate(async()=>{
+    await import("/src/workspaceAppearance.css");
+    document.documentElement.dataset.appearance="pulse";
+    document.body.style.background="var(--an-bg)";
+  });
+  const welcome=p.locator("[data-video-resume]");
+  assert.ok((await welcome.boundingBox()).y<480);
+  assert.ok(await welcome.locator(".vh-still").evaluate(el=>el.querySelector(".vh-art").getBoundingClientRect().width>=el.clientWidth-1));
+  if(process.env.ALT_QA_OUT)await p.screenshot({path:process.env.ALT_QA_OUT+"/library-"+p.viewportSize().width+".png"});
+  await btn("К сохранённым видео").waitFor();
+  assert.equal(await p.getByText("Добавьте первый ролик").count(),0);
+  await welcome.click();
   const deck=p.locator("[data-video-player]");
   const player=p.frameLocator(".cinema-deck iframe").locator("video");
   const position=after=>player.evaluate((video,after)=>new Promise((resolve,reject)=>{
@@ -76,6 +87,44 @@ await testPages(async ({p,click,btn,url})=>{
     check();
   }),after);
   await position(true);
+  const capture=async name=>{
+    if(process.env.ALT_QA_OUT)await p.screenshot({path:process.env.ALT_QA_OUT+"/"+name+"-"+p.viewportSize().width+".png"});
+  };
+  await click("Пауза",deck);
+  await capture("player");
+  await player.evaluate(v=>{
+    window.seeks=[];
+    window.addEventListener("message",e=>{
+      if(e.source===parent&&e.data?.type==="altnet.stage-control"&&e.data.op==="seek")window.seeks.push(e.data.at);
+    });
+  });
+  const slider=deck.getByRole("slider",{name:"Позиция воспроизведения"});
+  const rect=await slider.boundingBox();
+  await p.mouse.move(rect.x+rect.width*.31,rect.y+rect.height/2);
+  await p.mouse.down();
+  await p.mouse.move(rect.x+rect.width*.72,rect.y+rect.height/2,{steps:14});
+  assert.equal(await player.evaluate(()=>window.seeks.length),0);
+  await p.mouse.up();
+  const afterSeek=async (min,max)=>{
+    await p.waitForFunction(([min,max])=>{
+      const at=Number(document.querySelector(".deck-meter input")?.value);
+      return at>min&&at<max;
+    },[min,max]);
+    assert(await player.evaluate(v=>v.paused));
+  };
+  await afterSeek(64,76);
+  assert.equal(await player.evaluate(()=>window.seeks.length),1);
+  await slider.press("ArrowLeft");
+  await p.waitForFunction(()=>Number(document.querySelector(".deck-meter input").value)>60);
+  await p.evaluate(()=>document.activeElement?.blur());
+  await p.keyboard.press("j");
+  await afterSeek(54,63);
+  await click("Вперёд на 10 секунд",deck);await afterSeek(64,76);
+  await click("Назад на 10 секунд",deck);await afterSeek(54,63);
+  await click("Свернуть плеер",deck);
+  await capture("mini");
+  await click("Развернуть плеер",deck);
+  await click("Воспроизвести",deck);
   await click("С начала",deck);await position(false);
   await click("Скопировать ссылку",deck);
   await deck.getByText("Скопируйте CID из строки ниже.").waitFor();
@@ -85,6 +134,8 @@ await testPages(async ({p,click,btn,url})=>{
   assert.equal(await p.evaluate(()=>window.copied),"ipfs://"+cid);
   assert.equal(await deck.getByText("Скопируйте CID из строки ниже.").count(),0);
   await p.locator("[data-video-close]").click();
+  await click("К сохранённым видео");
+  await p.locator("[data-video-open]").first().waitFor();
   await click("Подписки");
   const missing=p.getByRole("button",{name:/^Убрать недоступный канал/});
   await missing.click();await missing.waitFor({state:"detached"});

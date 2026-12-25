@@ -6,6 +6,10 @@ video::cue{font:600 clamp(14px,3vw,26px) system-ui;color:white;background:#10132
 video{display:block;width:100%;min-height:0;flex:1;background:#080b0f}
 .an-tools{min-height:40px;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;padding:6px}
 .an-tools select{font:500 13px system-ui;background:#1a232e;border:1px solid #38434f;padding:6px;color:#edfff9;border-radius:10px;max-width:45vw}
+@media(max-width:540px){
+  .an-tools{gap:4px;padding:4px;min-height:34px}
+  .an-tools select{padding:5px 3px;max-width:calc(50vw - 8px);min-height:32px}
+}
 .an-tools select:focus-visible{outline:2px solid #bdfc81}
 button.alt-media-load{position:absolute;z-index:2;left:50%;top:38%;transform:translate(-50%,-50%);white-space:nowrap}
 .an-wave{display:none}

@@ -2,13 +2,14 @@ import { BLOCK } from "./film";
 
 // Подсказка от встроенного плеера влияет только на выбор из проверенных
 // дорожек. В ней нет адресов, идентификаторов и данных других вкладок.
-export type Playback = { reserve: number; rate: number; stalled: boolean; sound?:number; subtitles?:number };
+export type Playback = { reserve: number; rate: number; stalled: boolean; overloaded?:boolean; sound?:number; subtitles?:number };
 export function playbackState(value: Partial<Playback>): Playback {
   const {reserve,rate,stalled}=value;
   return {
     reserve:typeof reserve==="number"&&Number.isFinite(reserve)?Math.max(0,Math.min(60,reserve)):0,
     rate:typeof rate==="number"&&Number.isFinite(rate)?Math.max(0.25,Math.min(4,rate)):1,
     stalled:stalled===true,
+    ...(value.overloaded===true?{overloaded:true}:{}),
   };
 }
 
@@ -35,6 +36,17 @@ export class StreamQuality {
     const capped=Math.max(seconds,bytes/(this.rates[this.rates.length-1]*5));
     this.history.push({bytes,seconds:capped});
     if(this.history.length>5)this.history.shift();
+    // Медленное чтение с повторами может оставаться в пяти последних замерах
+    // десятки секунд. Убираем его только после двух быстрых сетевых чтений.
+    if(this.history.length>=3){
+      const recent=this.history.slice(-2);
+      const next=this.rates[Math.min(this.current+1,this.rates.length-1)];
+      if(recent[0].bytes+recent[1].bytes>=2*BLOCK &&
+        recent.every(s=>s.bytes/s.seconds>next*1.6) &&
+        this.history.slice(0,-2).some(s=>s.seconds>=6&&s.bytes/s.seconds<next)){
+        this.history=recent;
+      }
+    }
     this.speed=this.history.reduce((n,x)=>n+x.bytes,0)/this.history.reduce((n,x)=>n+x.seconds,0);
     this.measured+=bytes;
     this.fresh=true;
@@ -49,7 +61,7 @@ export class StreamQuality {
       this.late=false;
     }
     const current=this.current;
-    if(stalled||this.late||(speed>0&&speed<this.rates[current]*1.12)){
+    if(state.overloaded||stalled||this.late||(speed>0&&speed<this.rates[current]*1.12)){
       let lower=Math.max(0,current-1);
       while(lower>0&&speed>0&&speed<this.rates[lower]*1.12)lower--;
       return lower;
