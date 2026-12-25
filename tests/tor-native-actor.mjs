@@ -66,3 +66,48 @@ test("child accepts only trusted primary clicks on allowlisted buttons", () => {
   child.handleEvent(event);
   assert.deepEqual(sent, [["AboutAltNet:OpenPreferences", "privacy"]]);
 });
+
+test("На старте только явное действие пользователя открывает поиск или возвращает к клиенту", async()=>{
+  const child=new AboutAltNetChild(),sent=[];
+  child.sendQuery=async(name,value)=>{sent.push([name,value]);return true;};
+  const doc={documentURI:"about:altnet",hasValidTransientUserGestureActivation:true,
+    getElementById:()=>({value:"  example.org  "})};
+  const button={dataset:{homeAction:"internet"}};
+  const event={isTrusted:true,button:0,preventDefault(){},target:{ownerDocument:doc,
+    closest:sel=>sel==="[data-home-action]"?button:undefined}};
+  child.handleEvent({...event,isTrusted:false});
+  child.handleEvent({...event,button:1});
+  doc.hasValidTransientUserGestureActivation=false;child.handleEvent(event);
+  doc.hasValidTransientUserGestureActivation=true;
+  assert.equal(sent.length,0);
+  child.handleEvent(event);
+  button.dataset.homeAction="return";child.handleEvent(event);
+  assert.deepEqual(sent,[["AboutAltNet:Navigate","example.org"],["AboutAltNet:Navigate",null]]);
+});
+
+test("Команды стартовой страницы игнорируются при смене вкладки, окна или документа",t=>{
+  for(const [url,top] of [["https://example.org/",true],["about:altnet",false]]){
+    assert.equal(parentFixture(url,top).parent.receiveMessage({name:"AboutAltNet:Navigate",data:null}),undefined);
+  }
+  const {parent}=parentFixture();
+  const context=parent.browsingContext,tab=context.embedderElement,win=tab.documentGlobal;
+  const panel={hidden:true};
+  win.document={getElementById:id=>id==="altnet-workspace"?panel:{doCommand(){panel.hidden=!panel.hidden;}}};
+  const back=()=>parent.receiveMessage({name:"AboutAltNet:Navigate",data:null});
+  const old=globalThis.Services;
+  t.after(()=>{if(old)globalThis.Services=old;else delete globalThis.Services;});
+  globalThis.Services={focus:{activeWindow:win}};
+  win.gBrowser={selectedBrowser:{}};
+  context.currentWindowGlobal=parent.manager;
+  assert.equal(back(),false);
+  win.gBrowser.selectedBrowser=tab;
+  globalThis.Services.focus.activeWindow={};
+  assert.equal(back(),false);
+  globalThis.Services.focus.activeWindow=win;
+  context.currentWindowGlobal={};
+  assert.equal(back(),false);
+  assert.ok(panel.hidden);
+  context.currentWindowGlobal=parent.manager;
+  assert.equal(back(),true);
+  assert.equal(panel.hidden,false);
+});

@@ -12,6 +12,16 @@ export function publicWebsite(raw:string){
      url.href.length>2048||url.username||url.password||url.port)throw Error();
   return url;
 }
+// Адреса и идентификаторы AltNet никогда не превращаем в запрос к поисковику.
+export function internetDestination(input:string){
+  const q=input.trim();
+  if(!q||q.length>2048||/[\x00-\x1f\x7f\\]/.test(q))throw Error();
+  if(/^https:\/\//i.test(q))return publicWebsite(q).href;
+  if(/^[^\s/]+\.[^\s/?#]+(?:[/?#]|$)/u.test(q))return publicWebsite("https://"+q).href;
+  if(/[:@/#]|(?:^|[^a-z0-9])(?:b[a-z2-7]{40,}|Qm[1-9A-HJ-NP-Za-km-z]{44})\b|\.(?:alt|onion|local|internal|lan)\b/i.test(q)
+    ||q.length>256||/^\d+(?:\.\d+)*$/.test(q))throw Error();
+  return publicWebsite("https://duckduckgo.com/?q="+encodeURIComponent(q)).href;
+}
 export async function torWeb(op:"put"|"read"|"start"|"delete"|"configure"|"stop",key:string,value?:unknown){
   const api=workspaceRecords();
   const win=window.altNetSecurity?.torWeb;

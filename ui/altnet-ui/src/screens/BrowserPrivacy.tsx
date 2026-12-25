@@ -10,17 +10,17 @@ export function WebVisit({address,profile,close,settings}:{address:string;profil
   try{page=publicWebsite(address);}catch{ /* Адрес не пройдёт проверку и в Gecko. */ }
   const enabled=profile==="anon"&&!!page&&!!(window.altNetRecords?.linuxSites||window.altNetSecurity?.torWeb)&&location.protocol==="resource:";
   return <section className="tw-visit">
-    <div><LockKeyhole size={17}/> Интернет · HTTPS</div>
+    <div><LockKeyhole size={17}/> Внешний браузер · HTTPS</div>
     <h2>{page?.hostname??"Адрес недоступен"}</h2>
     <p>Сетевой запрос не выполнялся. {profile!=="anon"?"Для выхода через Tor выберите анонимный профиль самостоятельно.":
       !page?"Введите общедоступный домен без логина и нестандартного порта.":
       !enabled?"Откройте сайт в приложении AltNet. Прямой выход отключён.":
-      "Откроется приватная вкладка Tor. Вход в аккаунт может раскрыть личность владельцу сайта."}</p>
+      "Откроется приватная вкладка через Tor. Вернуться можно кнопкой «В AltNet» или Alt + Shift + A. Вход в аккаунт может раскрыть личность владельцу сайта."}</p>
     {page&&<details><summary>Проверить адрес</summary><bdi>{page.href}</bdi></details>}
-    {failed&&<p role="alert">Открыть сайт не удалось. Подключите Tor, затем вернитесь к сайту кнопкой «← AltNet» и повторите открытие.</p>}
+    {failed&&<p role="alert">Открыть сайт не удалось. Подключите Tor, затем вернитесь к сайту кнопкой «В AltNet» и повторите открытие.</p>}
     <footer>{enabled&&<button type="button" disabled={busy} data-tor-open onClick={()=>{
       wait(true);fail(false);void torWeb("start",address).then(close,()=>{wait(false);fail(true);});
-    }}>Открыть во вкладке Tor <ArrowUpRight size={17}/></button>}
+    }}>Открыть в интернете <ArrowUpRight size={17}/></button>}
       <button type="button" onClick={settings}>Приватность</button><button type="button" onClick={close}>Отмена</button></footer>
   </section>;
 }

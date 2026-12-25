@@ -172,7 +172,7 @@ function Hours({saved}:{saved:Schedule}){
   </section>;
 }
 
-function PreviewUsage({profile}:{profile:"anon"|"fast"}){
+export function PreviewUsage({profile}:{profile:"anon"|"fast"}){
   const [usage,setUsage]=useState<string>();
   useEffect(()=>{
     let live=true;
@@ -191,10 +191,10 @@ function PreviewUsage({profile}:{profile:"anon"|"fast"}){
   </details>;
 }
 
-export default function NetworkCenter({children}:{children:ReactNode}){
+export default function NetworkCenter({children,storage=false}:{children:ReactNode;storage?:boolean}){
   const {queue,state:s}=useDownloads();
-  const [tab,setTab]=useState<"downloads"|"storage"|"hours">("downloads");
-  const [storageLoaded,setStorageLoaded]=useState(false);
+  const [tab,setTab]=useState<"downloads"|"storage"|"hours">(storage?"storage":"downloads");
+  const [storageLoaded,setStorageLoaded]=useState(storage);
   if(!queue||!s)return null;
   const rule=s.schedule;
   return <div className="an-download-body">

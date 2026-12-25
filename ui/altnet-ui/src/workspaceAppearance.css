@@ -176,3 +176,9 @@ html[data-appearance="folio"] .browser-workspace {
   .an-header-actions button { flex-shrink:0; }
   .altnet-header-actions > button { padding-inline:8px; }
 }
+.altnet-shell ::selection,.gs-dialog ::selection,.lm-deck ::selection {
+  color:var(--an-on-accent);background:var(--an-accent);
+}
+.altnet-shell :is(.an-rail-link,.an-rail-footer button,.lm-deck button,.bd-scope button,.vh-action):focus-visible {
+  outline:2px solid var(--an-accent);outline-offset:-2px;
+}

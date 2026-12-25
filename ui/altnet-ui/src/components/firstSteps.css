@@ -1,0 +1,45 @@
+.gs-dialog,.gs-welcome,.gs-panel,.gs-pair{font-size:14px;line-height:1.55;color:var(--an-ink);overflow-wrap:anywhere}
+.gs-dialog{background:var(--an-panel);border:1px solid var(--an-line);border-radius:20px;margin:auto;width:min(820px,94vw);max-height:90dvh;padding:0;overscroll-behavior:contain}
+.gs-dialog::backdrop{background:#080d15a8}
+.gs-dialog>header,.gs-welcome,.gs-panel summary,.gs-opt label,.gs-welcome button,.gs-action{display:flex;align-items:center;gap:10px}
+.gs-dialog>header{font-weight:750;padding:12px 20px;border-bottom:1px solid var(--an-line);position:sticky;top:0;background:var(--an-panel)}
+.gs-dialog>header button{margin-left:auto;padding:10px}
+.gs-dialog .gs-layout{display:grid;grid-template-columns:230px minmax(0,1fr)}
+.gs-dialog nav{display:grid;align-content:start;padding:12px;gap:4px;background:var(--an-bg)}
+.gs-dialog nav button,.gs-welcome button,.gs-action{font-weight:650;font-size:14px;line-height:1.45;text-align:left;padding:10px 12px;border-radius:11px}
+.gs-dialog nav button:hover,.gs-panel summary:hover{color:var(--an-accent)}
+.gs-dialog nav button[aria-pressed=true],.gs-pair,.gs-welcome button{background:var(--an-soft);color:var(--an-accent)}
+.gs-dialog article{padding:clamp(16px,3vw,30px)}
+.gs-dialog h2{font:700 clamp(21px,3vw,28px)/1.24 var(--an-display,system-ui)}
+.gs-dialog ol{list-style:decimal;padding-left:22px;margin:20px 0}
+.gs-dialog li{margin-bottom:13px}
+.gs-dialog li::marker{font-weight:700;color:var(--an-accent)}
+.gs-demo{margin:8px 0 16px}
+.gs-demo img{width:100%;margin-top:8px;border-radius:12px}
+.gs-dialog .gs-action,.gs-panel .gs-action{margin:8px 0;background:var(--an-accent);color:var(--an-on-accent)}
+.gs-opt{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-top:1px solid var(--an-line);padding:14px 0}
+.gs-dialog .gs-opt{padding:16px 21px}
+.gs-opt input{accent-color:var(--an-accent);width:18px;height:18px}
+.gs-opt small,.gs-welcome small{display:block;color:var(--an-muted);font-size:13px}
+.gs-welcome{max-width:1080px;margin:16px auto 0;border-radius:15px;flex-wrap:wrap;padding:16px;background:var(--an-panel);border:1px solid var(--an-line)}
+.gs-welcome>div{flex:1 1 270px}
+.gs-welcome>svg,.gs-panel summary svg{color:var(--an-accent)}
+.gs-pair{padding:12px 16px;border-radius:12px;margin:8px 0}
+.gs-pair p,.gs-pair small{color:var(--an-ink)}
+.gs-panel>details{border-bottom:1px solid var(--an-line)}
+.gs-panel>details>summary{cursor:pointer;min-height:44px;font-weight:650;list-style:none;padding:10px}
+.gs-panel>details>summary:after{content:"＋";margin-left:auto}
+.gs-panel>details[open]>summary:after{content:"−"}
+.gs-panel>details>p{margin:8px 12px 14px}
+.gs-panel .nc-resource{margin:8px 12px}
+.gs-panel .nc-resource summary{flex-wrap:wrap;cursor:pointer}
+.gs-panel .nc-resource summary b{color:var(--an-accent)}
+:is(.gs-dialog,.gs-panel,.gs-welcome) :is(button,input,summary):focus-visible{outline:2px solid var(--an-accent);outline-offset:2px}
+@media(max-width:650px){
+ .gs-dialog .gs-layout{display:block}
+ .gs-dialog nav{display:flex;overflow:auto;scrollbar-width:thin}
+ .gs-dialog nav button{flex:none}
+ .gs-welcome{padding:12px;gap:6px}
+ .gs-welcome>svg{display:none}
+ .gs-welcome button{font-size:13px;padding:8px}
+}

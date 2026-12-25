@@ -40,6 +40,9 @@ describe("Видеоподборки",()=>{
     expect(resumeAt(complete.history[0])).toBe(0);
     expect(editShelf(complete,{op:"forget",cid})).toEqual(saved);
     expect(editShelf(complete,{op:"forget"})).toEqual(saved);
+    const mixed=editShelf(complete,{op:"watch",clip:{cid:cid.slice(0,-2)+"aa",kind:"music",title:"Эхо",at:6,duration:28}});
+    expect(editShelf(mixed,{op:"forget",section:"music"})).toEqual(complete);
+    expect(editShelf(mixed,{op:"forget",section:"video"}).history).toEqual([mixed.history[0]]);
     expect(()=>readShelf({...saved,saved:[clip,clip]})).toThrow();
     expect(()=>editShelf(saved,{op:"watch",clip:{...clip,at:Infinity,duration:23}})).toThrow();
   });

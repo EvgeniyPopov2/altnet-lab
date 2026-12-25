@@ -64,7 +64,7 @@ await testPages(async({p,url,btn,click,confirm})=>{
   await click("Сбросить");await btn("Сбросить").waitFor({state:"detached"});
   await p.getByLabel("Автоперевод сайтов Tor").selectOption("ru");
   await click("Удалить example.net");await btn("Удалить example.net").waitFor({state:"detached"});
-  await p.getByRole("button",{name:/^example.org/}).click();await click("Открыть во вкладке Tor");
+  await p.getByRole("button",{name:/^example.org/}).click();await click("Открыть в интернете");
   assert.deepEqual(await last(p),["start","https://example.org/"]);
   await settings();await click("Очистить журнал Tor");await btn("Удалить example.org").waitFor({state:"detached"});
   await p.getByLabel(/Запоминать домены/).uncheck();assert.equal(await btn("Очистить журнал Tor").count(),0);

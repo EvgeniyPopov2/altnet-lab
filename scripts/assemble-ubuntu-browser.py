@@ -45,8 +45,9 @@ def modify_omni(raw, chrome, dist, brand):
             raise ValueError("Изменились пути значков браузера")
         if chrome and not set(shared["CHROME"]).issubset(names):
             raise ValueError("Неизвестная версия адресной строки")
+        pages = shared["home_resources"](chrome)
         for name in names:
-            data = brand[name] if chrome and name in brand else src.read(name)
+            data = pages[name] if name in pages else brand[name] if chrome and name in brand else src.read(name)
             if chrome and name in shared["CHROME"]:
                 text = data.decode()
                 for old, new in shared["chrome_hunks"](shared["CHROME"][name]):

@@ -1866,23 +1866,6 @@ export default function SiteBuilder({
               : undefined
           }
         >
-          {/* Палитра-каркас, вставляет после выбранного — скрыта, т.к. есть левая панель */}
-          <div className="mb-2 hidden">
-            <Palette
-              onInsert={(type) => {
-                const pos = doc.blocks.findIndex((b) => b.id === selId);
-                const index = pos >= 0 ? pos + 1 : doc.blocks.length;
-                const nb = createInsertedBlock(type);
-                setDoc((d) => {
-                  const blocks = [...d.blocks];
-                  const clamped = Math.max(0, Math.min(index, blocks.length));
-                  blocks.splice(clamped, 0, nb);
-                  return { ...d, blocks };
-                });
-              }}
-            />
-          </div>
-
           {/* Внутренняя сетка: канвас + панель «Структура» справа */}
           <div className="studio-sheet">
             {/* Канвас + структура под ним на узких экранах */}

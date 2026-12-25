@@ -68,15 +68,27 @@ def chrome_hunks(path):
     return [("".join(old), "".join(new)) for old, new in hunks]
 
 
+def home_resources(chrome):
+    # Обновляем только уже зарегистрированные ресурсы about:altnet.
+    folder = "content/" if chrome else ""
+    prefix = "chrome/browser/content/browser/abouttor/" if chrome else "moz-src/browser/components/abouttor/"
+    names = ("aboutAltNet.html", "aboutAltNet.css") if chrome else ("AboutAltNetChild.sys.mjs", "AboutAltNetParent.sys.mjs")
+    pages = {prefix + name: chrome_hunks("browser/components/abouttor/" + folder + name)[0][1].encode("utf-8") for name in names}
+    if chrome:
+        pages["chrome/browser/content/branding/about-logo.png"] = (ROOT / "ui/altnet-ui/public/altnet-logo.png").read_bytes()
+    return pages
+
+
 def bundle_chrome(target, work):
     archive = target / "browser/omni.ja"
     replacement = work / "browser-omni.new"
     with zipfile.ZipFile(archive) as old, zipfile.ZipFile(replacement, "w") as new:
         names = old.namelist()
+        pages = home_resources(True)
         if any(names.count(entry) != 1 for entry in CHROME):
             raise ValueError("Неизвестная структура браузера")
         for entry in old.infolist():
-            data = old.read(entry)
+            data = pages[entry.filename] if entry.filename in pages else old.read(entry)
             if entry.filename in CHROME:
                 source = data.decode("utf-8")
                 for before, after in chrome_hunks(CHROME[entry.filename]):
@@ -100,6 +112,7 @@ def add_workspace(target, created, assets, active, mail_tor, mail_seed, client=N
         names = old.namelist()
         if any(names.count(name) > 1 or (not factory and name.endswith("/NativeWorkspaceShell.sys.mjs") and name not in names) for name in modules) or any(name.startswith((PREFIX, "altnet-native/")) for name in names):
             raise ValueError("Нужна исходная тестовая сборка с нативными модулями")
+        modules.update({k:v for k,v in home_resources(False).items() if k in names})
         for entry in old.infolist():
             new.writestr(entry, modules[entry.filename] if entry.filename in modules else old.read(entry.filename))
         for name, data in modules.items():

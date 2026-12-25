@@ -124,7 +124,7 @@ export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
   }, [events]);
 
   // Выбор профиля уже виден в браузере. Предупреждения и критичные события остаются.
-  const hasAny = events.some(ev=>!reading||ev.code!=="UI_INTRO"||ev.severity!=="info");
+  const visible = events.filter(ev=>!reading||ev.code!=="UI_INTRO"||ev.severity!=="info");
   const containerClass = useMemo(
     () =>
       // Важно: делаем как “toast stack”, но с одной «шапкой» (перетаскивание)
@@ -134,7 +134,7 @@ export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
 
   return (
     <AnimatePresence>
-      {hasAny && (
+      {visible.length>0 && (
         <motion.div
           className={containerClass}
           data-expanded={mobileExpanded}
@@ -168,11 +168,11 @@ export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
                 dragControls.start(e);
               }}
             >
-              Подсказки безопасности
+              {visible.some(event=>event.severity!=="info")?"Уведомления безопасности":"Подсказки безопасности"}
             </div>
             <button type="button" className="security-coach-toggle" aria-expanded={mobileExpanded}
               aria-controls="security-coach-events" onClick={() => setMobileExpanded(value => !value)}>
-              {events.some(event => event.severity === "critical") ? "Важное уведомление" : "Подсказки безопасности"} · {events.length}
+              {visible.some(event => event.severity !== "info") ? "Важное уведомление" : "Подсказки безопасности"} · {visible.length}
               <span aria-hidden="true">{mobileExpanded ? "⌄" : "⌃"}</span>
             </button>
 
@@ -200,7 +200,7 @@ export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
 
           <div id="security-coach-events" className="security-coach-events space-y-2">
             <AnimatePresence initial={false}>
-              {events.map((ev) => (
+              {visible.map((ev) => (
                 <motion.div
                   key={ev.id}
                   layout

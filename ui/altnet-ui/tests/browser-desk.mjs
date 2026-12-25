@@ -141,7 +141,7 @@ for(const engine of [chromium,firefox]){
         const media={music:"Музыка",clips:"Клипы",playlists:"Плейлисты"}[section];
         if(section==="builder"){await page.getByTitle("Закрыть конструктор").click();continue;}
         await page.locator(".browser-workspace").waitFor({state:"detached"});
-        await page.locator('[data-section="'+(media?"video":section)+'"]').first().waitFor();
+        await page.locator('[data-section="'+(media&&section!=="music"?"video":section)+'"]').first().waitFor();
         if(media)await page.locator('[data-video-tab="'+media+'"][aria-current="page"]').waitFor();
         if(section==="messages"||section==="servers")await page.getByTitle("Назад к разделам").click();
         await page.locator("[data-platform-browser]").click();

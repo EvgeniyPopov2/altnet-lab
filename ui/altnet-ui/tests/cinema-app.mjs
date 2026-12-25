@@ -488,6 +488,7 @@ try{
   await travel("music");await host.locator("[data-tr-play]").nth(1).click();await start();
   assert.equal(await deck.getAttribute("data-video-player"),second);await close();
   const musicTab=host.locator('[data-video-tab="Музыка"]');
+  await host.locator(".an-rail-links").getByRole("button",{name:"Музыка",exact:true}).click();
   await musicTab.click();
   const library=host.locator(".ms-library");
   for(const item of [library.getByRole("button",{name:"Слушать",exact:true}),

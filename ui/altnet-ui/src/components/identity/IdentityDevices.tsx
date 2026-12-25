@@ -31,14 +31,14 @@ export default function IdentityDevices({ persona, profile }:{ persona:ProfileVi
         await accountService.revokePair(profile,device.id);setReview(undefined);setNotice("Обе карточки обновлены. Остальные устройства получат отзыв при обмене.");
       }}><label className="id-check"><input type="checkbox" required/>Отключить это устройство и в другой карточке. Локальные копии на нём останутся.</label></IdentityForm>}
     </div>)}</div>
+    {persona.primary && profile==="fast" && window.location.protocol==="resource:" && !persona.devices.some(d=>d.id===persona.deviceId && !!d.peerCert) &&
+      <IdentityForm action="bind-voice" label="Привязать сертификат звонков" run={async()=>{await accountService.bindFastCertificate(); setNotice("Сертификат добавлен. Передайте собеседнику обновлённую карточку.");}}>
+        <p>Для звонков в «Эфире» привяжите сертификат этого устройства к быстрой карточке. После привязки передайте обновлённую карточку собеседнику. Для чтения сообщений этот шаг не требуется.</p>
+      </IdentityForm>}
     <ReplicaSettings key={profile+persona.deviceId} persona={persona} profile={profile}/>
     <DeviceSyncPanel key={profile} persona={persona} profile={profile}/>
     <RecoveryTeam key={persona.deviceId} persona={persona} profile={profile}/>
     {!persona.primary && <p>Чтобы восстановить доступ на новом устройстве, откройте сохранённую часть. Настроить такую возможность заранее можно с основного устройства.</p>}
-    {persona.primary && profile==="fast" && window.location.protocol==="resource:" && !persona.devices.some(d=>d.id===persona.deviceId && !!d.peerCert) &&
-      <IdentityForm action="bind-voice" label="Привязать сертификат звонков" run={async()=>{await accountService.bindFastCertificate(); setNotice("Сертификат добавлен. Передайте собеседнику обновлённую карточку.");}}>
-        <p>Для звонков карточке нужен сертификат этого клиента.</p>
-      </IdentityForm>}
     {persona.primary && <><details><summary><BadgeCheck size={16}/>Подтвердить новое устройство</summary>
       <IdentityForm action="enroll-preview" label="Посмотреть запрос" run={async v=>setObserved(await accountService.inspectEnrollment(request.trim(),v.secretCode?.trim()))}>
         <ImportText name="request" label="Запрос с нового устройства" value={request} onChange={replaceRequest}/>

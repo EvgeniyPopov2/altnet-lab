@@ -11,6 +11,9 @@ export type HallBridge={
 // Одно открытое окно, одна сессия. Сведения о правах берём из проверенной
 // ленты текущего кинозала. События страниц и iframe сюда не попадают.
 let rules:HallPolicy|undefined,bridge:HallBridge|undefined;
+// Намерение присоединиться позволяет только дождаться обновления списка.
+// Оно не публикуется в airPoll и не даёт прав на вход, звук или видео.
+let awaiting:Pick<HallPolicy,"key"|"host">|undefined;
 const listeners=new Set<()=>void>();
 export const cinemaAir={
   subscribe:(listener:()=>void)=>{listeners.add(listener);return ()=>{listeners.delete(listener);};},
@@ -20,5 +23,11 @@ export const cinemaAir={
     rules=value;
     return ()=>{if(rules===value)rules=undefined;};
   },
+  expectRoster:(key:string,host:string)=>{
+    const token={key,host};
+    awaiting=token;
+    return ()=>{if(awaiting===token)awaiting=undefined;};
+  },
+  waitingFor:(key:string,host:string)=>!rules&&awaiting?.key===key&&awaiting.host===host,
   policy:()=>rules
 };

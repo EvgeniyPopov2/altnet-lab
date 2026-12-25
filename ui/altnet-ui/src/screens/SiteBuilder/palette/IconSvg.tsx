@@ -14,7 +14,7 @@ export default function IconSvg({ name, size = 18, title }: Props) {
       height={size}
       alt=""
       aria-hidden="true"
-      style={{ filter: "invert(0.85)" }}
+      className="studio-widget-icon"
       onError={() => setOk(false)}
       draggable={false}
       referrerPolicy="no-referrer"

@@ -6,6 +6,7 @@ import {savedRoots} from "../core/sites/ipfsSiteCache";
 import {useDownloads} from "../components/downloadContext";
 import {TransferList,AddTransfer} from "../components/DownloadCenter";
 import {MotifArtwork} from "../design/MotifArt";
+import {internetDestination} from "../core/sites/torWeb";
 import "./browserDesk.css";
 
 const destinations=[
@@ -22,6 +23,18 @@ export function StartPage({profile,links,submit,marks,open,downloads,discover,bo
   open:(url:string)=>void;downloads:()=>void;bookmarks:()=>void;discover?:(q:string)=>void;
 }){
   const [query,search]=useState("");
+  const [web,setWeb]=useState(false),[invalid,error]=useState(false);
+  function go(){
+    const term=query.trim();
+    if(!term)return;
+    if(web){
+      try{submit(internetDestination(term));}catch{error(true);}
+    }else if(/^b[a-z2-7]{40,}$/i.test(term))submit("ipfs://"+term);
+    else if(term.length<=96&&/^[\p{L}\p{N} -]+$/u.test(term)&&!marks.some(m=>m.title.toLowerCase()===term.toLowerCase())){
+      if(discover)discover(term);
+      else error(true);
+    }else submit(term);
+  }
   const q=query.toLowerCase().trim();
   const results=marks.filter(m=>[m.title,m.folder??"",m.url].some(s=>s.toLowerCase().includes(q))).slice(0,4);
   return <>
@@ -29,14 +42,22 @@ export function StartPage({profile,links,submit,marks,open,downloads,discover,bo
       <MotifArtwork motif="fold" roomId="air"/>
       <div className="bd-route"><Globe2 size={16}/> AltNet <span>·</span> {profile==="anon"?"Анонимный · Tor":"Быстрый · Yggdrasil"}</div>
       <h1>Новая вкладка</h1>
-      <form onSubmit={e=>{e.preventDefault();if(q)submit(query.trim());}}>
-        <Search size={19}/><input aria-label="Поиск на стартовой странице" placeholder="Сайт, Alt, CID, поиск" autoComplete="off" spellCheck={false}
-          value={query} onChange={e=>search(e.target.value)}/>
+      <div role="group" aria-label="Где искать" className="bd-scope">
+        {[false,true].map(mode=><button type="button" key={String(mode)} aria-pressed={web===mode}
+          onClick={()=>{if(mode!==web){setWeb(mode);search("");error(false);}}}>{mode?"Интернет":"Внутри AltNet"}</button>)}
+      </div>
+      <form onSubmit={e=>{e.preventDefault();go();}}>
+        <Search size={19}/><input aria-label="Поиск на стартовой странице" maxLength={2048} placeholder={web?"Запрос или адрес HTTPS":"Сообщество, alt:// или CID"} autoComplete="off" spellCheck={false}
+          value={query} onChange={e=>{search(e.target.value);error(false);}}/>
         <button type="submit" disabled={!q} aria-label="Открыть со стартовой страницы"><ArrowRight size={19}/></button>
       </form>
-      {q&&discover&&!/[:@/?#]/.test(q)&&q.length<=96&&<button type="button" className="bd-more" onClick={()=>discover(query.trim())}>Искать в «Путешествиях» <ChevronRight size={15}/></button>}
+      <p className="bd-hint">{web?profile==="anon"?"Поиск в DuckDuckGo или переход на сайт во внешнем браузере через Tor. Перед выходом вы увидите адрес.":"Для интернета откройте анонимный профиль. Быстрый профиль работает внутри AltNet.":discover?"Поиск в «Путешествиях» и по закладкам. Сайт Alt или IPFS можно открыть по адресу.":"Откройте сайт Alt или IPFS по адресу. Для поиска сообществ войдите в профиль."}</p>
+      {web&&profile==="fast"&&<button type="button" className="bd-more" onClick={links.profile}>Выбрать профиль <ChevronRight size={15}/></button>}
+      {invalid&&!web&&<button type="button" className="bd-more" onClick={links.profile}>Открыть профиль для поиска сообществ <ChevronRight size={15}/></button>}
+      {invalid&&web&&<p role="alert" className="bd-hint">Проверьте адрес HTTPS. Ссылки AltNet и CID открывайте внутри AltNet.</p>}
+      {!web&&q&&discover&&!/[:@/?#]/.test(q)&&q.length<=96&&<button type="button" className="bd-more" onClick={()=>discover(query.trim())}>Искать в «Путешествиях» <ChevronRight size={15}/></button>}
     </header>
-    {results.length>0&&<div className="bd-quick">{results.map(m=><button type="button" key={m.url} onClick={()=>open(m.url)} title={m.url}><BookMarked size={16}/><span>{m.title}</span></button>)}</div>}
+    {!web&&results.length>0&&<div className="bd-quick">{results.map(m=><button type="button" key={m.url} onClick={()=>open(m.url)} title={m.url}><BookMarked size={16}/><span>{m.title}</span></button>)}</div>}
     <nav className="bd-grid" aria-label="Разделы AltNet">
       {destinations.map(([id,label,Icon])=><button type="button" key={id} onClick={links[id]} data-bd-route={id}><Icon size={20}/>{label}</button>)}
       <button type="button" className="bd-book" onClick={bookmarks}><BookMarked size={20}/>Закладки</button>

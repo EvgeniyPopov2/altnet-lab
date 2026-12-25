@@ -2664,6 +2664,64 @@ function ensureProxy(){
      prefs.getStringPref("network.proxy.http","")||prefs.getBoolPref("network.proxy.failover_direct",false)||
      prefs.getStringPref("network.proxy.no_proxies_on","").split(/[\s,]+/).some(x=>!["","localhost","127.0.0.1","::1","[::1]"].includes(x)))throw Error();
 }
+function webReady(){
+  if(Services.appinfo.OS!=="WINNT")return true;
+  const {TorConnect,TorConnectStage}=ChromeUtils.importESModule("moz-src:///toolkit/modules/TorConnect.sys.mjs");
+  return TorConnect.enabled && TorConnect.stageName===TorConnectStage.Bootstrapped;
+}
+function showConnection(win){
+  const gb=win.gBrowser;
+  const tab=gb.tabs.find(t=>t.linkedBrowser.currentURI?.spec?.startsWith("about:torconnect"));
+  if(tab)gb.selectedTab=tab;
+  else win.openTrustedLinkIn("about:torconnect","tab",{allowInheritPrincipal:false});
+}
+// В памяти только последнее подтверждённое назначение. При возврате в приложение,
+// закрытии вкладки или смене контекста ожидающий переход утрачивает силу.
+function waitForWeb(win,panel,resume){
+  showConnection(win);
+  const tab=win.gBrowser.selectedTab, toggle=win.document.getElementById("altnet-workspace-toggle");
+  if(!panel.parentElement.hidden)toggle?.doCommand();
+  let timer,finished=false;
+  const expires=Date.now()+180000;
+  function cancel(){
+    if(finished)return;
+    finished=true;
+    win.clearTimeout(timer);
+    toggle?.removeEventListener("command",cancel);
+    tab?.removeEventListener("TabClose",cancel);
+  }
+  function check(){
+    if(finished)return;
+    if(Date.now()>=expires||!panel.parentElement.hidden||win.closed)return cancel();
+    try{
+      if(webReady()){
+        if(Services.focus.activeWindow===win){cancel();resume();return;}
+      }
+      timer=win.setTimeout(check,350);
+    }catch{cancel();}
+  }
+  toggle?.addEventListener("command",cancel);
+  tab?.addEventListener("TabClose",cancel);
+  timer=win.setTimeout(check,350);
+  return cancel;
+}
+export function fromAltNetHome(win,term){
+  const panel=win.document.getElementById("altnet-workspace-client");
+  const inner=panel?.browsingContext?.currentWindowGlobal?.innerWindowId;
+  if(!panel?.parentElement.hidden||typeof term!=="string"||!term.trim()||term.length>2048||/[\x00-\x1f\x7f\\]/.test(term))throw Error();
+  const q=term.trim();
+  let key;
+  if(/^https:\/\//i.test(q))key=q;
+  else if(/^[^\s/]+\.[^\s/?#]+(?:[/?#]|$)/u.test(q))key="https://"+q;
+  else{
+    if(/[:@/#]|(?:^|[^a-z0-9])(?:b[a-z2-7]{40,}|Qm[1-9A-HJ-NP-Za-km-z]{44})\b|\.(?:alt|onion|local|internal|lan)\b/i.test(q)
+      ||q.length>256||/^\d+(?:\.\d+)*$/.test(q))throw Error();
+    key="https://duckduckgo.com/?q="+encodeURIComponent(q);
+  }
+  if(!/^https:\/\/[^/@:?#\\]+(?:[/?#]|$)/i.test(key)||/\s/u.test(key))throw Error();
+  key=Services.io.newURI(key).asciiSpec;
+  return torDesk({target:panel,data:{inner,gesture:true}},[{op:"start",key}])[0];
+}
 function torDesk(msg,changes){
   const panel=msg.target,win=panel.ownerDocument.defaultView,inner=msg.data.inner;
   const valid=()=>{
@@ -2677,20 +2735,13 @@ function torDesk(msg,changes){
   if(!Array.isArray(changes)||changes.length!==1)throw Error();
   const {op,key,value}=changes[0];
   if(op!=="read"&&op!=="put"&&(msg.data.gesture!==true||Services.focus.activeWindow!==win))throw Error();
-  if(Services.appinfo.OS==="WINNT" && ["start","connect","status"].includes(op)){
-    const {TorConnect,TorConnectStage}=ChromeUtils.importESModule("moz-src:///toolkit/modules/TorConnect.sys.mjs");
-    const ready=TorConnect.enabled && TorConnect.stageName===TorConnectStage.Bootstrapped;
+  if(Services.appinfo.OS==="WINNT" && ["connect","status","bridges"].includes(op)){
+    const ready=webReady();
     if(op==="status")return [ready];
-    if(op==="connect"||!ready){
-      const gb=win.gBrowser;
-      const tab=gb.tabs.find(t=>t.linkedBrowser.currentURI?.spec?.startsWith("about:torconnect"));
-      if(!ready){
-        if(tab)gb.selectedTab=tab;
-        else win.openTrustedLinkIn("about:torconnect","tab",{allowInheritPrincipal:false});
-      }
-      if(!panel.parentElement.hidden)win.document.getElementById("altnet-workspace-toggle")?.doCommand();
-      return [op==="connect"];
-    }
+    if(op==="bridges")win.openPreferences("paneConnection");
+    else if(!ready)showConnection(win);
+    if(!panel.parentElement.hidden)win.document.getElementById("altnet-workspace-toggle")?.doCommand();
+    return [true];
   }
   if(torDesks.get(panel)?.inner!==inner)dropTorDesks(panel);
   if(!torDesks.has(panel)){
@@ -2714,7 +2765,7 @@ function openTorBrowser(win,panel,tracked,uri){
 }
 function createTorDesk(win,panel,inner,valid){
   const doc=win.document,gb=win.gBrowser,tracked=new Set(),rules=new Map(),denied=new Map();
-  let active,job,dead=false,remember=false,language="off",log=[];
+  let active,job,cancelWait,dead=false,remember=false,language="off",log=[];
   const data=b=>b?.browsingContext?.currentWindowGlobal;
   const eligible=(b,id)=>{
     if(dead||!tracked.has(b)||!id||id!==data(b)?.innerWindowId||b!==gb.selectedBrowser)throw Error();
@@ -2886,7 +2937,7 @@ function createTorDesk(win,panel,inner,valid){
   function changed(){try{ensureProxy();}catch{destroy();}}
   function destroy(){
     if(dead)return;
-    dead=true;torDesks.delete(panel);hide();card.remove();
+    dead=true;cancelWait?.();torDesks.delete(panel);hide();card.remove();
     Services.mm.removeMessageListener("AltNet:TorReady",ready);
     Services.mm.removeMessageListener("AltNet:TorRows",receive);
     gb.tabContainer.removeEventListener("TabSelect",select);
@@ -2914,8 +2965,14 @@ function createTorDesk(win,panel,inner,valid){
     }
     if(op==="start"){
       const uri=torAddress(key);
-      if(rules.get(uri.asciiHost)==="block"||tracked.size>=24)throw Error();
-      openTorBrowser(win,panel,tracked,uri);
+      const allowed=()=>!dead&&rules.get(uri.asciiHost)!=="block"&&tracked.size<24;
+      if(!allowed())throw Error();
+      cancelWait?.();
+      if(webReady())openTorBrowser(win,panel,tracked,uri);
+      else cancelWait=waitForWeb(win,panel,()=>{
+        valid();
+        if(allowed())openTorBrowser(win,panel,tracked,uri);
+      });
       return true;
     }
     if(op==="configure"&&key==="history"&&typeof value==="boolean"){remember=value;if(!value)log=[];}

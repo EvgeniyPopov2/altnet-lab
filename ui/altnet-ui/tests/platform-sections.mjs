@@ -8,6 +8,7 @@ import {writeFileSync} from "node:fs";
 import {join} from "node:path";
 const {values:{url}}=parseArgs({options:{url:{type:"string"}}});
 assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
+import {checkWorkspaceColors} from "./platform-visual.mjs";
 import {screens} from "./qa-sections.mjs";
 const themes=["pulse","folio"],accents=["default","mint","violet","blue","amber"];
 const results=[];
@@ -64,7 +65,10 @@ try{
           },{id,selector});
           assert.ok(state.rendered&&state.active&&state.buttons>0&&state.width<=width+1,JSON.stringify({row,state}));
           assert.deepEqual(errors,[]);
-          results.push(row);
+          const {n,min,errors:colorErrors}=await p.evaluate(checkWorkspaceColors);
+          assert.deepEqual(colorErrors,[],JSON.stringify({row,colorErrors}));
+          if(width===1440&&!["browser","builder"].includes(id))assert.ok(n>0,id);
+          results.push({...row,samples:n,contrast:min});
         }
       }
       writeFileSync(join(process.env.ALT_QA_OUT,"sections.json"),JSON.stringify(results));

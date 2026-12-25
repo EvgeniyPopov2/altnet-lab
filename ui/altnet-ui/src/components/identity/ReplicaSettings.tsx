@@ -16,6 +16,17 @@ export function ReplicaSettings({profile,persona}:Props){
   return <section className="id-replica" data-private-replica="">
     <header><DevicesIcon size={18}/><b>История на моих устройствах</b></header>
     <p>{profile==="fast"?"Быстрый профиль · Yggdrasil":"Анонимный профиль · Tor"}</p>
+    <div className="gs-pair">
+      <b>{devices.length===0?"Подключите телефон или второй компьютер":!data?.enabled?"Выберите, чем делиться":devices.every(d=>data.peers[d.id]?.want)?"История разрешена с обеих сторон":"Осталось подтвердить обмен"}</b>
+      <p>{!devices.length?"На новом устройстве выберите «Подключить это устройство». На основном откройте «Подтвердить новое устройство» ниже и сверьте коды.":
+        !data?.enabled?"Начните с переписки, почты и оформления. Остальное можно добавить позже. Выбор действует только в этом профиле.":
+        "Выберите тот же профиль на другом устройстве и включите нужные категории с обеих сторон. В разделе «Обмен изменениями устройств» проверьте маршрут."}</p>
+      <small>Лимит локальных копий вложений, наборов и архива · {data?.enabled&&data.media?64+(data.library?32:0)+(data.albumSync?64:0):0} МиБ. Место заранее не резервируется.</small>
+    </div>
+    {devices.length>0&&<button type="button" className="an-text-action" onClick={event=>{
+      const details=event.currentTarget.closest(".id-panel")?.querySelector<HTMLDetailsElement>("[data-device-sync-profile]");
+      if(details){details.open=true;details.querySelector("summary")?.focus();details.scrollIntoView({block:"start"});}
+    }}>Проверить способ обмена и подключение</button>}
     <label className="id-check"><input type="checkbox" data-space-switch="" disabled={!data} checked={data?.enabled??false} onChange={async e=>{
       const enabled=e.currentTarget.checked;
       try{

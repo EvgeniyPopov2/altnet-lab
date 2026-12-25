@@ -4,7 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useS
 import "./index.css";
 import {DownloadButton,DownloadScope} from "./components/DownloadCenter";
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from "framer-motion";
-import { Clapperboard, ArrowRight, ChevronDown, Compass, Globe2, House, Layers3, Mail as MailIcon, MessageCircle, Mic, Palette, Radio, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Star, UserRound, VenetianMask, Zap, type LucideIcon } from "lucide-react";
+import { Music2, Clapperboard, ArrowRight, ChevronDown, Compass, Globe2, House, Layers3, Mail as MailIcon, MessageCircle, Mic, Palette, Radio, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Star, UserRound, VenetianMask, Zap, type LucideIcon } from "lucide-react";
 import AppearanceDialog from "./components/AppearanceDialog";
 import { useAppearance } from "./core/settings/appearance";
 import "./workspaceAppearance.css";
@@ -27,6 +27,7 @@ import Reputation from "./screens/Reputation";
 import ProfileMail from "./screens/ProfileMail";
 import QuickSwitcher, { type QSItem } from "./components/QuickSwitcher";
 import WorkspaceHome from "./screens/WorkspaceHome";
+import {Guide,QuickSettings,WelcomeGuide,useHints} from "./components/FirstSteps";
 import BridgeConnection from "./components/BridgeConnection";
 import MobileNavigation from "./components/MobileNavigation";
 import { RoomMark } from "./design/MotifArt";
@@ -59,6 +60,7 @@ type Section =
   | "messages"
   | "servers"
   | "video"
+  | "music"
   | "explore"
   | "mail"
   | "reputation"
@@ -75,6 +77,7 @@ function entrySection(): Section | SiteSurface {
   switch (window.location.hash) {
     case "#section/messages": return "messages";
     case "#section/servers": return "servers";
+    case "#section/music": return "music";
     case "#section/video": return "video";
     case "#section/mail": return "mail";
     case "#section/explore": return "explore";
@@ -209,6 +212,8 @@ export default function App() {
     setBrowserNav(null);setTravelLookup(undefined);setSiteSurface(null);
   }
   const [qsOpen, setQsOpen] = useState(false);
+  const hints=useHints();
+  const [guide,setGuide]=useState<"start"|"listen">();
   const [voiceVideoOpen, setVoiceVideoOpen] = useState(() => window.location.hash === "#section/av-settings");
 
 
@@ -302,6 +307,7 @@ export default function App() {
         return "Сообщения";
       case "servers":
         return "Серверы";
+      case "music": return "Музыка";
       case "video":
         return "Видео";
       case "explore":
@@ -371,7 +377,7 @@ export default function App() {
     setVideoTag(tag);
     setRail("global");
     setMobilePanelOpen(false);
-    setSection("video");
+    setSection(tab==="Музыка"?"music":"video");
   }
 
   const openExplore = () => {
@@ -462,6 +468,7 @@ export default function App() {
       { id: "s:feed", kind: "section", label: "Лента", action: openFeed },
       { id: "s:messages", kind: "section", label: "Сообщения", action: openMessages },
       { id: "s:servers", kind: "section", label: "Серверы", action: openServers },
+      { id: "s:music", kind: "section", label: "Музыка", action: () => openVideo("","Музыка") },
       { id: "s:video", kind: "section", label: "Видео", action: () => openVideo() },
       { id: "s:explore", kind: "section", label: "Путешествия", action: openExplore },
       { id: "s:browser", kind: "section", label: "Браузер .alt", action: openBrowser },
@@ -555,6 +562,7 @@ export default function App() {
             <RailBtn icon={MessageCircle} label="Сообщения" active={section === "messages"} onClick={openMessages} />
             <RailBtn icon={Layers3} label="Серверы" active={section === "servers"} onClick={openServers} />
             <RailBtn icon={Clapperboard} label="Видео" active={section === "video"} onClick={() => openVideo()} />
+            <RailBtn icon={Music2} label="Музыка" active={section === "music"} onClick={() => openVideo("","Музыка")} />
             <RailBtn icon={Compass} label="Путешествия" active={section === "explore"} onClick={openExplore} />
             <RailBtn icon={Globe2} label="Браузер" onClick={() => openBrowser()} />
             <RailBtn icon={MailIcon} label="Почта" active={section === "mail"} onClick={openMail} />
@@ -690,9 +698,9 @@ export default function App() {
         <div className="altnet-main flex-1 p-4 overflow-hidden">
           {!panic && account.status==="unlocked" && account.profiles &&
             <ProfileMail visible={section==="mail"} profile={profile} me={account.profiles[profile]} key={profile+account.profiles[profile].deviceId} />}
-          {!panic&&communities.owner&&<Suspense fallback={section==="explore"?<p role="status">Открываем подборку…</p>:section==="video"?<p role="status">Открываем видео…</p>:null}>
+          {!panic&&communities.owner&&<Suspense fallback={section==="explore"?<p role="status">Открываем подборку…</p>:section==="music"?<p role="status">Открываем музыку…</p>:section==="video"?<p role="status">Открываем видео…</p>:null}>
             <VideoHub key={communities.scope} profile={profile} initialTag={videoTag} initialTab={mediaTab}
-              visible={section==="video"&&!siteSurface} hub={communities} request={screening}
+              music={section==="music"} visible={(section==="video"||section==="music")&&!siteSurface} hub={communities} request={screening}
               travel={section==="explore"?controls=><ExploreDiscover key={communities.scope} hub={communities}
                 media={{...controls,lookup:travelLookup?.scope===communities.scope?{cid:travelLookup.cid,done:()=>setTravelLookup(undefined)}:undefined}} onSite={openSharedSite} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} openProfile={openProfile}/>:undefined}
               consume={()=>watch(undefined)} servers={serverList} back={showServer} openProfile={openProfile}/>
@@ -701,7 +709,7 @@ export default function App() {
           <AnimatePresence key={profile+account.status+panic} mode="wait">
             <motion.main
               ref={sectionFrame}
-              style={(section==="mail"||section==="video"||section==="explore"&&!!communities.owner) && !panic && account.status==="unlocked" && account.profiles ? {display:"none"} : undefined}
+              style={(section==="mail"||section==="music"||section==="video"||section==="explore"&&!!communities.owner) && !panic && account.status==="unlocked" && account.profiles ? {display:"none"} : undefined}
               key={section}
               className="h-full min-h-0"
               initial={{ opacity: 0, y: 8 }}
@@ -710,6 +718,7 @@ export default function App() {
               transition={{ duration: 0.18 }}
             >
               {section === "feed" && <IdentityWelcome status={account.status} open={openProfile}/>}
+              {section==="feed" && !panic && <WelcomeGuide open={()=>setGuide("start")} music={()=>setGuide("listen")}/>}
               {section === "feed" && <WorkspaceHome key={profile+account.status+panic} available={available} contacts={dmList} servers={serverList} profile={profile} panic={panic}
                 openDm={showConversation} openServer={showServer} explore={openExplore} openProfile={openProfile} security={openSecurityCenter} changeProfile={setProfile}/>}
 
@@ -736,9 +745,9 @@ export default function App() {
                 contact={()=>{setTrustedDmId(selectedServer.community!.person.id);openMessages();setMobilePanelOpen(false);}}
                 site={openSharedSite}/>}
 
-              {section === "video" && !communities.owner && !siteSurface && <Suspense fallback={<p role="status">Открываем видео…</p>}>
+              {(section === "video" || section==="music") && !communities.owner && !siteSurface && <Suspense fallback={<p role="status">Открываем видео…</p>}>
                 {panic?<p>Просмотр остановлен в режиме «Паника».</p>:
-                  <VideoHub initialTab={mediaTab} key={profile+videoTag+mediaTab+account.profiles?.[profile].id} profile={profile} initialTag={videoTag}
+                  <VideoHub music={section==="music"} initialTab={mediaTab} key={profile+videoTag+mediaTab+account.profiles?.[profile].id} profile={profile} initialTag={videoTag}
                     servers={serverList} back={showServer} openProfile={openProfile}/>}
               </Suspense>}
               {section === "explore" && !communities.owner && <ExploreDiscover key={communities.scope} hub={communities} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} openProfile={openProfile}/>}
@@ -753,6 +762,7 @@ export default function App() {
               {section === "security" && <SecurityCenter key={profile+account.status} profile={profile} account={account} openProfile={openProfile} />}
 
               {section === "profile" && <div className="an-preferences">
+                <QuickSettings key={profile+account.status+panic} profile={profile} panic={panic} help={()=>setGuide("start")}/>
                 <IdentityPanel account={account} profile={profile} changeProfile={setProfile} invitation={invitation} onOpenSite={openSharedSite}
                   onInvitationHandled={()=>setInvitation(prev=>({...prev,value:""}))} backup={backup} setBackup={setBackup}/>
                 <section className="an-pref-section"><header><Radio size={21}/><h1>Сетевой профиль</h1></header>
@@ -834,7 +844,8 @@ export default function App() {
       <QuickSwitcher open={qsOpen} onClose={() => setQsOpen(false)} items={qsItems} />
 
       {/* Security Coach popover */}
-      <SecurityCoachHost reading={siteSurface==="browser"||pair||voiceVideoOpen} />
+      {guide&&<Guide initial={guide} close={()=>setGuide(undefined)} routes={{browser:()=>openBrowser(),music:()=>openVideo("","Музыка"),explore:openExplore,builder:()=>setSiteSurface("builder"),profile:openProfile}}/>}
+      <SecurityCoachHost reading={!hints||!!siteSurface||section==="profile"||pair||voiceVideoOpen} />
 
       {/* Voice & Video Settings */}
       <VoiceVideoSettingsModal key={profile+account.status+panic} open={voiceVideoOpen} profile={profile} onClose={() => setVoiceVideoOpen(false)} />

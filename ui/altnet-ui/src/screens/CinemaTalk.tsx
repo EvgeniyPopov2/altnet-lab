@@ -1,4 +1,4 @@
-import {useEffect,useMemo,useSyncExternalStore} from "react";
+import {useEffect,useLayoutEffect,useMemo,useSyncExternalStore} from "react";
 import {Mic,MicOff,PhoneOff,Radio} from "lucide-react";
 import {cinemaAir,type HallPolicy} from "../core/rtc/cinemaAir";
 import {airRequest} from "../core/rtc/contactAir";
@@ -25,9 +25,10 @@ export default function CinemaTalk({mini,visible,host,hostDevice,devices,leader,
   },[host,roomKey,seats]);
   const rights=policy.seats;
   const admitted=!!own&&Object.hasOwn(rights,own)&&(leader?own===host:agreed);
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     if(admitted)return cinemaAir.bind(policy);
-  },[admitted,policy]);
+    if(agreed&&own&&!leader)return cinemaAir.expectRoster(roomKey,host);
+  },[admitted,policy,agreed,own,leader,roomKey,host]);
   const listening=api?.status.cinema===roomKey;
   const liveMic=listening&&!api?.status.state.muted;
   useEffect(()=>{
@@ -37,7 +38,7 @@ export default function CinemaTalk({mini,visible,host,hostDevice,devices,leader,
   const {status,book,busy,act,invitation}=api;
   const active=status.cinema===roomKey&&status.room&&status.host===host;
   const guests=book.contacts.filter(c=>c.member.id!==host&&Object.hasOwn(rights,c.member.id)&&devices[c.member.id]===c.member.device);
-  const offered=invitation?.cinema===roomKey&&invitation.sender===host&&invitation.members[0]?.id===host&&
+  const offered=admitted&&invitation?.cinema===roomKey&&invitation.sender===host&&invitation.members[0]?.id===host&&
     invitation.members[0]?.device===hostDevice&&invitation.members.every(m=>Object.hasOwn(rights,m.id));
   const others=status.state.participants??[];
   const mask=rights[own]??0;

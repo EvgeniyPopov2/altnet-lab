@@ -48,8 +48,8 @@ try{
   const entries=Object.entries(screens);
   for(let i=0;i<entries.length;i+=3)
     await Promise.all(entries.slice(i,i+3).map((pair,j)=>prepare(pair,i+j)));
-  assert.equal(pages.length,11);
-  writeFileSync(mark("ready"),"11");
+  assert.equal(pages.length,12);
+  writeFileSync(mark("ready"),String(pages.length));
   const until=Date.now()+240000;
   while(!existsSync(mark("release"))){
     if(existsSync(mark("cancel"))||Date.now()>until)throw Error("Не получен сигнал стенда");
@@ -74,7 +74,7 @@ try{
       await target.waitFor();
       const state=await p.evaluate(()=>[localStorage.getItem("altnet.profile.v1"),document.documentElement.scrollWidth<=innerWidth+1]);
       assert.deepEqual(state,[profile,true],name);
-      if(name==="video"||name==="security")assert.equal(await target.getAttribute(name==="video"?"data-video-hub":"data-security-center"),profile);
+      if(name==="music"||name==="video"||name==="security")assert.equal(await target.getAttribute(name!=="security"?"data-video-hub":"data-security-center"),profile);
     }));
     assert.deepEqual(failures,[]);
     times.push(Date.now()-start);

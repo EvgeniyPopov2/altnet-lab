@@ -134,23 +134,23 @@ export function AddTransfer(){
   </details>;
 }
 
-export function DownloadButton({browser=false}:{browser?:boolean}){
+export function DownloadButton({browser=false,storage=false}:{browser?:boolean;storage?:boolean}){
   const {queue,state}=useDownloads();
   const dialog=useRef<HTMLDialogElement>(null);
   const [open,setOpen]=useState(false);
   if(!queue||!state)return null;
   return <>
-    <button className={(browser?"browser-icon-button":"altnet-header-tool")+" an-queue-open"} type="button"
-      data-download-center aria-label="Сетевой центр · Загрузки" title="Сетевой центр" onClick={()=>{
+    <button className={storage?"gs-action":(browser?"browser-icon-button":"altnet-header-tool")+" an-queue-open"} type="button"
+      data-download-center={!storage||undefined} aria-label={storage?"Раздача и диск":"Сетевой центр · Загрузки"} title="Сетевой центр" onClick={()=>{
         setOpen(true);dialog.current?.showModal();void queue.reload();
       }}>
-      <Download size={17}/>{state.items.length>0&&<b>{state.items.length}</b>}
+      <Download size={17}/>{storage?"Раздача и диск":state.items.length>0&&<b>{state.items.length}</b>}
     </button>
     <dialog ref={dialog} className="an-downloads an-network" aria-label="Сетевой центр" onClose={()=>setOpen(false)}>
       {open&&<>
         <div className="an-download-head"><div><small>{queue.profile==="anon"?"Tor · Анонимный":"Yggdrasil · Быстрый"}</small><h2>Сетевой центр</h2></div>
           <button type="button" title="Закрыть" aria-label="Закрыть загрузки" onClick={()=>dialog.current?.close()}><X size={19}/></button></div>
-        <NetworkCenter>
+        <NetworkCenter storage={storage}>
           <small>Очередь · Проверено за сеанс {fmt(state.traffic)}</small>
           <AddTransfer/>
           <TransferList/>

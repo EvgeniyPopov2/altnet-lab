@@ -95,8 +95,9 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
             if(!alive)return;
             const policy=cinemaAir.policy();
             // The voice offer can beat the next signed roster to this device.
-            if(invite.cinema&&policy?.key===invite.cinema&&policy.host===invite.sender&&
-                members.some(m=>!Object.hasOwn(policy.seats,m.id))){
+            if(invite.cinema&&(cinemaAir.waitingFor(invite.cinema,invite.sender)||
+                (policy?.key===invite.cinema&&policy.host===invite.sender&&
+                  members.some(m=>!Object.hasOwn(policy.seats,m.id))))){
               if(awaiting!==invite.room){awaiting=invite.room;waitUntil=Date.now()+8000;}
               if(Date.now()<waitUntil)return;
             }

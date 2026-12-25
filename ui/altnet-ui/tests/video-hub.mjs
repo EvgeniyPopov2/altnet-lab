@@ -55,18 +55,28 @@ try {
     const {accountService:a}=await import("/src/core/identity/accountService.ts");
     for(const card of cards)await a.trustContact("anon",card.token,card.id);
   },[b.card,c.card]);
-  const tab=t=>p.locator('[data-video-tab="'+t+'"]').click();
+  const tab=async t=>{
+    const target=p.locator('[data-video-tab="'+t+'"]');
+    if(t==="Музыка"||!(await target.isVisible())){
+      const rail=p.locator('.an-rail-link[aria-label="'+(t==="Музыка"?"Музыка":"Видео")+'"]');
+      if(!await rail.isVisible())await p.getByRole("button",{name:"Ещё",exact:true}).click();
+      await rail.click();
+    }
+    await target.click();
+  };
   const count=async n=>assert.equal(await p.locator("[data-video-open]").count(),n);
   await p.locator('.an-rail-link[aria-label="Видео"]').click();
   await p.locator("[data-video-open]").first().waitFor();
-  await count(6);
+  await count(4);
+  assert.deepEqual((await p.locator("[data-video-open]").evaluateAll(els=>els.map(el=>el.dataset.videoOpen))).sort(),
+    clips.filter(c=>c.kind!=="music").map(c=>c.cid).sort());
   await p.locator("[data-video-save]").first().click();
   await p.locator("[data-video-save][aria-pressed=true]").waitFor();
   await tab("Сохранённые");await count(1);
   await tab("Каналы");
   await p.locator('[data-video-follow="'+c.card.id+'"]').click();
   await p.locator('[data-video-follow][aria-pressed=true]').waitFor();
-  await tab("Подписки");await count(3);
+  await tab("Подписки");await count(2);
   await tab("Музыка");
   assert.equal(await p.locator(".ms-item").count(),2);
   await p.getByRole("button",{name:"Мои подписки",exact:true}).click();
@@ -313,7 +323,7 @@ try {
   await p.evaluate(()=>{location.hash="#section/video";});
   await p.locator("[data-video-open]").first().waitFor();
   await tab("Для вас");
-  assert.equal(await p.locator("[data-video-open]").first().getAttribute("data-video-open"),clips[3].cid);
+  assert.equal(await p.locator("[data-video-open]").first().getAttribute("data-video-open"),clips[4].cid);
   await p.getByRole("searchbox").fill("Луны");await count(1);
   await p.getByRole("searchbox").fill("");
   await p.evaluate(async({tag,cid})=>{
@@ -329,7 +339,7 @@ try {
   await count(2);
   assert.ok(await p.getByText("Видео с меткой",{exact:false}).isVisible());
   await p.evaluate(()=>{location.hash="#section/video";});
-  await p.locator("[data-video-open]").nth(5).waitFor();
+  await p.locator("[data-video-open]").nth(3).waitFor();
   await p.getByRole("button",{name:"По ссылке",exact:true}).click();
   await p.locator("[data-video-address]").fill("https://example.invalid/test");
   await p.locator("[data-video-address]").press("Enter");

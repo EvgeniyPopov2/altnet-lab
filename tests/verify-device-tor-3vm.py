@@ -82,7 +82,7 @@ def main(dist,out,installed_manifest=None,linked=False,sections=False):
             visits={n:receive(n,'visited')['rows'] for n in nodes}
             for rows in visits.values():
                 names=[name for name,ms in rows]
-                assert len(names)==44 and len(set(names))==11 and all(names.count(s)==4 for s in set(names))
+                assert len(names)==48 and len(set(names))==12 and all(names.count(s)==4 for s in set(names))
             report['visits']=visits
             checks['sectionsDuringSync']=True
             log('sections complete')

@@ -136,7 +136,7 @@ def mixed(out,args):
     air=report("cinema-air-disconnect")
     assert air["candidate"] and len(air["recovery"])==2
     web=report("ui")
-    assert web["failures"]==[] and len(set(web["screens"]))==11 and web["rounds"]>=12
+    assert web["failures"]==[] and len(set(web["screens"]))==12 and web["rounds"]>=12
     info["accepted"]=True
     (out/"load.json").write_text(json.dumps(info,indent=2))
     note("ok")

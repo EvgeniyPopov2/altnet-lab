@@ -69,6 +69,13 @@ describe("галерея готовых сайтов", () => {
     expect((await verifySitePackage(car.car, car.root)).pages[0].html).toContain(spec.headline);
   });
 
+  it("у 24 сайтов разная композиция даже без текста, фотографий, размеров и цветов",()=>{
+    function tree(nodes:Doc["blocks"]):unknown{
+      return nodes.map(n=>n.type==="section"?(n.layoutCells??[]).map(tree):n.type);
+    }
+    const forms=SHOWCASE_TEMPLATES.map(spec=>JSON.stringify(tree(documentOf(spec).blocks)));
+    expect(new Set(forms).size).toBe(SHOWCASE_TEMPLATES.length);
+  });
   it("не заменяет исходный проект и даёт независимую редактируемую копию", () => {
     const original: Doc = { title: "Мой проект", blocks: [{ id: "keep", type: "p", text: "Мой текст" }] };
     const spec = SHOWCASE_TEMPLATES[0];

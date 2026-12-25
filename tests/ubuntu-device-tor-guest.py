@@ -150,7 +150,7 @@ def visit_sections(offset):
     screens=[
         ("profile","[data-identity-action=lock]"),("feed",".an-overview"),
         ("messages","[data-dialog-empty],.an-preferences,.dm-panel"),("servers",".cm-empty h1,.cm-room"),
-        ("video","[data-video-hub=anon]"),("explore","[data-communities]"),
+        ("video","[data-video-hub=anon][data-media-section=video]"),("music","[data-video-hub=anon][data-media-section=music]"),("explore","[data-communities]"),
         ("mail",".im-address"),("reputation",".rep-page"),
         ("security","[data-security-center=anon]"),
         ("builder",".builder-sidebar .studio-widgets,button[aria-label='Открыть панель виджетов']"),

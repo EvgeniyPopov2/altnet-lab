@@ -67,3 +67,10 @@
 
 .bd-grid button.bd-book{display:none}
 @media(min-width:641px) and (max-width:850px),(max-width:410px){.bd-grid button.bd-book{display:flex}}
+
+.bd-scope {display:inline-flex;flex-wrap:wrap;padding:4px;gap:3px;border-radius:14px;background:#102e2a;margin:0 0 12px}
+.bd-start .bd-scope button {color:#ebffea;padding:9px 13px;border-radius:10px;font-size:14px;font-weight:650}
+.bd-start .bd-scope button[aria-pressed=true] {background:#d6ffad;color:#163125}
+.bd-scope button:focus-visible {outline:2px solid white;outline-offset:1px}
+.bd-start .bd-hint {margin:11px 0 0;max-width:min(63%,550px);font:500 13px/1.5 system-ui;color:#edfff3}
+@media(max-width:800px){.bd-start .bd-hint{max-width:100%;background:#193b35e6;padding:6px;border-radius:8px}.bd-start .bd-scope button{padding:9px;font-size:13px}}

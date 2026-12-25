@@ -38,14 +38,17 @@ function Item({
       title={hint}
       aria-disabled={disabled}
       disabled={disabled}
+      data-widget={dragType}
       draggable={Boolean(dragType)}
+      onDragEnd={event=>event.currentTarget.removeAttribute("data-dragging")}
       onDragStart={dragType ? (event) => {
+        event.currentTarget.dataset.dragging="true";
         event.dataTransfer.effectAllowed = "copy";
         event.dataTransfer.setData(WIDGET_DRAG_TYPE, dragType);
       } : undefined}
     >
       <IconSvg name={icon} />
-      {label}
+      <span>{label}</span>
     </button>
   );
 }

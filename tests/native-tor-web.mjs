@@ -18,7 +18,7 @@ function session(){
     createVoiceSession:()=>({}),setTimeout,clearTimeout,win,panel,launched,profile:"anon",panic:false,
     privateWindow:true,protectedAccount:false,URL,
     Services:{focus:{activeWindow:win},appinfo:{OS:"Linux"},prefs:{getIntPref:get,getStringPref:get,getBoolPref:get},
-      io:{newURI(raw){const url=new URL(raw);return {schemeIs:s=>s+":"===url.protocol,asciiHost:url.hostname,
+      io:{newURI(raw){const url=new URL(raw);return {asciiSpec:url.href,schemeIs:s=>s+":"===url.protocol,asciiHost:url.hostname,
         userPass:url.username+url.password,port:url.port?Number(url.port):-1};}}},
     ChromeUtils:{importESModule:()=>({PrivateBrowsingUtils:{isWindowPrivate:()=>ctx.privateWindow}})}
   });
@@ -32,7 +32,7 @@ function session(){
     await run("listenRecords(msg)");
     return replies.pop()?.ok===true;
   }
-  return {send,ctx,prefs,launched};
+  return {send,ctx,prefs,launched,run};
 }
 test("Веб-вкладка требует точного источника, нажатия и анонимного приватного сеанса",async()=>{
   const {send,ctx,launched}=session();
@@ -59,4 +59,60 @@ test("Переходы к устройству, частным именам и �
   }
   assert.equal(launched.length,0);
   assert.equal(await send("https://example.org/path?q=public#topic"),true);
+});
+
+test("Внешний поиск разделяет HTTPS, обычные вопросы и частные ссылки",()=>{
+  const {ctx,run,launched}=session();
+  ctx.panel.parentElement={hidden:true};
+  ctx.win.document={getElementById:()=>ctx.panel};
+  const go=input=>{ctx.term=input;return run("fromAltNetHome(win,term)");};
+  for(const term of ["mail.alt","найти «сайт.alt»","ipfs://private","alice@mail.alt","http://example.org",
+                     "127.0.0.1","https://user@example.com","про (b"+"a".repeat(55)+")"]){
+    assert.throws(()=>go(term));
+  }
+  ctx.profile="fast";assert.throws(()=>go("example.org"));ctx.profile="anon";
+  ctx.panic=true;assert.throws(()=>go("example.org"));ctx.panic=false;
+  ctx.panel.parentElement.hidden=false;assert.throws(()=>go("example.org"));
+  ctx.panel.parentElement.hidden=true;
+  assert.equal(launched.length,0);
+  assert.equal(go("example.org/faq"),true);
+  assert.equal(go("Как слушать музыку?"),true);
+  assert.deepEqual(launched,["https://example.org/faq","https://duckduckgo.com/?q="+encodeURIComponent("Как слушать музыку?")]);
+});
+
+function cold(){
+  const {run,ctx}=session();
+  const {win,panel,Services}=ctx;
+  let time=0,count=0;
+  ctx.Date={now:()=>time};
+  ctx.open=()=>count++;
+  Services.appinfo.OS="WINNT";
+  const TorConnect={enabled:true,stageName:"Start"};
+  ctx.ChromeUtils.importESModule=()=>({TorConnect,TorConnectStage:{Bootstrapped:"Ready"}});
+  const tab=new EventTarget(),toggle=new EventTarget();
+  tab.linkedBrowser={currentURI:{spec:"about:torconnect"}};
+  panel.parentElement={hidden:false};
+  toggle.doCommand=()=>{panel.parentElement.hidden=!panel.parentElement.hidden;toggle.dispatchEvent(new Event("command"));};
+  win.gBrowser={tabs:[tab]};win.document={getElementById:()=>toggle};
+  let timer;
+  win.setTimeout=task=>{timer=task;return 1;};
+  win.clearTimeout=()=>{timer=null;};
+  const tick=()=>{time+=350;const task=timer;timer=null;task?.();};
+  const cancel=run("waitForWeb(win,panel,open)");
+  assert.equal(win.gBrowser.selectedTab,tab);assert.ok(panel.parentElement.hidden);
+  tick();assert.equal(count,0);
+  return {ctx,tab,win,panel,Services,toggle,tick,cancel,expire:()=>{time=181000;},
+    ready:()=>{TorConnect.stageName="Ready";},count:()=>count};
+}
+test("Холодный старт продолжает переход однократно, когда есть соединение и фокус",()=>{
+  const t=cold();
+  t.Services.focus.activeWindow=null;t.ready();t.tick();assert.equal(t.count(),0);
+  t.Services.focus.activeWindow=t.win;t.tick();t.tick();assert.equal(t.count(),1);
+});
+test("Возврат, закрытие, сброс сеанса и таймаут отменяют ожидание сайта",()=>{
+  for(const interrupt of [t=>t.toggle.doCommand(),t=>t.tab.dispatchEvent(new Event("TabClose")),
+                          t=>{t.win.closed=true;},t=>t.expire(),t=>t.cancel()]){
+    const t=cold();
+    interrupt(t);t.ready();t.tick();t.tick();assert.equal(t.count(),0);
+  }
 });

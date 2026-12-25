@@ -36,7 +36,7 @@ export type Change =
   | {op:"follow"; id:string; value:boolean}
   | {op:"save"; clip:Clip; value:boolean}
   | {op:"watch"; clip:Viewed}
-  | {op:"forget"; cid?:string};
+  | {op:"forget"; cid?:string; section?:"music"|"video"};
 export type Listing = Clip & {channel?:ContactPreview; reason?:string; tag?:string};
 export function emptyShelf():Shelf { return {following:[],saved:[],history:[]}; }
 
@@ -156,7 +156,8 @@ export function editShelf(previous:Shelf, change:Change):Shelf {
       next.history=[viewed(change.clip),...previous.history.filter(c=>c.cid!==change.clip.cid)].slice(0,80);
       break;
     case "forget":
-      next.history=change.cid?previous.history.filter(c=>c.cid!==change.cid):[];
+      next.history=change.cid?previous.history.filter(c=>c.cid!==change.cid):
+        change.section?previous.history.filter(c=>(c.kind==="music")!==(change.section==="music")):[];
       break;
   }
   return readShelf(next);

@@ -138,7 +138,7 @@ export function ManagedConnection({ panic, native=false }: { panic: boolean; nat
           <Network size={16} aria-hidden="true" className={status?.connected ? "text-emerald-300" : "text-amber-300"} />
           <span>{connectionText(status)}</span>
         </div>
-        <button type="button" onClick={() => setOpen(true)} className={button}>Мосты Tor</button>
+        <button type="button" data-bridge-open onClick={() => setOpen(true)} className={button}>Мосты Tor</button>
       </div>
       <dialog ref={modal} onCancel={closeDialog} onClose={() => { if (!modal.current?.open) closeDialog(); }}
         aria-labelledby="bridge-heading" className="m-auto max-h-[90vh] w-[min(34rem,94vw)] overflow-y-auto rounded-2xl border border-white/15 bg-[#191d29] p-5 text-white shadow-2xl backdrop:bg-black/65">

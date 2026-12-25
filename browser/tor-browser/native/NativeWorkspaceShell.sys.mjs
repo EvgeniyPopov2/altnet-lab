@@ -285,7 +285,10 @@ export function createWorkspaceShell(window) {
   panel.append(header, connection, actions, client);
   root.insertBefore(panel, tabs);
   root.insertBefore(splitter, tabs);
-  toolbar.insertBefore(toggle, toolbar.firstChild);
+  // Отдельное место рядом с адресной строкой не исчезает в меню переполнения.
+  const navigation=doc.getElementById("nav-bar");
+  if(navigation&&toolbar.parentNode===navigation)navigation.insertBefore(toggle,toolbar);
+  else toolbar.insertBefore(toggle, toolbar.firstChild);
   const oldPosition = root.style.position;
   root.style.position = "relative";
   // The trusted application is the primary surface. Keep native window
@@ -302,14 +305,16 @@ export function createWorkspaceShell(window) {
       padding:0 16px;flex:1;align-self:center;letter-spacing:.3px}
     :root[altnet-platform] .titlebar-buttonbox-container {-moz-window-dragging:no-drag}
     :root[altnet-platform] #tabbrowser-tabbox {visibility:hidden!important}
-    #altnet-workspace-toggle {padding-inline:9px!important;color:inherit}
+    #altnet-workspace-toggle {display:flex!important;align-self:center;flex:none;min-height:32px;margin-inline:6px;padding-inline:9px!important;border-radius:9px;background:#d1f6a8;color:#182b21!important}
+    #altnet-workspace-toggle:hover {background:#edffdb}
+    #altnet-workspace-toggle .toolbarbutton-icon {display:none!important}
     #altnet-workspace-toggle .toolbarbutton-text {display:flex!important;font-weight:600}
   `;
   chrome.append(css);
   header.hidden=true;
   splitter.hidden=true;
-  toggle.setAttribute("label","← AltNet");
-  toggle.setAttribute("tooltiptext","Вернуться в AltNet");
+  toggle.setAttribute("label","← В AltNet");
+  toggle.setAttribute("tooltiptext","Вернуться в AltNet · Alt + Shift + A");
   let requestedOpen=true,destroyed=false;
   const update=()=>{
     if(destroyed)return;
@@ -331,6 +336,9 @@ export function createWorkspaceShell(window) {
     }
   };
   const onKey=e=>{
+    if(e.isTrusted&&!requestedOpen&&e.altKey&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.code==="KeyA"){
+      e.preventDefault();onToggle();return;
+    }
     if(!e.isTrusted||!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return;
     if(requestedOpen&&["l","t"].includes(e.key.toLowerCase())){
       // The application owns its shortcuts. Never focus a hidden location bar.

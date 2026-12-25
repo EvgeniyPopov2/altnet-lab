@@ -162,19 +162,8 @@ export function createShowcaseDocument(spec: ShowcaseTemplate, imageData: string
   const heroCopy: Block[] = [paragraph(spec.eyebrow, spec.accent, 12), heading(spec.headline, spec, 58, "h1"), paragraph(spec.intro, spec.muted, 18), button(spec.action, "#offer", spec)];
   const image: Block = { ...createDefaultBlock("img"), cid: imageData, alt: spec.imageAlt, style: wrap(),
     imageStyleByBp: { desktop: { width: 100, height: 440, fit: "cover", radius: 14 }, mobile: { height: 250 } } };
-  const editorialCopy = () => section([[paragraph(spec.eyebrow, spec.accent, 12), heading(spec.headline, spec, 58, "h1")],
-    [paragraph(spec.intro, spec.muted, 18), button(spec.action, "#offer", spec)]], [6, 4]);
-  const hero = spec.layout === "editorial" ? [editorialCopy(), section([[image]], [1])]
-    : spec.layout === "image-first" ? [section([[image]], [1]), editorialCopy()]
-    : [spec.layout === "center"
-      ? section([[paragraph(spec.eyebrow, spec.accent, 12, "center"), heading(spec.headline, spec, 58, "h1", "center"), paragraph(spec.intro, spec.muted, 18, "center"), button(spec.action, "#offer", spec, "center"), image]], [1])
-      : section(spec.layout === "left" ? [heroCopy, [image]] : [[image], heroCopy], spec.layout === "left" ? [5, 6] : [6, 5])];
   const featureCells = spec.features.map((feature, i) => [paragraph(`0${i + 1} /`, spec.accent, 12), heading(feature, spec, 25, "h3"), paragraph(spec.descriptions[i], spec.muted, 15)]);
   const featureHeader = section([[paragraph("НАШ ПОДХОД", spec.accent, 12), heading(spec.section, spec, 37)]], [1], { mt: 28 }, "offer");
-  const separateCards = ["tech", "portfolio", "education", "craft", "science", "movement", "photo"].includes(spec.id);
-  const features = separateCards
-    ? section(featureCells.map(cell => [section([cell], [1], { bg: spec.card, br: 14, pl: 20, pr: 20 })]), [1, 1, 1])
-    : section(featureCells, [1, 1, 1], { bg: spec.card, br: 14, pl: 24, pr: 24 });
   const story = section([[paragraph("О НАС", spec.accent, 12), heading(spec.story, spec, 40)], [paragraph(spec.storyText, spec.muted, 17), button("Связаться", "#contacts", spec)]], [1, 1], { mt: 30 });
   const faq: Block[] = spec.faq?.length ? [section([
     [paragraph("ВОПРОСЫ И ОТВЕТЫ", spec.accent, 12), heading("Полезно знать", spec, 34)],
@@ -182,7 +171,53 @@ export function createShowcaseDocument(spec: ShowcaseTemplate, imageData: string
       items: spec.faq.map(([title, content], i) => ({ id: `faq-${i + 1}`, title, content, open: false })), style: wrap() }],
   ], [1, 2], { mt: 28 })] : [];
   const contact = section([[paragraph("КОНТАКТЫ", spec.accent, 12), heading(spec.closing, spec, 34), paragraph("Замените этот текст своими контактами и удобным способом связи.", spec.muted, 15)]], [1], { mt: 28, bg: spec.card, br: 14, pl: 24, pr: 24 }, "contacts");
-  return { title: spec.name, description: spec.intro, theme: { accent: spec.accent, background: spec.bg, foreground: spec.fg, container: 1200, showTitle: false }, blocks: [nav, ...hero, featureHeader, features, story, ...faq, contact] };
+  // Композиции различаются порядком чтения, ролью фотографии и способом выбора.
+  // Все секции остаются редактируемыми и используют штатный экспорт.
+  const [kicker,headline,lead,action]=heroCopy;
+  const [one,two,three]=featureCells;
+  const card={bg:spec.card,pt:22,pb:20,pl:22,pr:22,br:14};
+  const cover=(height:number,radius=0):Block=>({...image,imageStyleByBp:{
+    desktop:{width:100,height,fit:"cover",radius},mobile:{height:245}}});
+  const full=(...items:Block[])=>section([items],[1]);
+  const inset=(items:Block[])=>section([items],[1],card);
+  const band=section(featureCells,[1,1,1],card);
+  const catalog=section(featureCells.map(cell=>[inset(cell)]),[1,1,1]);
+  const rows=spec.features.map((feature,i)=>section([
+    [paragraph("0"+(i+1),spec.accent,18)],[heading(feature,spec,27,"h3")],
+    [paragraph(spec.descriptions[i],spec.fg,17)]
+  ],[1,4,5],i%2?{pt:18,pb:18}:card));
+  const index:Block={...createDefaultBlock("accordion"),variant:"ghost",size:"md",allowMultiple:false,allowToggle:true,
+    items:spec.features.map((label,i)=>({id:"item-"+i,title:label,content:spec.descriptions[i],open:i===0})),style:wrap()};
+  const centered=full(paragraph(spec.eyebrow,spec.accent,13,"center"),
+    heading(spec.headline,spec,56,"h1","center"),paragraph(spec.intro,spec.muted,18,"center"),button(spec.action,"#offer",spec,"center"));
+  const panorama=full(cover(485));
+  const intro=section([[kicker,headline],[lead,action]],[6,4]);
+  const sidebar=section([[heading(spec.section,spec,34)],[index]],[2,3],card,"offer");
+  const spread=section([[image],heroCopy],[5,4]);
+  const layout=():Block[]=>{
+    switch(spec.id){
+      case "architecture":return [intro,panorama,featureHeader,...rows,story];
+      case "travel":return [full(kicker,headline),section([[cover(510,26)],[lead,action]],[7,3]),featureHeader,catalog,story];
+      case "bakery":return [section([heroCopy,[cover(470,180)]],[1,1],card),featureHeader,...rows,story];
+      case "portfolio":return [section([[kicker,headline],[cover(410)]],[2,3]),section([[lead],[action]],[3,1]),story,featureHeader,band];
+      case "books":return [section([[cover(520,5)],heroCopy],[2,3],card),story,sidebar];
+      case "tech":return [centered,featureHeader,section([one,[cover(280,12)],two],[3,4,3]),inset(three),story];
+      case "wellness":return [centered,full(cover(335,155)),story,sidebar];
+      case "community":return [spread,featureHeader,section([[inset(one),inset(two)],three],[3,2]),story];
+      case "education":return [section([heroCopy,[cover(330,18)]],[3,2]),sidebar,story];
+      case "event":return [inset([kicker,headline,lead,action]),featureHeader,...rows,section([[cover(325)],[story]],[4,5])];
+      case "cafe":return [centered,section([[cover(410,16)],[heading(spec.section,spec,33),index]],[5,4],card,"offer"),story];
+      case "craft":return [panorama,intro,story,featureHeader,section([one,[inset(two)],three],[1,1,1])];
+      case "photo":return [full(cover(610)),full(kicker,headline,lead,action),sidebar,story];
+      case "restaurant":return [spread,story,featureHeader,...rows];
+      case "flowers":return [section([[cover(500,210)],heroCopy],[1,1]),featureHeader,band,story];
+      case "movement":return [inset([kicker,headline]),section([[lead,action],[cover(360)]],[2,3]),featureHeader,catalog,story];
+      case "animals":return [centered,section([one,[cover(380,25)],two],[2,3,2],{},"offer"),inset([heading(spec.section,spec,32),...three]),story];
+      case "science":return [intro,section([[cover(380)],[heading(spec.section,spec,32),...one]],[3,2],{},"offer"),section([two,three],[1,1],card),story];
+      default:return [spread,featureHeader,catalog,story];
+    }
+  };
+  return { title: spec.name, description: spec.intro, theme: { accent: spec.accent, background: spec.bg, foreground: spec.fg, container: 1200, showTitle: false }, blocks: [nav,...layout(),...faq,contact] };
 }
 
 // Каждый вызов фабрики создаёт новые ID с помощью штатного реестра редактора.

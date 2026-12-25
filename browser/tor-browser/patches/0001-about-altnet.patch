@@ -284,7 +284,7 @@ new file mode 100644
 index 0000000..ccf6909
 --- /dev/null
 +++ b/browser/components/abouttor/AboutAltNetChild.sys.mjs
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,38 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this file,
 + * You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -295,6 +295,23 @@ index 0000000..ccf6909
 +  handleEvent(event) {
 +    if (!event.isTrusted || event.defaultPrevented || event.button !== 0) {
 +      return;
++    }
++    const doc=event.target.ownerDocument;
++    if(doc?.documentURI==="about:altnet"&&doc.hasValidTransientUserGestureActivation){
++      const action=event.target.closest?.("[data-home-action]")?.dataset.homeAction;
++      if(action==="return"||action==="internet"){
++        event.preventDefault();
++        const status=doc.getElementById("search-status");
++        const input=doc.getElementById("search-term");
++        const term=action==="return"?null:input.value.trim();
++        if(term===""){input.focus();return;}
++        status.textContent="";
++        this.sendQuery("AboutAltNet:Navigate",term).then(ok=>{
++          if(ok)input.value="";
++          else status.textContent="Откройте анонимный профиль AltNet и проверьте адрес. Внутренние ссылки открываются в приложении.";
++        },()=>{status.textContent="Вернитесь в AltNet и проверьте подключение.";});
++        return;
++      }
 +    }
 +    const button = event.target.closest?.("button[data-altnet-setting]");
 +    const pane = button?.dataset.altnetSetting;
@@ -311,7 +328,7 @@ new file mode 100644
 index 0000000..47cfd0b
 --- /dev/null
 +++ b/browser/components/abouttor/AboutAltNetParent.sys.mjs
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,35 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this file,
 + * You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -321,14 +338,30 @@ index 0000000..47cfd0b
 +export class AboutAltNetParent extends JSWindowActorParent {
 +  receiveMessage(message) {
 +    if (
-+      message.name !== "AboutAltNet:OpenPreferences" ||
-+      !ALLOWED_PANES.has(message.data) ||
++      !["AboutAltNet:OpenPreferences","AboutAltNet:Navigate"].includes(message.name) ||
 +      this.browsingContext !== this.browsingContext.top ||
 +      this.manager.documentURI?.spec !== "about:altnet"
 +    ) {
 +      return;
 +    }
-+    this.browsingContext.embedderElement?.documentGlobal.openPreferences(message.data);
++    const browser=this.browsingContext.embedderElement;
++    const win=browser?.documentGlobal;
++    if(message.name==="AboutAltNet:OpenPreferences"){
++      if(ALLOWED_PANES.has(message.data))win?.openPreferences(message.data);
++      return;
++    }
++    if(!win||win.gBrowser?.selectedBrowser!==browser||this.browsingContext.currentWindowGlobal!==this.manager||
++       Services.focus.activeWindow!==win)return false;
++    try{
++      if(message.data===null){
++        const panel=win.document.getElementById("altnet-workspace");
++        if(!panel)return false;
++        if(panel.hidden)win.document.getElementById("altnet-workspace-toggle")?.doCommand();
++        return !panel.hidden;
++      }
++      const {fromAltNetHome}=ChromeUtils.importESModule("moz-src:///browser/components/abouttor/WorkspaceRecords.sys.mjs");
++      return fromAltNetHome(win,message.data)===true;
++    }catch{return false;}
 +  }
 +}
 diff --git a/browser/components/abouttor/NativeSessionChannel.sys.mjs b/browser/components/abouttor/NativeSessionChannel.sys.mjs
@@ -643,10 +676,9 @@ new file mode 100644
 index 0000000..afe46c1
 --- /dev/null
 +++ b/browser/components/abouttor/NativeWorkspaceShell.sys.mjs
-@@ -0,0 +1,350 @@
+@@ -0,0 +1,378 @@
 +/* Нативная компоновка окна. Не запускает клиент и не выбирает источник страницы.
 + * Этот модуль доступен только привилегированному коду браузера. */
-+const MIN_WIDTH = 800;
 +const BUNDLED_ROOT = "altnet-workspace";
 +const BUNDLED_PATH = "altnet-workspace-client/";
 +let bundledUsers = 0;
@@ -909,7 +941,6 @@ index 0000000..afe46c1
 +  const panel = element("vbox", { id: "altnet-workspace", flex: "0", style: "width: 390px; min-width: 280px; max-width: 46vw; background: #111725; color: #f2efff; border-inline-end: 1px solid #343a50;" });
 +  const header = element("hbox", { align: "center", style: "min-height: 40px; padding: 0 10px; gap: 8px;" });
 +  const title = element("label", { value: "AltNet", flex: "1", style: "font-weight: 600;" });
-+  const close = element("toolbarbutton", { label: "Скрыть", tooltiptext: "Скрыть рабочую область AltNet" });
 +  const connection = element("label", { id: "altnet-workspace-connection", value: "", style: "padding: 0 10px 6px; color: #b6c2d9; font-size: 11px;" });
 +  connection.hidden = true;
 +  const client = element("browser", { id: "altnet-workspace-client", type: "content", remote: "true", flex: "1", disableglobalhistory: "true", disablefullscreen: "true", src: "about:blank" });
@@ -929,42 +960,73 @@ index 0000000..afe46c1
 +    });
 +    actions.append(button);
 +  }
-+  const expand = element("toolbarbutton", { id: "altnet-workspace-expand", label: "Развернуть", tooltiptext: "Развернуть AltNet на всю рабочую область" });
-+  header.append(title, expand, close);
++  header.append(title);
 +  panel.append(header, connection, actions, client);
 +  root.insertBefore(panel, tabs);
 +  root.insertBefore(splitter, tabs);
-+  toolbar.insertBefore(toggle, toolbar.firstChild);
++  // Отдельное место рядом с адресной строкой не исчезает в меню переполнения.
++  const navigation=doc.getElementById("nav-bar");
++  if(navigation&&toolbar.parentNode===navigation)navigation.insertBefore(toggle,toolbar);
++  else toolbar.insertBefore(toggle, toolbar.firstChild);
 +  const oldPosition = root.style.position;
 +  root.style.position = "relative";
-+  let requestedOpen = true, destroyed = false, expanded = false;
-+  const update = () => {
-+    const small = window.innerWidth < MIN_WIDTH;
-+    const narrow = small || expanded;
-+    expand.hidden = small;
-+    expand.setAttribute("aria-pressed", String(expanded));
-+    expand.setAttribute("label", expanded ? "В панель" : "Развернуть");
-+    expand.setAttribute("tooltiptext", expanded ? "Вернуть боковую панель AltNet" : "Развернуть AltNet на всю рабочую область");
-+    const visible = requestedOpen;
-+    panel.style.position = narrow ? "absolute" : "";
-+    panel.style.inset = narrow ? "0" : "";
-+    panel.style.zIndex = narrow ? "3" : "";
-+    panel.style.width = narrow ? "auto" : "390px";
-+    panel.style.maxWidth = narrow ? "none" : "46vw";
-+    panel.hidden = !visible;
-+    splitter.hidden = !visible || narrow;
-+    toggle.setAttribute("aria-expanded", String(visible));
-+    toggle.setAttribute("tooltiptext", "Показать или скрыть рабочую область AltNet");
++  // The trusted application is the primary surface. Keep native window
++  // controls, prompts and indicators. Only web mode exposes browser controls.
++  const chrome = doc.documentElement;
++  const css = doc.createElementNS("http://www.w3.org/1999/xhtml","style");
++  css.textContent = `
++    :root[altnet-platform] :is(#nav-bar,#PersonalToolbar,#tabbrowser-tabs,
++      #TabsToolbar > .toolbar-items,#TabsToolbar .titlebar-spacer,
++      #sidebar-main,#sidebar-box,#sidebar-splitter,#vertical-tabs,
++      #alltabs-button,#firefox-view-button,#toolbar-menubar:not([inactive])) {display:none!important}
++    :root[altnet-platform] #TabsToolbar {min-height:32px!important;background:#181c20!important;-moz-window-dragging:drag}
++    :root[altnet-platform] #TabsToolbar::before {content:"AltNet";color:#c6ed91;font:600 13px system-ui;
++      padding:0 16px;flex:1;align-self:center;letter-spacing:.3px}
++    :root[altnet-platform] .titlebar-buttonbox-container {-moz-window-dragging:no-drag}
++    :root[altnet-platform] #tabbrowser-tabbox {visibility:hidden!important}
++    #altnet-workspace-toggle {display:flex!important;align-self:center;flex:none;min-height:32px;margin-inline:6px;padding-inline:9px!important;border-radius:9px;background:#d1f6a8;color:#182b21!important}
++    #altnet-workspace-toggle:hover {background:#edffdb}
++    #altnet-workspace-toggle .toolbarbutton-icon {display:none!important}
++    #altnet-workspace-toggle .toolbarbutton-text {display:flex!important;font-weight:600}
++  `;
++  chrome.append(css);
++  header.hidden=true;
++  splitter.hidden=true;
++  toggle.setAttribute("label","← В AltNet");
++  toggle.setAttribute("tooltiptext","Вернуться в AltNet · Alt + Shift + A");
++  let requestedOpen=true,destroyed=false;
++  const update=()=>{
++    if(destroyed)return;
++    chrome.toggleAttribute("altnet-platform",requestedOpen);
++    panel.style.cssText="position:absolute;inset:0;z-index:3;max-width:none;min-width:0;background:#181c20;color:#eff4ed";
++    panel.hidden=!requestedOpen;
++    toggle.setAttribute("aria-expanded",String(requestedOpen));
 +  };
-+  const onToggle = () => { requestedOpen = !requestedOpen; expanded = false; update(); };
-+  const onClose = () => { requestedOpen = false; expanded = false; update(); };
-+  const onExpand = () => { expanded = !expanded; update(); };
-+  const onSelect = () => { if (expanded) { expanded = false; update(); } };
-+  expand.addEventListener("command", onExpand);
-+  window.gBrowser?.tabContainer?.addEventListener("TabSelect", onSelect);
-+  toggle.addEventListener("command", onToggle);
-+  close.addEventListener("command", onClose);
-+  window.addEventListener("resize", update);
++  const onToggle=()=>{
++    requestedOpen=!requestedOpen;
++    update();
++    (requestedOpen?client:window.gBrowser?.selectedBrowser)?.focus();
++  };
++  const onSelect=()=>{
++    // Opening a background tab never moves the user out of AltNet.
++    const spec=window.gBrowser?.selectedBrowser?.currentURI?.spec;
++    if(requestedOpen&&spec?.startsWith("resource://altnet-workspace/index.html#altnet-open?")){
++      requestedOpen=false;update();
++    }
++  };
++  const onKey=e=>{
++    if(e.isTrusted&&!requestedOpen&&e.altKey&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.code==="KeyA"){
++      e.preventDefault();onToggle();return;
++    }
++    if(!e.isTrusted||!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return;
++    if(requestedOpen&&["l","t"].includes(e.key.toLowerCase())){
++      // The application owns its shortcuts. Never focus a hidden location bar.
++      if(e.key.toLowerCase()==="l")e.preventDefault();
++    }
++  };
++  window.gBrowser?.tabContainer?.addEventListener("TabSelect",onSelect);
++  toggle.addEventListener("command",onToggle);
++  window.addEventListener("keydown",onKey,true);
 +  update();
 +  return Object.freeze({
 +    // Источник может назначать только вызывающий привилегированный код после проверки.
@@ -984,11 +1046,10 @@ index 0000000..afe46c1
 +    destroy() {
 +      if (destroyed) return;
 +      destroyed = true;
-+      window.removeEventListener("resize", update);
++      window.removeEventListener("keydown",onKey,true);
++      chrome.removeAttribute("altnet-platform");css.remove();
 +      root.style.position = oldPosition;
 +      toggle.removeEventListener("command", onToggle);
-+      close.removeEventListener("command", onClose);
-+      expand.removeEventListener("command", onExpand);
 +      window.gBrowser?.tabContainer?.removeEventListener("TabSelect", onSelect);
 +      toggle.remove(); splitter.remove(); panel.remove();
 +    },
@@ -1148,7 +1209,7 @@ new file mode 100644
 index 0000000..a3de7a6
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecords.sys.mjs
-@@ -0,0 +1,2865 @@
+@@ -0,0 +1,3114 @@
 +/* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 +import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 +import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
@@ -1496,7 +1557,7 @@ index 0000000..a3de7a6
 +  try {
 +    const closing=revokePrivateSession();
 +    voice.release();closeAir();
-+    await Promise.all([closing,...Array.from(transports,async proc=>{await proc.kill();await proc.wait();})]);
++    await Promise.all([closing,stopDesktop(),stopFastNode(),...Array.from(transports,async proc=>{await proc.kill();await proc.wait();})]);
 +    if(!guard())throw Error("Окно закрыто");
 +    if(Services.appinfo.OS==="Linux"&&next.panic)pausePublication(true);
 +    const state=await writePolicy(prior,next.profile,next.panic,guard);
@@ -1751,6 +1812,165 @@ index 0000000..a3de7a6
 +  }
 +}
 +
++// Сеанс Windows принадлежит одному документу панели. URI с ключом видит
++// только нативное окно. Сайту нельзя передать адрес, порт или команду.
++
++// One short-lived subprocess per desktop call or local device test. Only
++// the authenticated application frame can request it. No arbitrary argv.
++let desktopPair=null;
++async function stopDesktop(owner=desktopPair){
++  if(!owner)return;
++  if(desktopPair===owner)desktopPair=null;
++  if(owner.stopping)return owner.stopping;
++  clearTimeout(owner.timer);
++  owner.stopping=(async()=>{
++    const proc=await owner.opening.catch(()=>null);
++    if(!proc)return;
++    const watchdog=setTimeout(()=>void proc.kill(0).catch(()=>{}),1400);
++    try{
++      try{await proc.stdin.close();}catch{await proc.kill(0).catch(()=>{});}
++      await proc.wait();
++    }finally{clearTimeout(watchdog);}
++  })().catch(error=>{securityFailed=true;notifySecurity();throw error;});
++  return owner.stopping;
++}
++async function desktopCommand(msg,arg){
++  const panel=msg.target,inner=msg.data.inner,{op,value}=arg;
++  const valid=()=>!securityBusy&&!securityFailed&&!passwordChange&&!privateSession&&
++    securityOwner(panel,inner)&&!panel.parentElement.hidden&&!readPolicy()?.panic&&readPolicy()?.profile==="fast";
++  if(!valid()||typeof value!=="string"||value.length>4096||
++     !["host","join","confirm","poll","text","call","mute","unmute","videoOn","videoOff","end","close","microphone","preview","speaker"].includes(op))throw Error();
++  if(!["poll","mute","videoOff","end","close"].includes(op)&&(msg.data.gesture!==true||Services.focus.activeWindow!==panel.ownerDocument.defaultView))throw Error();
++  const test=["microphone","speaker","preview"].includes(op);
++  if(op==="close"){
++    if(desktopPair?.panel===panel&&desktopPair.inner===inner&&desktopPair.test===(value==="test"))await stopDesktop();
++    return [];
++  }
++  if(test||op==="host"||op==="join"){
++    if(desktopPair||fastNode||voiceBusy()||(!test&&!hasAccountRecord()))throw Error();
++    if(op==="join"&&!/^alt:\/\/air\/v1\/[A-Za-z0-9_-]{400,2400}$/.test(value))throw Error();
++    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++    const dir=Services.dirsvc.get("GreD",Ci.nsIFile).parent;
++    const exe=Services.appinfo.OS==="WINNT"?"AltNet.exe":"altnet-setup";
++    desktopPair={panel,inner,test,epoch:documentEpoch,chain:Promise.resolve(),count:0,
++      opening:Subprocess.call({command:PathUtils.join(dir.path,exe),arguments:["desktop-air"],workdir:dir.path,stderr:"pipe"})};
++  }
++  const o=desktopPair;
++  if(!o||o.panel!==panel||o.inner!==inner||o.count>=4||o.test&&!test&&op!=="poll")throw Error();
++  const guard=()=>{if(desktopPair!==o||o.epoch!==documentEpoch||!valid())throw Error();};
++  o.count++;
++  const request=o.chain.then(async()=>{
++    guard();
++    clearTimeout(o.timer);
++    o.timer=setTimeout(()=>void stopDesktop(o).catch(()=>{}),o.test&&op==="poll"?5000:12000);
++    const proc=await o.opening;
++    guard();
++    await proc.stdin.write(JSON.stringify({op,value})+"\n");
++    let line="";
++    while(!line.endsWith("\n")){
++      const part=await proc.stdout.readString();
++      if(!part||line.length+part.length>750000)throw Error();
++      line+=part;
++    }
++    guard();
++    const rows=JSON.parse(line);
++    if(!Array.isArray(rows)||rows.length>130)throw Error();
++    if(rows.some(row=>row.op==="closed"||o.test&&["played","deviceError"].includes(row.op)))await stopDesktop(o);
++    return rows;
++  });
++  o.chain=request.catch(()=>{});
++  try{return await request;}catch(error){await stopDesktop(o);throw error;}finally{o.count--;}
++}
++
++let fastNode=null;
++async function stopFastNode(owner=fastNode){
++  if(!owner)return;
++  if(fastNode===owner)fastNode=null;
++  if(owner.closing)return owner.closing;
++  owner.closing=(async()=>{
++    if(owner.timer)clearTimeout(owner.timer);
++    const proc=await owner.opening.catch(()=>null);
++    if(!proc)return;
++    try{await proc.kill(0);}catch{}
++    await proc.wait();
++  })().catch(error=>{securityFailed=true;notifySecurity();throw error;});
++  return owner.closing;
++}
++function fastGuard(o){
++  const state=readPolicy();
++  if(!o||fastNode!==o||o.closing||!securityOwner(o.panel,o.inner)||securityFailed||securityBusy||
++     privateSession||passwordChange||state?.panic||state?.profile!=="fast"||state.revision!==o.revision||
++     o.epoch!==documentEpoch)throw Error();
++}
++async function fastExchange(o,command,car=false){
++  if(o.busy)throw Error();
++  fastGuard(o);
++  o.busy=true;
++  const timer=setTimeout(()=>void stopFastNode(o).catch(()=>{}),car?95000:25000);
++  try{
++    const proc=await o.opening;
++    fastGuard(o);
++    await proc.stdin.write(command+"\n");
++    const header=await proc.stdout.read(4);
++    if(header.byteLength!==4)throw Error();
++    const length=new DataView(header).getUint32(0);
++    if(!car&&length!==1 || length>72*1024*1024)throw Error();
++    fastGuard(o);
++    if(!car)return true;
++    if(!length)return null;
++    const bytes=await proc.stdout.read(length);
++    if(bytes.byteLength!==length)throw Error();
++    fastGuard(o);
++    return bytes;
++  }catch(error){await stopFastNode(o);throw error;}
++  finally{clearTimeout(timer);o.busy=false;}
++}
++async function windowsMesh(panel,inner,gesture,op,arg){
++  const win=panel.ownerDocument.defaultView;
++  const valid=()=>!securityBusy&&!securityFailed&&!passwordChange&&!privateSession&&
++    securityOwner(panel,inner)&&!readPolicy()?.panic&&readPolicy()?.profile==="fast";
++  if(!valid())throw Error();
++  if(op==="meshState")return fastNode?.panel===panel&&fastNode.inner===inner&&fastNode.ready===true;
++  if(gesture!==true||Services.focus.activeWindow!==win)throw Error();
++  if(op==="meshStart"){
++    if(fastNode||desktopPair||!hasAccountRecord())throw Error();
++    const input={value:""},revision=readPolicy().revision,epoch=documentEpoch;
++    if(!Services.prompt.prompt(win,"AltNet · Быстрый профиль",
++      "Вставьте подписанное приглашение alt://join/v2/… или адрес доверенного узла Yggdrasil 0.4. Узлы увидят ваш сетевой адрес. Сверьте источник по другому каналу. Приглашение используется только для входа в сеть.\n\ntls://IP:порт?key=64 шестнадцатеричных знака",input,null,{}))return false;
++    const peer=input.value.trim();
++    if(!valid()||revision!==readPolicy().revision||epoch!==documentEpoch||fastNode||
++       (!/^alt:\/\/join\/v2\/[A-Za-z0-9_-]{260,1400}$/.test(peer)&&!/^tls:\/\/(?:[0-9.]{7,15}|\[[0-9a-f:]{2,39}\]):[1-9]\d{0,4}\?key=[a-f0-9]{64}$/.test(peer)))throw Error();
++    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++    const dir=Services.dirsvc.get("GreD",Ci.nsIFile).parent;
++    const o={panel,inner,revision,epoch,opening:Subprocess.call({
++      command:PathUtils.join(dir.path,"AltNet.exe"),arguments:["fast-session"],workdir:dir.path,stderr:"pipe"})};
++    fastNode=o;
++    await fastExchange(o,"fast "+peer);
++    fastGuard(o);
++    o.ready=true;
++    const ping=async()=>{
++      try{
++        fastGuard(o);
++        if(!o.busy)await fastExchange(o,"ping");
++        fastGuard(o);
++        o.timer=setTimeout(ping,20000);
++      }catch{await stopFastNode(o);}
++    };
++    o.timer=setTimeout(ping,20000);
++    return true;
++  }
++  const o=fastNode;
++  if(!o||o.panel!==panel||o.inner!==inner)throw Error();
++  if(op==="meshStop"){await stopFastNode(o);return false;}
++  if(op!=="meshCar"||!o.ready||typeof arg!=="string"||!/^b[a-z2-7]{58}$/.test(arg)||reads>=2)throw Error();
++  reads++;
++  try{
++    const car=await fastExchange(o,arg,true);
++    if(!car)throw Error();
++    return car;
++  }finally{reads--;}
++}
++
 +function bindSecurity(panel) {
 +  const mm=panel.messageManager;
 +  securityPanels.add(panel);
@@ -1770,6 +1990,15 @@ index 0000000..a3de7a6
 +      else if(op==="password"&&gesture===true)reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next)};
 +      else if(op==="edit"||op==="mail")reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next?.accountRevision,
 +        {action:next?.action,gesture:gesture===true,mail:op==="mail"})};
++      else if(Services.appinfo.OS==="WINNT" && ["meshState","meshStart","meshStop","meshCar"].includes(op)){
++        reply={id,inner,ok:true,value:await windowsMesh(panel,inner,gesture,op,next)};
++      }
++      else if(op==="desktopAir"){
++        reply={id,inner,ok:true,value:await desktopCommand(msg,next)};
++      }
++      else if(op==="web" && Services.appinfo.OS==="WINNT"){
++        reply={id,inner,ok:true,value:torDesk(msg,[next])[0]};
++      }
 +      else if(op==="torCopies" && Services.appinfo.OS==="WINNT"){
 +        const [value]=await torReplicaSettings(msg,[next]);
 +        reply={id,inner,ok:true,value};
@@ -1808,7 +2037,7 @@ index 0000000..a3de7a6
 +      else if(op==="lock"){
 +        closeExternalMail();
 +        documentEpoch++;
-+        await Promise.all([cancelPasswordChange(),revokePrivateSession()]);
++        await Promise.all([cancelPasswordChange(),revokePrivateSession(),stopDesktop(),stopFastNode()]);
 +        if(securityFailed)throw Error("Блокировка не подтверждена");
 +        notifySecurity();reply={id,inner,ok:true,value:true};
 +      }
@@ -1816,6 +2045,8 @@ index 0000000..a3de7a6
 +    if(securityOwner(panel,inner))mm.sendAsyncMessage("AltNet:SecurityReply",reply);
 +  };
 +  const detach=msg=>{
++    if(desktopPair?.panel===panel&&(!msg||msg.data?.inner===desktopPair.inner))void stopDesktop().catch(()=>{});
++    if(fastNode?.panel===panel && (!msg||msg.data?.inner===fastNode.inner))void stopFastNode().catch(()=>{});
 +    if(!msg||msg.data?.inner===torDesks.get(panel)?.inner)dropTorDesks(panel);
 +    if(externalSession?.panel===panel && (!msg || msg.data?.inner===externalSession.inner))closeExternalMail();
 +    if(passwordChange?.panel===panel && (!msg || (msg.target===panel && msg.data?.inner===passwordChange.inner)))
@@ -1824,11 +2055,15 @@ index 0000000..a3de7a6
 +    if(privateSession?.panel===panel)void revokePrivateSession().then(notifySecurity,()=>{});
 +  };
 +  const crashed=()=>detach();
++  const desktopVisibility=new panel.ownerDocument.defaultView.MutationObserver(()=>{
++    if(desktopPair?.panel===panel&&(!panel.isConnected||panel.parentElement.hidden))void stopDesktop().catch(()=>{});
++  });
++  desktopVisibility.observe(panel.parentElement,{attributes:true,attributeFilter:["hidden"]});
 +  panel.addEventListener("oop-browser-crashed",crashed);
 +  mm.addMessageListener("AltNet:Security",command);
 +  mm.addMessageListener("AltNet:SecurityDetach",detach);
 +  return ()=>{
-+    securityPanels.delete(panel);detach();
++    desktopVisibility.disconnect();securityPanels.delete(panel);detach();
 +    panel.removeEventListener("oop-browser-crashed",crashed);
 +    mm.removeMessageListener("AltNet:Security",command);
 +    mm.removeMessageListener("AltNet:SecurityDetach",detach);
@@ -3272,6 +3507,7 @@ index 0000000..a3de7a6
 +  const read = db.createStatement("SELECT revision FROM account_v1 WHERE slot=1");
 +  try { return read.executeStep(); } finally { read.finalize(); }
 +}
++let windowsReaders=0;
 +export function bindWindowsAccount(panel) {
 +  if (Services.appinfo.OS !== "WINNT") throw new Error("Неизвестная платформа");
 +  const mm = panel.messageManager, frame = "moz-src:///browser/components/abouttor/AccountRecordsFrame.js";
@@ -3291,6 +3527,7 @@ index 0000000..a3de7a6
 +  };
 +  const unbindSecurity=bindSecurity(panel);
 +  const win=panel.ownerDocument.defaultView;
++  if(!windowsReaders++)Services.mm.loadFrameScript(FRAME,true);
 +  const available=!!windowsMailFiles();
 +  if(available)mailWindows.set(win,panel);
 +  const canMail=msg=>msg.target===panel&&available&&mailOwner(panel);
@@ -3299,6 +3536,7 @@ index 0000000..a3de7a6
 +  mm.loadFrameScript(frame,true);
 +  return () => {
 +    mm.removeMessageListener("AltNet:MailAvailable",canMail);
++    if(!--windowsReaders)Services.mm.removeDelayedFrameScript(FRAME);
 +    if(mailWindows.get(win)===panel)mailWindows.delete(win);
 +    unbindSecurity();
 +    mm.removeMessageListener("AltNet:Account",receive);
@@ -3633,15 +3871,73 @@ index 0000000..a3de7a6
 +function ensureProxy(){
 +  const prefs=Services.prefs;
 +  if(prefs.getIntPref("network.proxy.type")!==1||prefs.getStringPref("network.proxy.socks")!=="127.0.0.1"||
-+     prefs.getIntPref("network.proxy.socks_port")!==9050||prefs.getIntPref("network.proxy.socks_version")!==5||
++     prefs.getIntPref("network.proxy.socks_port")!==(Services.appinfo.OS==="WINNT"?9150:9050)||prefs.getIntPref("network.proxy.socks_version")!==5||
 +     !prefs.getBoolPref("network.proxy.socks_remote_dns")||prefs.getStringPref("network.proxy.ssl","")||
 +     prefs.getStringPref("network.proxy.http","")||prefs.getBoolPref("network.proxy.failover_direct",false)||
 +     prefs.getStringPref("network.proxy.no_proxies_on","").split(/[\s,]+/).some(x=>!["","localhost","127.0.0.1","::1","[::1]"].includes(x)))throw Error();
 +}
++function webReady(){
++  if(Services.appinfo.OS!=="WINNT")return true;
++  const {TorConnect,TorConnectStage}=ChromeUtils.importESModule("moz-src:///toolkit/modules/TorConnect.sys.mjs");
++  return TorConnect.enabled && TorConnect.stageName===TorConnectStage.Bootstrapped;
++}
++function showConnection(win){
++  const gb=win.gBrowser;
++  const tab=gb.tabs.find(t=>t.linkedBrowser.currentURI?.spec?.startsWith("about:torconnect"));
++  if(tab)gb.selectedTab=tab;
++  else win.openTrustedLinkIn("about:torconnect","tab",{allowInheritPrincipal:false});
++}
++// В памяти только последнее подтверждённое назначение. При возврате в приложение,
++// закрытии вкладки или смене контекста ожидающий переход утрачивает силу.
++function waitForWeb(win,panel,resume){
++  showConnection(win);
++  const tab=win.gBrowser.selectedTab, toggle=win.document.getElementById("altnet-workspace-toggle");
++  if(!panel.parentElement.hidden)toggle?.doCommand();
++  let timer,finished=false;
++  const expires=Date.now()+180000;
++  function cancel(){
++    if(finished)return;
++    finished=true;
++    win.clearTimeout(timer);
++    toggle?.removeEventListener("command",cancel);
++    tab?.removeEventListener("TabClose",cancel);
++  }
++  function check(){
++    if(finished)return;
++    if(Date.now()>=expires||!panel.parentElement.hidden||win.closed)return cancel();
++    try{
++      if(webReady()){
++        if(Services.focus.activeWindow===win){cancel();resume();return;}
++      }
++      timer=win.setTimeout(check,350);
++    }catch{cancel();}
++  }
++  toggle?.addEventListener("command",cancel);
++  tab?.addEventListener("TabClose",cancel);
++  timer=win.setTimeout(check,350);
++  return cancel;
++}
++export function fromAltNetHome(win,term){
++  const panel=win.document.getElementById("altnet-workspace-client");
++  const inner=panel?.browsingContext?.currentWindowGlobal?.innerWindowId;
++  if(!panel?.parentElement.hidden||typeof term!=="string"||!term.trim()||term.length>2048||/[\x00-\x1f\x7f\\]/.test(term))throw Error();
++  const q=term.trim();
++  let key;
++  if(/^https:\/\//i.test(q))key=q;
++  else if(/^[^\s/]+\.[^\s/?#]+(?:[/?#]|$)/u.test(q))key="https://"+q;
++  else{
++    if(/[:@/#]|(?:^|[^a-z0-9])(?:b[a-z2-7]{40,}|Qm[1-9A-HJ-NP-Za-km-z]{44})\b|\.(?:alt|onion|local|internal|lan)\b/i.test(q)
++      ||q.length>256||/^\d+(?:\.\d+)*$/.test(q))throw Error();
++    key="https://duckduckgo.com/?q="+encodeURIComponent(q);
++  }
++  if(!/^https:\/\/[^/@:?#\\]+(?:[/?#]|$)/i.test(key)||/\s/u.test(key))throw Error();
++  key=Services.io.newURI(key).asciiSpec;
++  return torDesk({target:panel,data:{inner,gesture:true}},[{op:"start",key}])[0];
++}
 +function torDesk(msg,changes){
 +  const panel=msg.target,win=panel.ownerDocument.defaultView,inner=msg.data.inner;
 +  const valid=()=>{
-+    if(Services.appinfo.OS!=="Linux"||owners.get(win)!==panel||!securityOwner(panel,inner)||
++    if((Services.appinfo.OS==="WINNT"?!securityPanels.has(panel):Services.appinfo.OS!=="Linux"||owners.get(win)!==panel)||!securityOwner(panel,inner)||
 +      confirmedViewerProfile()!=="anon"||passwordChange||stopping||
 +      (protectedRows(localDatabase())&&(!privateSession?.vault||privateSession.panel!==panel||privateSession.inner!==inner||privateSession.revision!==readPolicy().revision)))throw Error();
 +    ensureProxy();
@@ -3651,6 +3947,14 @@ index 0000000..a3de7a6
 +  if(!Array.isArray(changes)||changes.length!==1)throw Error();
 +  const {op,key,value}=changes[0];
 +  if(op!=="read"&&op!=="put"&&(msg.data.gesture!==true||Services.focus.activeWindow!==win))throw Error();
++  if(Services.appinfo.OS==="WINNT" && ["connect","status","bridges"].includes(op)){
++    const ready=webReady();
++    if(op==="status")return [ready];
++    if(op==="bridges")win.openPreferences("paneConnection");
++    else if(!ready)showConnection(win);
++    if(!panel.parentElement.hidden)win.document.getElementById("altnet-workspace-toggle")?.doCommand();
++    return [true];
++  }
 +  if(torDesks.get(panel)?.inner!==inner)dropTorDesks(panel);
 +  if(!torDesks.has(panel)){
 +    if(op==="put")throw Error();
@@ -3673,7 +3977,7 @@ index 0000000..a3de7a6
 +}
 +function createTorDesk(win,panel,inner,valid){
 +  const doc=win.document,gb=win.gBrowser,tracked=new Set(),rules=new Map(),denied=new Map();
-+  let active,job,dead=false,remember=false,language="off",log=[];
++  let active,job,cancelWait,dead=false,remember=false,language="off",log=[];
 +  const data=b=>b?.browsingContext?.currentWindowGlobal;
 +  const eligible=(b,id)=>{
 +    if(dead||!tracked.has(b)||!id||id!==data(b)?.innerWindowId||b!==gb.selectedBrowser)throw Error();
@@ -3845,7 +4149,7 @@ index 0000000..a3de7a6
 +  function changed(){try{ensureProxy();}catch{destroy();}}
 +  function destroy(){
 +    if(dead)return;
-+    dead=true;torDesks.delete(panel);hide();card.remove();
++    dead=true;cancelWait?.();torDesks.delete(panel);hide();card.remove();
 +    Services.mm.removeMessageListener("AltNet:TorReady",ready);
 +    Services.mm.removeMessageListener("AltNet:TorRows",receive);
 +    gb.tabContainer.removeEventListener("TabSelect",select);
@@ -3873,8 +4177,14 @@ index 0000000..a3de7a6
 +    }
 +    if(op==="start"){
 +      const uri=torAddress(key);
-+      if(rules.get(uri.asciiHost)==="block"||tracked.size>=24)throw Error();
-+      openTorBrowser(win,panel,tracked,uri);
++      const allowed=()=>!dead&&rules.get(uri.asciiHost)!=="block"&&tracked.size<24;
++      if(!allowed())throw Error();
++      cancelWait?.();
++      if(webReady())openTorBrowser(win,panel,tracked,uri);
++      else cancelWait=waitForWeb(win,panel,()=>{
++        valid();
++        if(allowed())openTorBrowser(win,panel,tracked,uri);
++      });
 +      return true;
 +    }
 +    if(op==="configure"&&key==="history"&&typeof value==="boolean"){remember=value;if(!value)log=[];}
@@ -4322,58 +4632,67 @@ new file mode 100644
 index 0000000..e0cec8b
 --- /dev/null
 +++ b/browser/components/abouttor/content/aboutAltNet.css
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,64 @@
 +* { box-sizing: border-box; }
 +:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-+body { margin: 0; min-height: 100vh; color: #1c2340; background: #f5f6fc; }
-+main { width: min(100% - 64px, 1050px); margin: 0 auto; padding: 32px 0 52px; }
-+.topline, .brand, .section-heading, .actions { display: flex; align-items: center; }
++body { margin: 0; min-height: 100vh; color: #292637; background: #f8f5ee; }
++main { width: min(100% - 64px, 940px); margin: 0 auto; padding: 32px 0 52px; }
++.topline, .brand, .section-heading { display: flex; align-items: center; }
 +.topline, .section-heading { justify-content: space-between; gap: 16px; }
 +.brand { gap: 10px; font-weight: 750; font-size: 17px; letter-spacing: -.02em; }
-+.brand small { display: block; margin-top: 1px; color: #777e96; font-size: 9px; letter-spacing: .14em; }
++.brand small { display: block; margin-top: 1px; color: #5e5a66; font-size: 9px; letter-spacing: .14em; }
 +.mark { display: grid; place-items: center; width: 37px; height: 37px; }
 +.mark img { display: block; width: 37px; height: 37px; }
-+.badge { padding: 7px 11px; border: 1px solid #dfe2f0; border-radius: 999px; color: #6a718a; font-size: 11px; }
-+.hero { margin-top: clamp(58px, 10vh, 112px); max-width: 760px; }
-+.eyebrow { color: #725be1; font-size: 11px; font-weight: 750; letter-spacing: .13em; }
++.home-search input::placeholder { color:#63666b;opacity:1 }
++.hero { margin-top: clamp(24px, 6vh, 75px); max-width: 760px; }
++.eyebrow { color: #286348; font-size: 11px; font-weight: 750; letter-spacing: .13em; }
 +h1 { margin: 15px 0 18px; font-size: clamp(31px, 5.4vw, 53px); letter-spacing: -.047em; line-height: 1.13; }
-+h1 span { color: #7559ec; }
-+.intro { max-width: 610px; color: #687089; font-size: 15px; line-height: 1.75; }
-+.actions { flex-wrap: wrap; gap: 10px; margin-top: 27px; }
++.intro { max-width: 610px; color: #585764; font-size: 15px; line-height: 1.75; }
 +button { color: inherit; font: inherit; cursor: pointer; }
++.home-back {border:1px solid currentColor;background:transparent;padding:9px 14px;border-radius:20px;font-weight:600}
++.home-search {display:flex;gap:8px;flex-wrap:wrap;margin:26px 0 8px}
++.home-search input {min-width:0;flex:1 1 190px;background:transparent;color:inherit;font:inherit;border:1px solid currentColor;border-radius:14px;padding:14px}
++.home-search .primary {background:#cbf59a;color:#173124;border:1px solid #678d43;padding:12px 22px;border-radius:14px}
++.home-search input:focus-visible,.home-back:focus-visible {outline:3px solid #548e75;outline-offset:3px}
 +.primary, .secondary { display: inline-flex; justify-content: center; gap: 18px; padding: 12px 16px; border-radius: 11px; font-size: 13px; font-weight: 650; }
-+.primary { border: 0; color: white; background: #7051e8; box-shadow: 0 7px 18px #6a4be534; }
-+.primary:hover { background: #6040d5; }
++.primary { border: 0; color: white; background: #29553f; box-shadow: 0 7px 18px #17312417; }
++.primary:hover { background: #234536; }
++.home-search .primary:hover {background:#ddfbb9}
++.home-back:hover {background:#b3b9bc23}
++::selection {background:#c1eb87;color:#1c2815}
 +.secondary { border: 1px solid #dce0ed; background: #fff; }
-+.secondary:hover, .tile:hover { border-color: #a696ed; }
-+button:focus-visible { outline: 3px solid #a38cff; outline-offset: 3px; }
-+.tools { margin-top: clamp(58px, 10vh, 100px); }
++.secondary:hover, .tile:hover { border-color: #547564; }
++button:focus-visible { outline: 3px solid #63927a; outline-offset: 3px; }
++.tools { margin-top: clamp(34px, 6vh, 64px); }
 +.section-heading h2 { margin: 0; font-size: 15px; letter-spacing: -.01em; }
-+.section-heading > span { color: #8990a5; font-size: 11px; }
++.section-heading > span { color: #565762; font-size: 11px; }
 +.grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; margin-top: 15px; }
 +.tile { text-align: left; position: relative; display: flex; flex-direction: column; gap: 7px; min-height: 138px; padding: 18px; border: 1px solid #e1e4ef; border-radius: 15px; background: #fff; box-shadow: 0 6px 25px #242d5210; }
-+.tile .icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; color: #7255e6; background: #f0ecff; font-size: 19px; }
++.tile .icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; color: #255d47; background: #e2efe2; font-size: 19px; }
 +.tile strong { margin-top: 3px; font-size: 13px; }
-+.tile > span:not(.icon) { color: #7b8299; font-size: 12px; line-height: 1.45; }
-+.tile b { position: absolute; top: 17px; right: 18px; color: #9b9fb4; font-size: 13px; }
-+.notice { display: flex; align-items: flex-start; gap: 10px; margin-top: 24px; padding: 13px 15px; border: 1px solid #e5e1f3; border-radius: 12px; color: #747188; background: #faf9ff; font-size: 11px; line-height: 1.55; }
++.tile > span:not(.icon) { color: #56545f; font-size: 12px; line-height: 1.45; }
++.tile b { position: absolute; top: 17px; right: 18px; color: #626c6e; font-size: 13px; }
++.notice { display: flex; align-items: flex-start; gap: 10px; margin-top: 24px; padding: 13px 15px; border: 1px solid #e5e1f3; border-radius: 12px; color: #5e5a66; background: #f2efe7; font-size: 11px; line-height: 1.55; }
 +.notice p { margin: 0; }
 +@media (prefers-color-scheme: dark) {
-+ body { color: #f1f1ff; background: #101629; }
-+ .brand small,.badge { color: #a2abc5; }
-+ .badge { border-color: #34405f; }
-+ .intro { color: #aab3ca; }
-+ .secondary,.tile { background: #1a233b; border-color: #303b57; }
-+ .secondary:hover,.tile:hover { border-color: #8d78ef; }
++ body { color: #f1f1ea; background: #171b21; }
++ .eyebrow {color:#c1eb87}
++ .home-search input::placeholder {color:#b3b9bc}
++ .brand small { color: #b3b9bc; }
++ .intro { color: #bec9c8; }
++ .secondary,.tile { background: #1d2228; border-color: #3b4248; }
++ .secondary:hover,.tile:hover { border-color: #8faf9a; }
 + .tile { box-shadow: 0 6px 25px #0002; }
-+ .tile .icon { color: #c3b7ff; background: #302954; }
-+ .tile > span:not(.icon),.section-heading > span { color: #a1abc3; }
-+ .notice { color: #b2bbd1; background: #191e34; border-color: #343a56; }
++ .tile .icon { color: #c1eb87; background: #303b31; }
++ .tile > span:not(.icon),.section-heading > span { color: #b3b9bc; }
++ .notice { color: #b3b9bc; background: #1d2228; border-color: #3b4248; }
 +}
 +@media (max-width: 620px) {
 + main { width: min(100% - 36px, 1050px); padding-top: 20px; }
-+ .badge { font-size: 10px; }
-+ .hero { margin-top: 55px; }
++ .hero { margin-top: 32px; }
++ .home-search .primary { flex:1 0 auto }
++ .home-back { white-space:nowrap;font-size:13px }
++ .topline {gap:6px}
 + .grid { grid-template-columns: 1fr; }
 + .tile { min-height: 112px; }
 + .section-heading > span { display: none; }
@@ -4383,7 +4702,7 @@ new file mode 100644
 index 0000000..b375bbf
 --- /dev/null
 +++ b/browser/components/abouttor/content/aboutAltNet.html
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,37 @@
 +<!doctype html>
 +<html lang="ru">
 +<head>
@@ -4397,23 +4716,27 @@ index 0000000..b375bbf
 +  <main>
 +    <header class="topline">
 +      <div class="brand"><span class="mark"><img src="chrome://branding/content/about-logo.png" alt=""></span><span>AltNet <small>БРАУЗЕР</small></span></div>
-+      <span class="badge">Экспериментальная версия</span>
++      <button class="home-back" type="button" data-home-action="return">← В AltNet</button>
 +    </header>
 +    <section class="hero" aria-labelledby="welcome">
-+      <p class="eyebrow">ВАШ БРАУЗЕР · ВАШЕ ПРОСТРАНСТВО</p>
-+      <h1 id="welcome">Интернет и AltNet<br><span>в одном пространстве.</span></h1>
-+      <p class="intro">Здесь появится безопасный доступ к сайтам Alt и IPFS. Основные настройки браузера доступны уже сейчас.</p>
-+      <div class="actions"><button class="primary" type="button" data-altnet-setting="general">Настройки браузера <span aria-hidden="true">↗</span></button><button class="secondary" type="button" data-altnet-setting="privacy">Приватность</button></div>
++      <p class="eyebrow">ВНЕШНИЙ БРАУЗЕР</p>
++      <h1 id="welcome">Поиск в интернете</h1>
++      <form class="home-search">
++        <input id="search-term" type="search" aria-label="Поиск в интернете или адрес HTTPS" placeholder="Запрос или адрес HTTPS" autocomplete="off" spellcheck="false" maxlength="2048">
++        <button class="primary" type="submit" data-home-action="internet">Найти</button>
++      </form>
++      <p id="search-status" role="status"></p>
++      <p class="intro">Запросы отправляются в DuckDuckGo через Tor. Для сайтов Alt, файлов IPFS и поиска по сообществам вернитесь в AltNet.</p>
 +    </section>
 +    <section class="tools" aria-labelledby="tools-title">
 +      <div class="section-heading"><h2 id="tools-title">Быстрые настройки</h2><span>Откроются настройки браузера</span></div>
 +      <div class="grid">
-+        <button class="tile" type="button" data-altnet-setting="general"><span class="icon" aria-hidden="true">◈</span><strong>Внешний вид</strong><span>Тема и параметры интерфейса</span><b aria-hidden="true">↗</b></button>
++        <button class="tile" type="button" data-altnet-setting="general"><span class="icon" aria-hidden="true">◈</span><strong>Настройки браузера</strong><span>Тема и параметры интерфейса</span><b aria-hidden="true">↗</b></button>
 +        <button class="tile" type="button" data-altnet-setting="privacy"><span class="icon" aria-hidden="true">◇</span><strong>Приватность</strong><span>Защита и разрешения сайтов</span><b aria-hidden="true">↗</b></button>
-+        <button class="tile" type="button" data-altnet-setting="search"><span class="icon" aria-hidden="true">⌕</span><strong>Поиск</strong><span>Поисковая система и подсказки</span><b aria-hidden="true">↗</b></button>
++        <button class="tile" type="button" data-altnet-setting="search"><span class="icon" aria-hidden="true">⌕</span><strong>Поиск</strong><span>Поисковик в адресной строке и подсказки</span><b aria-hidden="true">↗</b></button>
 +      </div>
 +    </section>
-+    <aside class="notice"><span aria-hidden="true">ⓘ</span><p><strong>Поддержка AltNet пока готовится.</strong> Канал обращений и автоматические обновления ещё не подключены. Нативные адреса Alt и IPFS, проверка подлинности локального клиента и сетевые проверки безопасности не завершены.</p></aside>
++    <aside class="notice"><span aria-hidden="true">ⓘ</span><p>Вернуться к приложению можно кнопкой «В AltNet» или сочетанием Alt + Shift + A. Вход на сайт под своим именем может раскрыть личность.</p></aside>
 +  </main>
 +</body>
 +</html>
