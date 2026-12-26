@@ -42,6 +42,11 @@ export function ReplicaSettings({profile,persona}:Props){
     }}/>Синхронизировать переписку, почту и оформление</label>
     <small>{devices.length?"Включите на обоих устройствах. Уведомления о входах придут при обмене.":"Подключите своё устройство, чтобы видеть его входы."}</small>
     {profile==="fast"&&<>
+      <label className="id-check"><input type="checkbox" data-journal-sync disabled={!data?.enabled} checked={!!data?.journalSync}
+        onChange={async e=>{
+          try{await account.setJournalSync(persona.id,e.currentTarget.checked);set("");}catch(e){set(message(e));}
+        }}/>Синхронизировать коллекции фильмов и оценки</label>
+      <small>Включите на обоих устройствах. Передаются и уже сохранённые списки, названия, ключи издателей, CID и звёзды. Тексты рецензий остаются здесь. Отключение скрывает записи других устройств.</small>
       <label className="id-check"><input type="checkbox" data-video-sync disabled={!data?.enabled} checked={!!data?.videoSync}
         onChange={async e=>{
           const enabled=e.currentTarget.checked;

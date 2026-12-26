@@ -69,3 +69,33 @@ describe("Видеоканалы профиля",()=>{
     expect(filtered.authors.has(host.id)).toBe(false);
   });
 });
+
+describe("Вкусы и совместные подборки",()=>{
+  it("учитывает сильные и слабые оценки только исходного издателя и отключается вместе с персонализацией",async()=>{
+    const {forViewer}=await import("./videoCatalogue");
+    const {me,host,other}=await setup();
+    other.showcase!.items=[];
+    const videos=videoCatalogue(me,emptyShelf(),[],[]).videos;
+    const target=videos.find(v=>v.clip.cid===b)!;
+    const score=(stars:number,source=host.id,personal=true)=>{
+      const shelf=editShelf(emptyShelf(),{op:"opinion",film:{source,cid:a,title:"Путь"},value:{stars,text:"",spoiler:false}});
+      return forViewer(videos,editShelf(shelf,{op:"personal",value:personal})).find(v=>v.clip.cid===b)!;
+    };
+    expect(score(5).score).toBeGreaterThan(target.score);
+    expect(score(5).reason).toBe("По вашим оценкам");
+    expect(score(1).score).toBeLessThan(target.score);
+    expect(score(3).score).toBe(target.score);
+    expect(score(5,other.id).score).toBe(target.score);
+    expect(score(5,host.id,false)).toBe(target);
+  });
+  it("изолирует каналы и темы, пропускает подмену ссылки и повтор",async()=>{
+    const {jointEntry,jointTitle,jointFilms}=await import("./jointFilms");
+    const title={author:"Север",channel:1,text:jointTitle("Ночь"),id:2};
+    const entry={...title,author:"Юг",text:jointEntry(2,{source:"a".repeat(64),cid:a,title:"Море"}),id:3};
+    const rows=[title,entry,{...entry,id:4},{...entry,id:5,text:entry.text.replace(a,"https://example.invalid/")}];
+    expect(jointFilms(rows,1)[0].items).toHaveLength(1);
+    expect(jointFilms(rows,2)).toHaveLength(0);
+    expect(jointFilms([title,{...entry,channel:2},{...entry,topic:7},{...entry,id:1}],1)[0].items).toHaveLength(0);
+    expect(jointFilms([entry],1)).toHaveLength(0);
+  });
+});

@@ -60,11 +60,22 @@ export function forViewer(rows:VideoRow[],shelf:Shelf):VideoRow[]{
   }
   const genres=new Map<string,number>(),channels=new Map<string,number>(),next=new Set<VideoRow>();
   const historyGenres=new Set<string>();
+  const ratings=new Map(shelf.reviews?.map(v=>[v.source+":"+v.cid,v.stars]));
+  const votes=new Map<string,number>();
+  function vote(k:string,value:number){votes.set(k,(votes.get(k)??0)+value);}
+  const bounded=(score:number)=>Math.max(-12,Math.min(12,score));
   const signals=new Set<string>();
   for(const r of rows){
     const cid=r.item.cid;
     if(hidden.has(cid)||signals.has(cid)||owners.get(cid)!.size>1)continue;
     signals.add(cid);
+    const stars=ratings.get(videoKey(r));
+    if(stars&&stars!==3){
+      // A low score outweighs merely watching the film to the end.
+      if(r.genre)vote("g:"+r.genre,(stars-3)*6);
+      vote("c:"+r.source,(stars-3)*3);
+      if(stars<3)continue;
+    }
     const h=watched.get(cid);
     const viewed=h&&h.at>=Math.min(30,h.duration*.25)
       ? (1+3*Math.min(1,h.at/h.duration))/(1+h.rank/8):0;
@@ -86,10 +97,13 @@ export function forViewer(rows:VideoRow[],shelf:Shelf):VideoRow[]{
     const affinity=r.genre?genres.get(r.genre)??0:0;
     const channel=channels.get(r.source)??0;
     const completed=h&&h.at>=h.duration*.9;
-    const boost=next.has(r)?26:completed?-32:!h?affinity+channel:0;
+    const mine=ratings.get(videoKey(r));
+    const rated=mine||h||owners.get(r.item.cid)!.size>1?0:
+      bounded((votes.get("g:"+r.genre)??0)+(votes.get("c:"+r.source)??0));
+    const boost=mine&&mine<3?-40:next.has(r)?26:completed?-32:mine?-8:!h?affinity+channel+rated:0;
     const similar=!!r.genre&&historyGenres.has(r.genre);
     const fromHistory=boost>0&&(next.has(r)||similar||channel>0);
-    const reason=next.has(r)?"Следующая серия":boost>0?similar||!channel?"Похожий жанр":"Знакомый канал":r.reason;
+    const reason=next.has(r)?"Следующая серия":rated>0?"По вашим оценкам":boost>0?similar||!channel?"Похожий жанр":"Знакомый канал":r.reason;
     return {...r,score:r.score+boost,reason,fromHistory};
   }).sort((a,b)=>b.score-a.score||releaseAt(b)-releaseAt(a));
 }

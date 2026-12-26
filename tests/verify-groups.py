@@ -13,11 +13,11 @@ check_hosts = runpy.run_path(str(Path(__file__).with_name("story-lab-hosts.py"))
 test, run = lab["test"], lab["run"]
 
 
-def main(out, profile):
+def main(out, profile, joint=False):
     if not __debug__ or profile not in ("fast", "anon"):
         raise ValueError("Нужен обычный запуск с проверками и профиль fast или anon")
     version = json.loads((out / "manifest.json").read_text())["package"]
-    report = out / f"groups-{profile}.json"
+    report = out / (f"joint-{profile}.json" if joint else f"groups-{profile}.json")
     assert not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
         path = Path(d)
@@ -53,6 +53,15 @@ def main(out, profile):
             a.send(dict(op="setup", peers=people, port=port, onion=onion))
         assert [a.read() for a in guests] == [True, True]
         print(profile, "готовы три клиента", flush=True)
+        if joint:
+            for stage in ("start", "jointCreate", "jointAdd", "jointCollect", "jointRead", "jointRemove", "jointFinal"):
+                for agent in ([host] if stage in ("start", "jointCreate", "jointCollect", "jointRemove") else guests):
+                    assert agent.call("server", stage=stage)
+                print(profile, stage, flush=True)
+            result = dict(package=version, profile=profile, participants=nodes, synthetic=True, codec=hashes[0],
+                          contributions=2, moderation=True, revoked=True, replayAndTamperRejected=True)
+            stack.callback(report.write_text, json.dumps(result, indent=2))
+            return
         runpy.run_path(str(Path(__file__).with_name("platform_gate.py")))["ready"]("groups")
         for n in range(1, 5):
             for a in guests:
@@ -188,4 +197,4 @@ def main(out, profile):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(strict=True), sys.argv[2])
+    main(Path(sys.argv[1]).resolve(strict=True), sys.argv[2], "--joint" in sys.argv[3:])

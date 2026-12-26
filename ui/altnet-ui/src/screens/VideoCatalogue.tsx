@@ -1,3 +1,6 @@
+import {FilmCalendar,type CalendarSelection} from "./FilmCalendar";
+import {JointFilms,type JointSelection} from "./JointFilms";
+import type {Communities} from "../core/communities/useCommunities";
 import {PersonalActions,FilmJournal,MyCollections,EpisodeInbox} from "./FilmJournal";
 import {useState,type ReactNode} from "react";
 import {ArrowLeft,Clapperboard,EyeOff,Play,Radio,Settings2,X} from "lucide-react";
@@ -12,11 +15,13 @@ import {ActorPage,FilmPage,HoverPoster} from "./FilmPage";
 import {CinemaHome} from "./CinemaHome";
 import "./videoCatalogue.css";
 
-type Props=ReturnType<typeof videoCatalogue>&{access:FilmAccess;extras?:ReactNode;autoNext:boolean;tab:string;query:string;id:string;own:string;data:Shelf;
+type Props=ReturnType<typeof videoCatalogue>&{hub?:Communities;access:FilmAccess;extras?:ReactNode;autoNext:boolean;tab:string;query:string;id:string;own:string;data:Shelf;
   now:number;change:(action:Change)=>Promise<boolean>;visit:(id:string)=>void;play:(items:QueueClip[],index:number)=>void;
   download:(items:QueueClip[])=>ReactNode;save:(clip:Clip)=>ReactNode};
 const genres:Record<string,string>=videoGenres;
-export function VideoCatalogue({access,extras,now,autoNext,authors,videos,tab,query,id,own,data,change,visit,play,download,save}:Props){
+export function VideoCatalogue({hub,access,extras,now,autoNext,authors,videos,tab,query,id,own,data,change,visit,play,download,save}:Props){
+  const [joint,setJoint]=useState<JointSelection>({room:"",focus:0});
+  const [calendar,setCalendar]=useState<CalendarSelection>();
   const [seasons,pick]=useState<Record<string,number>>({});
   const [genre,choose]=useState(""),[limit,more]=useState(24);
   const [section,switchTo]=useState("Все");
@@ -123,7 +128,7 @@ export function VideoCatalogue({access,extras,now,autoNext,authors,videos,tab,qu
       return <ActorPage key={focusPage.actor} name={focusPage.actor} rows={videos} now={now}
         open={r=>openPremiere(videoKey(r))} back={()=>openPremiere("")}/>;
     }
-    const backLabel=trail.length>1?"Назад":subs?"К подпискам":premieres?"К премьерам":tab==="Коллекции"?"К коллекциям":tab==="Новые серии"?"К уведомлениям":id?"К каналу":"К каталогу";
+    const backLabel=trail.length>1?"Назад":subs?"К подпискам":premieres?"К премьерам":tab==="Календарь"?"К календарю":tab==="Вместе"?"К подборкам":tab==="Коллекции"?"К коллекциям":tab==="Новые серии"?"К уведомлениям":id?"К каналу":"К каталогу";
     return <FilmPage key={videoKey(row)+":"+row.edition?.issued} row={row} rows={videos} now={now}
       actor={actor=>openPremiere({actor,film:videoKey(row)})}
       journal={!upcoming&&<FilmJournal data={data} row={row} change={change}/>}
@@ -142,6 +147,8 @@ export function VideoCatalogue({access,extras,now,autoNext,authors,videos,tab,qu
       {(premieres||subs)&&rows.some(r=>videoKey(r)!==videoKey(row)&&r.edition)&&<><h2>{subs?"Ещё из подписок":"Ещё в афише"}</h2><div className="vh-grid">{rows.filter(r=>videoKey(r)!==videoKey(row)&&r.edition).slice(0,4).map(poster)}</div></>}
     </FilmPage>;
   }
+  if(tab==="Календарь")return <FilmCalendar {...library} value={calendar} set={setCalendar}/>;
+  if(tab==="Вместе")return <JointFilms {...library} hub={hub} value={joint} setValue={setJoint}/>;
   if(tab==="Коллекции")return <MyCollections {...library}/>;
   if(tab==="Новые серии")return <EpisodeInbox {...library}/>;
   return <section className="vc" aria-label="Видеокаталог" data-premiere-catalogue tabIndex={-1}>

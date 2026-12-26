@@ -48,7 +48,7 @@ import {useDiscovery} from "../core/communities/useDiscovery";
 import type {TravelControls} from "./Travel";
 type Props={music?:boolean;travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
 const musicTabs=["Музыка","Офлайн","Плейлисты","Каналы","Сохранённые","История"] as const;
-const tabs=["Для вас","Коллекции","Новые серии","Премьеры","Жанры","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Посмотреть позже","Сохранённые","История"] as const;
+const tabs=["Для вас","Коллекции","Вместе","Календарь","Новые серии","Премьеры","Жанры","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Посмотреть позже","Сохранённые","История"] as const;
 type Tab=typeof tabs[number]|typeof musicTabs[number];
 function time(t:number){
   const n=Math.floor(t);
@@ -164,8 +164,10 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       return next;
     });
   }
-  const [localShelf,setShelf]=useState<Shelf>();
+  const [storedShelf,setShelf]=useState<Shelf>();
   const replica=useReplica(profile);
+  const journal=profile==="fast"&&!replica.error?replica.data?.personalJournal:undefined;
+  const localShelf=useMemo(()=>storedShelf&&journal?{...storedShelf,...journal}:storedShelf,[storedShelf,journal]);
   const remote=profile==="fast"&&!replica.error&&replica.data?.videoSync?replica.data:undefined;
   const shelf=useMemo(()=>{
     if(!localShelf||!remote||music)return localShelf;
@@ -426,7 +428,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   const paused=data.history.find(c=>c.kind!=="music"&&resumeAt(c)>0&&!data.interests?.hidden.includes(c.cid)&& !marks.some(m=>m.id===c.cid && m.mark!=="trusted"));
   const seePaused=paused && !channel && !tag && !q && tab==="Для вас";
   const missing=data.following.filter(id=>!channels.some(c=>c.id===id));
-  const catalogue=!tag&&["Для вас","Коллекции","Новые серии","Премьеры","Жанры","Фильмы","Сериалы","Каналы","Подписки"].includes(tab)?catalog:undefined;
+  const catalogue=!tag&&["Для вас","Коллекции","Вместе","Календарь","Новые серии","Премьеры","Жанры","Фильмы","Сериалы","Каналы","Подписки"].includes(tab)?catalog:undefined;
   const count=catalog&&data.shows?.length?episodeAlerts(catalog.videos,data.shows,now).length:0;
   const social={mode:profile,owner,view:directoryState.view,data,change};
   const result=directory?cards.length:found.length;
@@ -470,7 +472,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
     {!home&&extras}
     {catalogue&&(tab!=="Для вас"||catalogue.videos.length||data.interests?.hidden.length)?
-      <SocialScope {...social}><VideoCatalogue now={now} access={{active:visible&&!playing&&!loading,profile,
+      <SocialScope {...social}><VideoCatalogue now={now} hub={hub} access={{active:visible&&!playing&&!loading,profile,
         allowed:(row,poster)=>recheck(row.item)&&(!poster||!data.interests?.hidden.includes(poster)&&!marks.some(m=>m.id===poster&&m.mark!=="trusted")),
         stream:async(cid,signal)=>library.hasVideo(cid)?
           playOfflineVideo(await accountService.offlineMusic(profile,owner.id,"video"),cid,signal):watchMovie(cid,profile,signal)
@@ -528,7 +530,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       <p>{q?"Измените запрос или выберите другую подборку.":tab==="Подписки"?"Откройте «Каналы» и выберите, за кем следить.":music?"Слушайте записи с устройства или добавьте треки из каналов.":"Откройте ссылку IPFS или подготовьте видео в медиатеке. Чтобы поделиться, добавьте его в свой канал."}</p></div></div>}
     {Math.max(result,tab==="Подписки"?cards.length:0)>limit && <button className="vh-action" onClick={()=>more(limit+24)}>Показать ещё</button>}
     </>}
-    {tab==="Для вас" && !tag && <p className="vh-foot"><Clapperboard size={16}/> {data.interests?.personal===false?"Персональные рекомендации отключены.":"Подписки и отметки доверия влияют на порядок видео."} Владелец карточки выбирает подборку, авторство материала проверяйте отдельно.</p>}
+    {tab==="Для вас" && !tag && <p className="vh-foot"><Clapperboard size={16}/> {data.interests?.personal===false?"Персональные рекомендации отключены.":"Подписки, история и ваши оценки влияют на порядок видео."} Владелец карточки выбирает подборку, авторство материала проверяйте отдельно.</p>}
   </div>}
     <LocalMusic slot={loading||playing?null:localSlot} suspended={!!playing}/>
     {playing&&<CinemaPlayer reel={!!queue?.items[queue.index]?.reel&&playing.kind==="short"} key={playing.cid+":"+playing.room?.session} film={playing} visible={visible} hub={hub}

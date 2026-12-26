@@ -275,7 +275,33 @@ def check_cinema(cmd,transfer):
     for i in range(3):
         assert cmd(i,"cinemaOn",enabled=False)
         assert cmd(i,"cinemaRead")==[]
-    return dict(resumeSeconds=47,consentRequired=True,reopen=True,seekBackSeconds=12,forgotten=True)
+    empty=["",0,0,False]
+    assert cmd(0,"journal",seed=True,stars=5)==["Test list",1,5,True]
+    for i in (0,1):
+        cmd(i,"journal",enabled=True)
+    for j in (1,2):
+        transfer(0,j)
+        transfer(j,0)
+        transfer(0,j)
+    assert cmd(1,"journal",reopen=True)==["Test list",1,5,False]
+    assert cmd(2,"journal")==empty
+    cmd(2,"journal",enabled=True)
+    transfer(2,0)
+    transfer(0,2)
+    assert cmd(2,"journal",reopen=True)==["Test list",1,5,False]
+    assert cmd(1,"journal",rename=True,stars=4)==["Weekend",1,4,False]
+    transfer(1,0)
+    transfer(1,2)
+    transfer(2,1)
+    transfer(1,2)
+    assert cmd(0,"journal")==["Weekend",1,4,True]
+    assert cmd(2,"journal")==["Weekend",1,4,False]
+    assert cmd(2,"journal",remove=True,stars=0)==empty
+    for j in (0,1):
+        transfer(2,j)
+        assert cmd(j,"journal",reopen=True)==empty
+    return dict(resumeSeconds=47,consentRequired=True,reopen=True,seekBackSeconds=12,forgotten=True,
+                journal=dict(initialImport=True,privateTextExcluded=True,renamed=True,ratingChanged=True,removed=True))
 
 
 def main(out,big=False,video=False,mode="test",cinema=False):

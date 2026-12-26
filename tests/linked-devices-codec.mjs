@@ -73,6 +73,20 @@ async function run(q){
       await s.finishEnrollment(pending,password,q.token,q.owner);
       pending=null;
       return identity();
+    case "journal":{
+      const film={source:"a".repeat(64),cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq",title:"Lab film"};
+      if(q.reopen){s.lock();await s.unlock(password);}
+      const owner=me().id;
+      if(q.seed)await s.movieShelf(profile,owner,{op:"collection",name:"Test list",first:film});
+      if(q.enabled!==undefined)await s.setJournalSync(owner,q.enabled);
+      if(q.stars!==undefined)await s.movieShelf(profile,owner,{op:"opinion",film,value:q.stars?
+        {stars:q.stars,text:q.seed?"Never share this text":"",spoiler:!!q.seed}:null});
+      if(q.rename)await s.movieShelf(profile,owner,{op:"collection",name:"Test list",rename:"Weekend"});
+      if(q.remove)await s.movieShelf(profile,owner,{op:"collection",name:"Weekend",remove:true});
+      const {collections,reviews}=await s.movieShelf(profile,owner);
+      assert(!JSON.stringify([...storage]).includes("Never share this text"));
+      return [collections?.[0]?.name??"",collections?.[0]?.items.length??0,reviews?.[0]?.stars??0,!!reviews?.[0]?.text];
+    }
     case "cinemaOn":
       await s.deviceSpace(profile,state=>{state.enabled=true;state.videoSync=q.enabled;});
       return true;

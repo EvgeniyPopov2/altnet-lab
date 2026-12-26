@@ -26,8 +26,9 @@ export function CinemaHome({rows,data,change,visit,play,preview,name,info}:Props
   const lead=pool[index],v=lead.edition?.video,cid=lead.clip.cid,ep=lead.episode;
   const later=data.later?.some(c=>c.cid===cid)??false;
   const personal=data.interests?.personal!==false;
-  const hasHistory=personal&&pool.some(v=>v.fromHistory);
-  const picks=personal?rows.filter(v=>v.fromHistory&&!pool.some(p=>p.clip.cid===v.clip.cid)).slice(0,6):[];
+  const byStars=personal&&rows.some(r=>r.reason==="По вашим оценкам");
+  const hasHistory=personal&&pool.some(v=>v.fromHistory||v.reason==="По вашим оценкам");
+  const picks=personal?rows.filter(v=>(v.fromHistory||v.reason==="По вашим оценкам")&&!pool.some(p=>p.clip.cid===v.clip.cid)).slice(0,6):[];
   const genre=genres[lead.genre??""];
   const badge=ep?"Сезон "+ep.season+" · Серия "+ep.number:lead.kind==="short"?"Клип":"Фильм";
   const move=(step:number)=>select(videoKey(pool[(index+step+pool.length)%pool.length]));
@@ -61,7 +62,7 @@ export function CinemaHome({rows,data,change,visit,play,preview,name,info}:Props
         <button type="button" aria-label="Следующий выпуск витрины" onClick={()=>move(1)}><ArrowRight size={18}/></button>
       </div>}
     </div>
-    {pool.length>1&&hasHistory&&<h2>На основе истории</h2>}
+    {pool.length>1&&hasHistory&&<h2>{byStars?"По вашим вкусам":"На основе истории"}</h2>}
     {pool.length>1&&<div className="vh-strip" aria-label="Выбор выпуска">
       {pool.map(row=><button type="button" key={videoKey(row)} data-feature-choice={row.clip.cid}
         data-history-pick={personal&&row.fromHistory?row.clip.cid:undefined} aria-pressed={row===lead}
@@ -70,11 +71,11 @@ export function CinemaHome({rows,data,change,visit,play,preview,name,info}:Props
           {!!row.progress&&<progress value={row.progress} max={1} aria-label="Просмотрено"/>}</div>
         <strong dir="auto">{title(row)}</strong>
         <small dir="auto">{row.episode?"С"+row.episode.season+" · "+row.episode.number+" — "+row.episode.title:name(row.source)}</small>
-        {personal&&row.fromHistory&&<small className="vh-because">{row.reason}</small>}
+        {personal&&(row.fromHistory||row.reason==="По вашим оценкам")&&<small className="vh-because">{row.reason}</small>}
       </button>)}
     </div>}
     {!!picks.length&&<section className="vh-personal">
-      <h2>{hasHistory?"Ещё по вашим интересам":"На основе истории"}</h2>
+      <h2>{hasHistory?"Ещё по вашим интересам":byStars?"По вашим оценкам":"На основе истории"}</h2>
       <div className="vh-strip">
         {picks.map(row=><button type="button" key={videoKey(row)} data-history-pick={row.clip.cid} onClick={()=>play(row)}>
           <div><HoverPoster row={row}/></div>

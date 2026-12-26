@@ -56,7 +56,7 @@ export function PersonalActions({data,change,row,videos}:Base&{row:VideoRow}){
           {has?<Check size={17}/>:<Plus size={17}/>}<bdi>{l.name}</bdi><small>{l.items.length}</small></button>;
       })}
       <CollectionForm data={data} change={change} film={film}/>
-      <small>Только на этом устройстве. Видео не скачивается.</small>
+      <small>Видео не скачивается. Обмен коллекциями — в настройках устройств.</small>
     </div>}
     {ep&&on&&<small role="status">Новые выпуски появятся в разделе «Новые серии» после обновления каталога.</small>}
   </div>;
@@ -147,7 +147,7 @@ export function MyCollections({data,change,videos,query,open}:Library){
   const result=items.filter(f=>matches(f.title)||matches(data.reviews?.find(r=>r.cid===f.cid)?.text??""));
   function choose(name:string){pick(name);rename(false);ask(false);}
   return <section className="vc fj-library" data-premiere-catalogue tabIndex={-1}>
-    <header className="vc-head"><Layers size={26}/><div><h2>Мои коллекции</h2><small>В этом профиле на устройстве · {lists.length} из 48</small></div>
+    <header className="vc-head"><Layers size={26}/><div><h2>Мои коллекции</h2><small>В этом профиле · {lists.length} из 48</small></div>
       <CollectionForm data={data} change={change} done={choose}/></header>
     <div className="fj-lists">
       <button aria-pressed={!list} onClick={()=>choose("")}><Star size={18}/>Мои оценки <small>{data.reviews?.length??0}</small></button>

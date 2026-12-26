@@ -1,4 +1,5 @@
 /** Реплика открытой карточки. В пакет попадает только разрешённая часть данных. */
+import {acceptJournal,journalPage,journalView,pruneJournal,type JournalState,type JournalPeer,type JournalPage} from "./deviceJournal";
 import {acceptCinema,cinemaPage,cinemaView,pruneCinema,type CinemaState,type CinemaPeer,type CinemaPage} from "./deviceCinema";
 import {albumStorage,albumView,acceptAlbum,type AlbumState,type AlbumPeer,type AlbumPage} from "./deviceAlbum";
 import {libraryStorage,libraryView,acceptLibrary,type LibraryState,type LibraryPage,type LibraryPeer} from "./deviceLibrary";
@@ -20,10 +21,10 @@ const prefs=["theme","density","pane","pages","snippets","hover","group","sort",
   "boxes","primary","tags"] as const;
 type Options=Pick<Settings,typeof prefs[number]>;
 type Item={k:string;n:number;by:string;value:Row|Editing|ChatLine|Line|Preferences|Options|Looks|null};
-type Peer=Progress&CinemaPeer&{album?:AlbumPeer;shelf?:LibraryPeer;epoch:string;through:number;ack:number;want:boolean;rev:number;login:number;read:number};
+type Peer=Progress&JournalPeer&CinemaPeer&{album?:AlbumPeer;shelf?:LibraryPeer;epoch:string;through:number;ack:number;want:boolean;rev:number;login:number;read:number};
 export type Stamp={name:string;id:string;png:string;favorite?:boolean};
-export type Space=StoryState&CinemaState&{emoji?:import("./emoji").EmojiPrefs}&AlbumState&LibraryState&ContentState&{moments?:Moments;stamps?:Stamp[];v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
-type Page={cinema?:CinemaPage;album?:AlbumPage;shelf?:LibraryPage;extra?:Extra;forRev:number;rev:number;epoch:string;enabled:boolean;login:number;forEpoch:string;ack:number;after:number;changes:Item[]};
+export type Space=StoryState&JournalState&CinemaState&{emoji?:import("./emoji").EmojiPrefs}&AlbumState&LibraryState&ContentState&{moments?:Moments;stamps?:Stamp[];v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
+type Page={journal?:JournalPage;cinema?:CinemaPage;album?:AlbumPage;shelf?:LibraryPage;extra?:Extra;forRev:number;rev:number;epoch:string;enabled:boolean;login:number;forEpoch:string;ack:number;after:number;changes:Item[]};
 const fresh=():Space=>({v:1,rev:0,epoch:random(),enabled:false,login:0,clock:0,records:{},peers:{}});
 const blank=():Peer=>({epoch:"",through:0,ack:0,want:false,rev:0,login:0,read:0});
 const isSeq=(n:number)=>Number.isSafeInteger(n)&&n>=0&&n<2**48;
@@ -141,7 +142,7 @@ export function captureLook(s:Space,device:string,value:Looks){
   if(s.enabled)put(s,device,"look",value);
 }
 export function viewSpace(s:Space,device?:string,active?:(by:string)=>boolean){
-  return {...cinemaView(s,device,active),cacheStories:!!s.cacheStories,offlineStories:s.offlineStories??{},...albumView(s,active),...libraryView(s,active),responses:activeResponses(s),hiddenStories:s.hiddenStories??[],viewedStories:s.viewedStories??{},emoji:s.emoji,moments:liveMoments(s),stamps:s.stamps,...dialogView(s,device),...contentView(s,device,active),enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
+  return {...journalView(s,device,active),...cinemaView(s,device,active),cacheStories:!!s.cacheStories,offlineStories:s.offlineStories??{},...albumView(s,active),...libraryView(s,active),responses:activeResponses(s),hiddenStories:s.hiddenStories??[],viewedStories:s.viewedStories??{},emoji:s.emoji,moments:liveMoments(s),stamps:s.stamps,...dialogView(s,device),...contentView(s,device,active),enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
     peers:s.peers,lines:s.enabled?Object.values(s.records).filter(x=>x.k.startsWith("dm:")).map(x=>x.value as ChatLine)
       .filter(x=>x.expires>Date.now()):[],count:Object.keys(s.records).length};
 }
@@ -168,10 +169,12 @@ export async function fullPage(replica:Awaited<ReturnType<typeof space>>,target:
   if(album)data.album=album;
   const cinema=cinemaPage(s,target,replica.profile,Math.min(budget+1000,127800)-size(data));
   if(cinema)data.cinema=cinema;
+  const journal=journalPage(s,target,replica.profile,Math.min(budget+1200,127950)-size(data));
+  if(journal)data.journal=journal;
   return data;
 }
 export function accept(s:Space,by:string,input:unknown,profile:Profile="anon"){
-  fields(input,["forRev","rev","epoch","enabled","login","forEpoch","ack","after","changes",...(input&&typeof input==="object"&&"cinema" in input?["cinema"]:[]),...(input&&typeof input==="object"&&"album" in input?["album"]:[]),...(input&&typeof input==="object"&&"extra" in input?["extra"]:[]),...(input&&typeof input==="object"&&"shelf" in input?["shelf"]:[])]);
+  fields(input,["forRev","rev","epoch","enabled","login","forEpoch","ack","after","changes",...(input&&typeof input==="object"&&"journal" in input?["journal"]:[]),...(input&&typeof input==="object"&&"cinema" in input?["cinema"]:[]),...(input&&typeof input==="object"&&"album" in input?["album"]:[]),...(input&&typeof input==="object"&&"extra" in input?["extra"]:[]),...(input&&typeof input==="object"&&"shelf" in input?["shelf"]:[])]);
   const q=input as Page;
   requireValue(id(q.epoch)&&(q.forEpoch===""||id(q.forEpoch))&&[q.forRev,q.rev,q.after,q.ack].every(isSeq)&&
     Number.isSafeInteger(q.login)&&q.login>=0&&q.login<Date.now()+5*60000&&typeof q.enabled==="boolean"&&
@@ -180,14 +183,16 @@ export function accept(s:Space,by:string,input:unknown,profile:Profile="anon"){
   const p={...old};
   if(p.epoch!==q.epoch){
     if(old.epoch&&q.login<=old.login)return;
-    p.epoch=q.epoch;p.through=0;p.ack=0;p.rev=0;p.got=0;p.seen=0;delete p.screen;delete p.remoteCues;delete p.cueAck;delete p.album;delete s.albums?.[by];delete p.shelf;delete s.mirrors?.[by];
+    p.epoch=q.epoch;p.through=0;p.ack=0;p.rev=0;p.got=0;p.seen=0;delete p.films;delete p.screen;delete p.remoteCues;delete p.cueAck;delete p.album;delete s.albums?.[by];delete p.shelf;delete s.mirrors?.[by];
   }
   if(q.rev<p.rev)return;
-  if(q.rev>p.rev){delete p.remoteCues;delete p.cueAck;}
+  if(q.rev>p.rev){delete p.films;delete p.remoteCues;delete p.cueAck;}
   p.media=!!q.extra&&q.enabled;
   p.rev=q.rev;p.login=Math.max(p.login,q.login);p.want=q.enabled;
   if(!q.album||!p.media){delete p.album;delete s.albums?.[by];}
   if(!q.shelf||!q.extra||!q.enabled){delete p.shelf;delete s.mirrors?.[by];}
+  if(q.journal!==undefined)requireValue(q.enabled,fail);
+  acceptJournal(s,p,q.journal,profile,q.forEpoch===s.epoch&&q.forRev===s.rev);
   if(q.cinema!==undefined)requireValue(q.enabled,fail);
   acceptCinema(s,p,q.cinema,profile,q.forEpoch===s.epoch&&q.forRev===s.rev);
   if(q.forEpoch===s.epoch&&q.forRev===s.rev){
@@ -225,14 +230,19 @@ export async function space(session:AccountSession,profile:Profile,store:SpaceSt
   const initial=JSON.stringify(s),enabled=s.enabled;
   for(const [k,item] of Object.entries(s.records))if(k.startsWith("dm:")&&(item.value as ChatLine).expires<=Date.now())delete s.records[k];
   function check(){guard();album.check();requireValue(!store||store.getItem(key)===raw,"История устройств изменилась. Повторите обмен.");}
+  const priorJournal=!!s.journalSync;
   const priorVideo=!!s.videoSync;
   const sync=s.albumSync,album=albumStorage(session,profile,store,guard,key,s);
   const lib=s.library,library=libraryStorage(session,profile,store,guard,key,s);
   const media=s.media,files=fileStorage(session,profile,store,guard,key,s);
   return {s,device,profile,files,library,album,exists:raw!==null,check,async save(){
     if(!s.enabled||!s.media)delete s.albumSync;
+    pruneJournal(s,profile);
     pruneCinema(s,profile);
-    if(priorVideo!==!!s.videoSync||!!sync!==!!s.albumSync||enabled!==s.enabled||!!media!==!!s.media||!!lib!==!!s.library)s.rev++;
+    if(priorJournal!==!!s.journalSync||priorVideo!==!!s.videoSync||!!sync!==!!s.albumSync||enabled!==s.enabled||!!media!==!!s.media||!!lib!==!!s.library){
+      s.rev++;
+      for(const peer of Object.values(s.peers))if(peer.films)peer.films.ack=0;
+    }
     library.prune();album.prune();
     files.prune();
     if(s.moments)s.moments=liveMoments(s);

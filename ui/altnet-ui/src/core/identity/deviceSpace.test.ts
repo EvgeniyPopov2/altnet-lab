@@ -62,6 +62,34 @@ function empty():MailBook{
   return {v:1,owner:contact,device:contact,routes:[],searches:[],pins:[],settings:defaults(),drafts:[],plans:[],answered:{},rows:[],deleted:{}};
 }
 describe("личные устройства",()=>{
+  it("скрывает оценки после отзыва, исключает другой профиль и не принимает отложенную правку",async()=>{
+    const a=client(),b=client();
+    await a.register(opts);await join(a,b);
+    const owner=me(a).id;
+    const film={source:contact,title:"Два берега",cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq"};
+    await enable(a);await enable(b);
+    await a.setJournalSync(owner,true);await b.setJournalSync(owner,true);
+    const rate=(stars:number)=>b.movieShelf(current,owner,{op:"opinion",film,value:{stars,text:"Личный текст",spoiler:true}});
+    await rate(5);await send(a,b);
+    const packet=await send(b,a);
+    expect(packet).not.toContain("Два берега");
+    expect(JSON.stringify([...fake])).not.toContain("Личный текст");
+    expect((await a.movieShelf(current,owner)).reviews).toEqual([{...film,stars:5,text:"",spoiler:false}]);
+    current="anon";
+    await expect(a.setJournalSync(owner,true)).rejects.toThrow();
+    expect((await a.movieShelf(current,me(a).id)).reviews).toBeUndefined();
+    current="fast";
+    await b.setJournalSync(owner,false);await send(b,a);
+    expect((await a.movieShelf(current,owner)).reviews).toEqual([]);
+    expect((await b.movieShelf(current,owner)).reviews?.[0].text).toBe("Личный текст");
+    await b.setJournalSync(owner,true);await send(b,a);await send(a,b);await send(b,a);
+    expect((await a.movieShelf(current,owner)).reviews?.[0].stars).toBe(5);
+    await rate(1);
+    const stale=await b.prepareOwnDevicePacket(current,id(a));
+    await a.revokePair(current,id(b));
+    await expect(a.receiveOwnDevicePacket(current,id(b),stale)).rejects.toThrow();
+    expect((await a.movieShelf(current,owner)).reviews).toEqual([]);
+  });
   it("переносит позицию фильма между связанными устройствами только после взаимного согласия",async()=>{
     const a=client(),b=client(),c=client();
     await a.register(opts);await join(a,b);await join(a,c);

@@ -1,3 +1,4 @@
+import {editDeviceJournal,enableJournal} from "./deviceJournal";
 import {QuickLock,type Method} from "./quickLock";
 import {active,applyEdit,checkedStore,emptyRooms,hasRoom,hosted,mergeLetter,samePeer,snapshotFor,
   activate,boardFrom,enqueueText,forgetUnsent,readyPacket,receiveBatch,streamFor,type Board,type Batch,
@@ -1403,7 +1404,13 @@ export class AccountService {
       return result;
     }};
   }
+  setJournalSync(owner:string,enabled:boolean){
+    return this.updateMovies("fast",owner,undefined,enabled);
+  }
   movieShelf(profile:Profile,owner:string,change?:MovieChange) {
+    return this.updateMovies(profile,owner,change);
+  }
+  private updateMovies(profile:Profile,owner:string,change?:MovieChange,sync?:boolean) {
     checkProfile(profile);
     const signal=this.begin();
     const update=async()=>{
@@ -1424,6 +1431,21 @@ export class AccountService {
         shelf.history=this.anonymousViews.map(c=>({...c}));
         const news=this.anonymousNews?.filter(n=>shelf.following.includes(n.author));
         if(news?.length)shelf.news=news.map(n=>({...n}));
+      }
+      if(!anon&&(!change||change.op==="collection"||change.op==="collect"||change.op==="opinion")){
+        const edit=change;
+        const replica=await this.deviceSpace(profile,(sync!==undefined||edit)?(s,by)=>{
+          const live=current();
+          if(by!==device)throw Error(closed);
+          if(sync!==undefined){
+            if(sync)enableJournal(s,shelf);
+            else delete s.journalSync;
+          }else if(edit&&s.filmRows){
+            editDeviceJournal(s,by,edit,id=>live.personas.fast.devices.some(d=>d.id===id&&!d.revoked));
+          }
+        }:undefined);
+        current();
+        if(replica.personalJournal)return {...shelf,...replica.personalJournal};
       }
       if(!change)return shelf;
       const next=editShelf(shelf,change);

@@ -430,6 +430,14 @@ def channel_exchange(own,cid):
     see(detail+' [data-film-review="mine"]')
     emit("progress",phase="shared-review",paired=2)
     assert b.panel("return win.document.querySelector(args[0]).textContent",detail+" p")=="Премьера "+cid[-8:]
+    tap('[data-video-tab="Календарь"]')
+    see("[data-calendar]")
+    item='[data-calendar-film="'+cid+'"]'
+    if not shown(item):
+        tap('[data-calendar] [aria-label="Предыдущий месяц"]')
+    tap(item)
+    see(detail+' [data-rate="5"][aria-pressed=true]')
+    emit("progress",phase="calendar",paired=2)
     tap('[data-video-tab="Жанры"]')
     see('[data-genre-collection="science"] '+entry)
     tap(entry+" [data-video-later]")
@@ -557,11 +565,14 @@ def next_episode(own,received):
     # publisher. A third, unseen release shares the genre of the watched one.
     see("[data-history-pick]",100)
     assert not shown('[data-history-pick="'+received+'"]')
+    wait(lambda:b.panel("return Array.from(win.document.querySelectorAll('.vh-strip small')).some(e=>e.textContent==='По вашим оценкам')"),"taste picks",45)
+    emit("progress",phase="rating-picks",paired=2)
     tap(".vc-options summary")
     personal=".vc-options > label:not(.vc-auto) input"
     assert b.panel("return win.document.querySelector(args[0]).parentElement.textContent.includes('Персональные рекомендации')",personal)
     tap(personal)
     wait(lambda:not shown("[data-history-pick]"),"recommendations off",20)
+    assert not b.panel("return Array.from(win.document.querySelectorAll('.vh-strip small')).some(e=>e.textContent==='По вашим оценкам')")
     tap(personal)
     see("[data-history-pick]")
     tap(".vc-options summary")

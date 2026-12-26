@@ -5,6 +5,7 @@ import {createServer,connect,isIPv6} from "node:net";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
 import {channelTargets} from "../ui/altnet-ui/src/core/communities/channelFiles";
+import {jointFilms,jointTitle,jointEntry} from "../ui/altnet-ui/src/core/communities/jointFilms";
 import {dutyPreview} from "../ui/altnet-ui/src/core/communities/server";
 import {ticket} from "../ui/altnet-ui/src/core/communities/management";
 import {previewGroup} from "../ui/altnet-ui/src/core/communities/preview";
@@ -833,7 +834,8 @@ async function serverStage(stage){
     for(const j of [1,2]){
       const b=snapshotFor(room(),me(j));
       assert(!JSON.stringify(b).includes("Причина для владельца")&&!JSON.stringify(b).includes(me(3-j).id));
-      packets[j]=await seal(j,b);s=activate(s,me(j),b);
+      packets[j]=await seal(j,b);
+      if(b.chat!==undefined)s=activate(s,me(j),b);
     }
     await persist();return true;
   };
@@ -858,6 +860,40 @@ async function serverStage(stage){
     for(const id of [1,channel])configure({type:"event",channel:id,request:{type:"schedule",event:{
       kind:1,start:Date.now()+3600000,duration:90,title:id===1?"Фестиваль":"Закрытая премьера",detail:"Показ"}}});
     return send();
+  }
+  if(stage==="jointCreate"){
+    change({op:"post",channel:1,text:jointTitle("Наш кинозал")});
+    return send();
+  }
+  if(stage==="jointCollect"){
+    await collect(1);await collect(2);
+    const [list]=jointFilms(room().posts,1);
+    assert.deepEqual(list.items.map(x=>x.author),["Орбита1","Орбита2"]);
+    return send();
+  }
+  if(stage==="jointRemove"){
+    change({op:"erase",id:jointFilms(room().posts,1)[0].items[0].id});
+    change({op:"grant",peer:me(2),role:"removed"});
+    return send();
+  }
+  if(stage==="jointAdd"||stage==="jointRead"||stage==="jointFinal"){
+    const b=await open(0,await wire("B"+i));
+    s=await receiveBoard(s,profile,{...peers[i].person,deviceId:me(i).device,primary:true,contacts:[peers[0].person]},root(),b);
+    const [list]=jointFilms(board().posts,1);
+    if(stage==="jointFinal"&&i===2){
+      assert.equal(board().role,"removed");assert(!list);
+      assert.throws(()=>proposal(undefined,jointTitle("Отозвано")));
+    }else{
+      assert.equal(list.name,"Наш кинозал");
+      if(stage==="jointAdd"){
+        s=activate(s,root(),{kind:"chat",tag:key,seq:Date.now(),epoch:b.epoch,entries:[]});
+        const cid=i===1?"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq":"bafyreidgayitfnn2mz3nyq3euzukpnwffojsol5imbpkjguiprx5ah3eqe";
+        proposal(undefined,jointEntry(list.id,{source:String(i).repeat(64),cid,title:"Премьера "+i}));
+        return flush();
+      }
+      assert.deepEqual(list.items.map(x=>x.film.title),stage==="jointFinal"?["Премьера 2"]:["Премьера 1","Премьера 2"]);
+    }
+    await persist();return true;
   }
   if(stage==="votes"){
     await collect(1);await collect(2);

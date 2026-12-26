@@ -405,6 +405,44 @@ await testPages(async({p,url,click,btn,width})=>{
   await tab("Премьеры");
   await p.waitForFunction(()=>document.querySelectorAll("[data-premiere]").length===5);
   const planned=await p.evaluate(()=>window.planned);
+  await tab("Календарь");
+  const calendar=p.locator("[data-calendar]");
+  await calendar.getByLabel("Следующий месяц").click();
+  await calendar.getByLabel("Предыдущий месяц").click();
+  await calendar.locator("[data-next-premiere]").click();
+  await calendar.evaluate(el=>el.scrollIntoView({block:"start"}));
+  await screenshot("calendar");
+  await calendar.locator('[data-calendar-film="'+planned+'"]').click();
+  await bill.locator(".vc-bill").getByText("Трейлер").waitFor();
+  assert.equal(await bill.locator("[data-video-open]").count(),0);
+  await click("К календарю",bill);
+  await calendar.locator('[data-day][aria-pressed=true]').waitFor();
+  await p.evaluate(async()=>{
+    const {accountService:a}=await import("/src/core/identity/accountService.ts");
+    const {announcement}=await import("/src/core/communities/directory.ts");
+    const item=announcement({tag:"c123456789012389",movie:true,cid:window.planned,name:"Полярный круг",topic:"e"});
+    await a.rename("anon",{name:"Север",callsign:"Север",showcase:{glyph:"wave",palette:"frost",bio:"",items:[item]}});
+  });
+  await tab("Вместе");
+  const joint=p.locator("[data-joint]");
+  await joint.getByLabel("Канал подборки").selectOption({label:"Полярный круг / #Общий"});
+  await joint.getByLabel("Новая совместная подборка").fill("Космос по пятницам");
+  await joint.locator("[data-create-joint]").click();
+  await joint.locator("[data-joint-list]").waitFor();
+  for(let i=1;i<=2;i++){
+    await joint.getByLabel("Фильм для канала").selectOption({index:1});
+    await joint.locator("[data-joint-add]").click();
+    await joint.locator("[data-joint-item]").nth(i-1).waitFor();
+  }
+  await joint.evaluate(el=>el.scrollIntoView({block:"start"}));
+  await screenshot("joint");
+  await joint.locator("[data-joint-remove]").last().click();
+  await click("Подтвердить удаление",joint);
+  await joint.locator("[data-joint-item]").nth(1).waitFor({state:"detached"});
+  await joint.locator("[data-joint-item] .vh-open").click();
+  await click("К подборкам",bill);
+  await joint.locator("[data-joint-item]").waitFor();
+  await tab("Премьеры");
   await p.locator('[data-premiere="'+planned+'"]').click();
   await bill.locator(".vc-bill").getByText("Трейлер").waitFor();
   assert.equal(await bill.locator("[data-video-open]").count(),0);
@@ -635,6 +673,10 @@ await testPages(async({p,url,click,btn,width})=>{
   if(!await p.locator("[data-space-switch]").isChecked())await p.locator("[data-space-switch]").click();
   await consent.click();
   await p.locator("[data-video-sync]:checked").waitFor();
+  const lists=p.locator("[data-journal-sync]");
+  assert.equal(await lists.isChecked(),false);
+  await lists.click();
+  await p.locator("[data-journal-sync]:checked").waitFor();
   const second=await p.evaluate(async()=>{
     const {makeMovie}=await import("/src/core/sites/movieLibrary.ts");
     const {mergeVolumes}=await import("/src/core/sites/film.ts");
@@ -682,6 +724,10 @@ await testPages(async({p,url,click,btn,width})=>{
         s.enabled=s.videoSync=true;
         captureCinema(s,by,{op:"watch",clip:{cid:second,title:"Путь к морю",duration:180,kind:"film",at:47}});
       });
+      await b.setJournalSync(main.id,true);
+      const film={cid:second,title:"Путь к морю",source:"a".repeat(64)};
+      await b.movieShelf("fast",main.id,{op:"collection",name:"Кино в дорогу",first:film});
+      await b.movieShelf("fast",main.id,{op:"opinion",film,value:{stars:5,text:"Только на планшете",spoiler:false}});
       return b.getSnapshot().profiles.fast.deviceId;
     },{main,second});
     const hello=await p.evaluate(async id=>(await import("/src/core/identity/accountService.ts")).accountService.prepareOwnDevicePacket("fast",id),sender);
@@ -718,6 +764,12 @@ await testPages(async({p,url,click,btn,width})=>{
       return (await window.linked.deviceSpace("fast")).remote.find(r=>r.cid===cid)?.at;
     },{id:main.deviceId,back,cid:second});
     assert.ok(position>47&&position<60);
+    await tab("Коллекции");
+    await p.locator("[data-collection]").filter({hasText:"Кино в дорогу"}).click();
+    const card=p.locator("[data-personal-film]");
+    await card.filter({hasText:"Путь к морю"}).waitFor();
+    assert.match(await card.textContent(),/★ 5/);
+    assert.doesNotMatch(await card.textContent(),/Только на планшете/);
   }finally{await peer.close();}
   assert.deepEqual(external,[]);
 });
