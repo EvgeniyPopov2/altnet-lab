@@ -93,6 +93,7 @@ await testPages(async({p,url,click,btn,width})=>{
         const {publishVideo}=await import("/src/core/communities/videoEditions.ts");
         const {encodeArt}=await import("/src/core/communities/videoArtwork.ts");
         // Two separate aspect ratios and off-centre subjects expose cropping and transposition.
+        const {encodeCinema}=await import("/src/core/communities/cinemaArt.ts");
         const dusk=(width,height,sun)=>{
           const pixels=new Uint8ClampedArray(width*height*4);
           for(let x=0;x<width;x++)for(let y=0;y<height;y++){
@@ -108,9 +109,9 @@ await testPages(async({p,url,click,btn,width})=>{
             else if(sun<.6)rgb=[rgb[0],rgb[1]*1.5,rgb[2]*.7];
             pixels.set([...rgb,255],4*(y*width+x));
           }
-          return encodeArt(pixels,width===200);
+          return width===256||width===80?encodeCinema(pixels,width===80):encodeArt(pixels,width===200);
         };
-        const covers=[.35,.55,.24,.73].map(sun=>dusk(128,72,sun));
+        const covers=[.35,.55,.24,.73].map((sun,i)=>i===3?dusk(256,144,sun):dusk(128,72,sun));
         const planned=await makeMovie("Новая орбита",[file],()=>{},new AbortController().signal);
         window.planned=planned.root;
         await publishVideo(publisher,"anon",{op:"video",alias:"Орбита",cid:planned.root,issued:0,video:{
@@ -121,6 +122,7 @@ await testPages(async({p,url,click,btn,width})=>{
           sessionStorage.setItem("testPreview",cid);
           await publishVideo(publisher,"anon",{op:"video",alias:"Орбита",cid,issued:0,video:{
             title,description:"Космическая экспедиция",genre:"science",short:false,cover:covers[i],trailer:plan.root,
+            cast:["Кира Северина","Марк Летний"],...(i===3?{stills:[dusk(80,48,.25),dusk(80,48,.59)]}:{}),
             episode:{name:"Маяк",season:1+(i>>1),number:1+i%2}}},[]);
         }
         for(let i=0;i<5;i++){
@@ -194,6 +196,10 @@ await testPages(async({p,url,click,btn,width})=>{
     return rect.bottom<=innerHeight&&rect.top>=0&&button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
   }));
   await screenshot("home");
+  await home.locator("[data-feature-info]").click();
+  await p.locator("[data-film-page] [data-film-seasons]").waitFor();
+  await click("К каталогу",p.locator("[data-film-page]"));
+  await home.waitFor();
   await tab("Каналы");
 
   await p.locator("[data-video-channel]").filter({hasText:"Орбита"}).click();
@@ -228,11 +234,48 @@ await testPages(async({p,url,click,btn,width})=>{
   await screenshot("genres");
   await tab("Премьеры");
   const premiere=await p.evaluate(()=>sessionStorage.getItem("testPreview"));
-  await p.locator('[data-premiere="'+premiere+'"]').click();
+  const show=p.locator('[data-premiere="'+premiere+'"]');
+  const requests=await p.evaluate(()=>JSON.stringify(window.stats));
+  if(width===1440){
+    await p.emulateMedia({reducedMotion:"no-preference"});
+    await show.hover();
+    const firstStill=show.locator("[data-hover-frame='0'] canvas[width='80']");
+    await firstStill.waitFor();
+    await screenshot("hover");
+    await show.locator("[data-hover-frame='1'] canvas[width='80']").waitFor();
+    await p.mouse.move(1,1);
+    await show.locator("[data-hover-frame]").waitFor({state:"detached"});
+    // Вернуться Tab с соседней кнопки и прервать показ переводом фокуса.
+    await show.focus();
+    await p.keyboard.press("Tab");
+    await p.keyboard.press("Shift+Tab");
+    assert.equal(await show.evaluate(el=>el.matches(":focus-visible")),true);
+    await firstStill.waitFor();
+    await p.keyboard.press("Tab");
+    await show.locator("[data-hover-frame]").waitFor({state:"detached"});
+    await p.emulateMedia({reducedMotion:"reduce"});
+    await show.hover();
+    await p.waitForTimeout(600);
+    assert.equal(await show.locator("[data-hover-frame]").count(),0);
+    await p.emulateMedia({reducedMotion:"no-preference"});
+  }
+  assert.equal(await p.evaluate(()=>JSON.stringify(window.stats)),requests);
+  await show.click();
   const bill=p.locator("[data-premiere-page]");
   await bill.locator(".vc-bill time").waitFor();
-  await bill.locator("canvas[width='128']").first().waitFor();
+  await bill.locator(".vc-bill canvas[width='256']").first().waitFor();
+  await bill.locator("[data-film-credits]").getByText("Кира Северина").waitFor();
+  await p.waitForFunction(()=>{const el=document.querySelector("[data-film-page] .vc-bill .vc-preview");
+    const box=el?.getBoundingClientRect();return !!box&&box.top>=0&&box.bottom<innerHeight;});
   await screenshot("premiere");
+  await bill.getByRole("button",{name:"Следующий кадр"}).click();
+  await bill.locator('[data-film-image="1"] canvas[width="80"]').waitFor();
+  await bill.getByRole("button",{name:"Обложка",exact:true}).click();
+  await bill.getByLabel("Выбрать сезон").selectOption("1");
+  await bill.locator("[data-film-episode]").first().click();
+  await bill.locator(".vc-bill strong").filter({hasText:"Старт"}).waitFor();
+  await click("Назад",bill);
+  await bill.locator(".vc-bill strong").filter({hasText:"Отклик"}).waitFor();
   await click("К премьерам",bill);
   assert.equal(await p.locator("[data-premiere]").count(),5);
   const planned=await p.evaluate(()=>window.planned);
@@ -246,6 +289,14 @@ await testPages(async({p,url,click,btn,width})=>{
   assert.equal(await bill.locator("[data-video-open]").count(),0);
   await bill.locator("[data-video-open]").waitFor();
   assert.ok(await p.evaluate(()=>Date.now())>=due);
+  const related=bill.locator("[data-similar-film]");
+  assert.equal(await related.count(),1);
+  await related.first().scrollIntoViewIfNeeded();
+  await screenshot("related");
+  await related.first().click();
+  await bill.getByLabel("Выбрать сезон").waitFor();
+  await click("Назад",bill);
+  await bill.locator(".vc-bill h1").filter({hasText:"Новая орбита"}).waitFor();
   await tab("Фильмы");
   await p.getByLabel("Жанр видео").selectOption("drama");
   assert.equal(await p.locator("[data-video-entry]").count(),1);
@@ -386,7 +437,10 @@ await testPages(async({p,url,click,btn,width})=>{
   });
   await publisher.getByLabel("Обложка выпуска").setInputFiles({name:"poster.png",mimeType:"image/png",buffer:Buffer.from(poster,"base64")});
   await btn("Убрать обложку",publisher).waitFor();
-  await publisher.locator("canvas[width='128']").waitFor();
+  await publisher.locator("canvas[width='256']").waitFor();
+  await publisher.locator("[data-film-cast]").fill("Север, север");
+  assert.ok(await publisher.locator("[data-video-submit]").isDisabled());
+  await publisher.locator("[data-film-cast]").fill("Елена Маякова, Егор Зарин");
   const schedule=publisher.locator('[type="datetime-local"]');
   await schedule.fill("2099-12-30T12:15");
   await publisher.locator("[data-video-submit]:disabled").waitFor();

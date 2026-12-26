@@ -1,6 +1,7 @@
-import {artSize,encodeArt} from "./videoArtwork";
+import {encodeCinema,frameSize} from "./cinemaArt";
+import {artSize} from "./videoArtwork";
 
-export type FrameChoice={cover:string;at:number};
+export type FrameChoice={cover:string;at:number;still?:string};
 type Sample=FrameChoice&{score:number;signature:Uint8Array};
 const [w,h]=artSize(false);
 const tile=8;
@@ -32,10 +33,10 @@ export function assessFrame(pixels:Uint8ClampedArray){
     Math.min(detail/n,18)+Math.min(centre/n,9)*2-Math.abs(125-mean)*.14-22*(dark+light)/n;
   return {score,signature:Uint8Array.from(sums,v=>Math.round(v/(tile*tile)))};
 }
-export function bestFrames(samples:Sample[]):FrameChoice[]{
+export function bestFrames(samples:Sample[],distance=6):FrameChoice[]{
   const picks:Sample[]=[];
   for(const sample of [...samples].sort((a,b)=>b.score-a.score)){
-    const similar=picks.some(p=>p.signature.reduce((sum,c,i)=>sum+Math.abs(c-sample.signature[i]),0)<p.signature.length*6);
+    const similar=picks.some(p=>p.signature.reduce((sum,c,i)=>sum+Math.abs(c-sample.signature[i]),0)<p.signature.length*distance);
     if(!similar)picks.push(sample);
     if(picks.length===3)break;
   }
@@ -71,7 +72,13 @@ export async function filmFrames(clean:File,duration:number,signal:AbortSignal){
   canvas.width=w;canvas.height=h;
   const ctx=canvas.getContext("2d",{willReadFrequently:true});
   if(!ctx)return [];
-  const url=URL.createObjectURL(clean),samples:Sample[]=[];
+  const samples:Sample[]=[];
+  const pictures=new Map<number,Uint8ClampedArray>();
+  const [fw,fh]=frameSize();
+  const full=document.createElement("canvas");
+  full.width=fw;full.height=fh;
+  const fullCtx=full.getContext("2d",{willReadFrequently:true});
+  const url=URL.createObjectURL(clean);
   const deadline=performance.now()+8000;
   try{
     await until(video,"loadedmetadata",()=>{video.src=url;},signal,3000);
@@ -87,11 +94,26 @@ export async function filmFrames(clean:File,duration:number,signal:AbortSignal){
       ctx.drawImage(video,(video.videoWidth-sw)/2,(video.videoHeight-sh)/2,sw,sh,0,0,w,h);
       const data=ctx.getImageData(0,0,w,h).data;
       const rank=assessFrame(data);
-      if(rank)samples.push({...rank,cover:encodeArt(data),at});
+      if(rank&&fullCtx){
+        fullCtx.imageSmoothingQuality="high";
+        fullCtx.drawImage(video,(video.videoWidth-sw)/2,(video.videoHeight-sh)/2,sw,sh,0,0,fw,fh);
+        pictures.set(at,fullCtx.getImageData(0,0,fw,fh).data);
+        samples.push({...rank,cover:"",at});
+      }
     }
   }catch{signal.throwIfAborted();}
   finally{
     video.removeAttribute("src");video.load();URL.revokeObjectURL(url);
   }
-  return bestFrames(samples);
+  const selected=bestFrames(samples);
+  const chosen=selected.length>1?selected:bestFrames(samples,1);
+  const [pw,ph]=frameSize(true);
+  canvas.width=pw;canvas.height=ph;
+  return chosen.map(({at})=>{
+    signal.throwIfAborted();
+    const pixels=pictures.get(at)!;
+    fullCtx!.putImageData(new ImageData(new Uint8ClampedArray(pixels),fw,fh),0,0);
+    ctx.drawImage(full,(fw-pw*fh/ph)/2,0,pw*fh/ph,fh,0,0,pw,ph);
+    return {at,cover:encodeCinema(pixels),still:encodeCinema(ctx.getImageData(0,0,pw,ph).data,true)};
+  });
 }

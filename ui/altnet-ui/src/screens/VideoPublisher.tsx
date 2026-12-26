@@ -7,17 +7,24 @@ import type {Clip,Shelf} from "../core/sites/movieShelf";
 import {parseSiteRoot} from "../core/sites/siteCid";
 import {videoGenres} from "../core/communities/waveList";
 import type {FrameChoice} from "../core/communities/videoFrames";
+import {frameSize,readCinema} from "../core/communities/cinemaArt";
 import {drawArt} from "../core/communities/videoArtwork";
 import MovieCover from "./MovieCover";
 
 type Props={profile:Profile;owner:ProfileView;view:NetworkView;data:Shelf};
 export function VideoPoster({cover,cid,wide=false}:{cover?:string;cid:string;wide?:boolean}){
-  const [posterWidth,posterHeight]=dimensions(wide,cover);
+  const [posterWidth,posterHeight]=cover?.startsWith("p3.")?frameSize(true):dimensions(wide,cover);
   const ref=useRef<HTMLCanvasElement>(null);
   useEffect(()=>{
     if(!cover||!ref.current)return;
-    const raw=posterPixels(cover,wide),ctx=ref.current.getContext("2d")!;
+    const ctx=ref.current.getContext("2d")!;
     const img=ctx.createImageData(posterWidth,posterHeight);
+    if(cover.startsWith("b3.")||cover.startsWith("p3.")){
+      readCinema(cover,cover.startsWith("p3."),img.data);
+      ctx.putImageData(img,0,0);
+      return;
+    }
+    const raw=posterPixels(cover,wide);
     if(cover.startsWith("b2."))drawArt(img.data,raw,wide);
     else for(let i=0;i<posterWidth*posterHeight;i++){
       const colour=(raw[48+(i>>1)]>>((i&1)*4))&15;
@@ -44,7 +51,14 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
     return ms?new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16):"";
   });
   const [genre,choose]=useState(old?.video.genre??"");
+  const [credits,setCredits]=useState(old?.video.cast?.join(", ")??"");
+  const cast=credits.split(",").map(s=>s.trim()).filter(Boolean);
+  const badCast=cast.length>12||cast.join(", ").length>200||cast.some(s=>s.length>48)||
+    new Set(cast.map(s=>s.normalize("NFC").toLocaleLowerCase("ru"))).size!==cast.length;
+  const [sendFrames,allow]=useState(!!old?.video.stills?.length);
   const [cover,paint]=useState(old?old.video.cover:frames?.[0]?.cover);
+  const stills=old?.video.stills??[...new Set((frames??[]).filter(f=>f.cover!==cover)
+    .sort((a,b)=>a.at-b.at).flatMap(f=>f.still?[f.still]:[]))].slice(0,2);
   const [trailer,pick]=useState(old?.video.trailer??"");
   const ep=old?.video.episode;
   const [episodic,toggle]=useState(!!ep),[series,setSeries]=useState(ep?.name??"");
@@ -55,7 +69,7 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
   const badTrailer=!!trailer.trim()&&(!sample||sample===clip.cid);
   const scheduled=date?new Date(date).getTime():0;
   const badDate=!!date&&(!Number.isFinite(scheduled)||scheduled<=0||scheduled>Date.now()+(renew?30:3)*86400000);
-  const valid=!badDate&&!!alias.trim()&&!!title.trim()&&!badTrailer&&(!episodic||!!series.trim()&&
+  const valid=!badCast&&!badDate&&!!alias.trim()&&!!title.trim()&&!badTrailer&&(!episodic||!!series.trim()&&
     Number.isInteger(+season)&&+season>0&&+season<=99&&Number.isInteger(+number)&&+number>0&&+number<=999);
   const choices=[...new Map([...data.history,...data.saved].filter(i=>i.kind!=="music"&&i.cid!==clip.cid).map(c=>[c.cid,c])).values()];
   async function poster(file:File){
@@ -70,6 +84,8 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
     wait(true);tell("");
     const video:VideoDetails|null=withdraw?null:{
       title:title.trim(),description:description.trim(),genre,short:clip.kind==="short",
+      ...(cast.length?{cast}:{}),
+      ...(cover&&sendFrames&&stills.length?{stills}:{}),
       ...(date?{premiere:scheduled}:{}),
       ...(sample?{trailer:sample}:{}),...(cover?{cover}:{}),
       ...(episodic?{episode:{name:series.trim(),season:+season,number:+number}}:{})
@@ -95,6 +111,8 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
         <label>Название выпуска<input maxLength={80} value={title} onChange={e=>rename(e.target.value)}/></label>
         <label>Описание<textarea data-video-description rows={3} maxLength={360} placeholder="О чём эта история?" value={description}
           onChange={e=>describe(e.target.value.replace(/[\r\n]+/g," "))}/></label>
+        <label>В ролях<input data-film-cast maxLength={200} autoComplete="off" placeholder="Имена через запятую" value={credits} onChange={e=>setCredits(e.target.value)}/></label>
+        {badCast&&<small role="alert">Укажите до 12 разных имён по 48 символов, всего до 200 символов.</small>}
         <label>Жанр<select value={genre} onChange={e=>choose(e.target.value)}><option value="">Не указан</option>
           {Object.entries(videoGenres).map(([id,t])=><option key={id} value={id}>{t}</option>)}</select></label>
         <label className="vc-check"><input type="checkbox" checked={episodic} onChange={e=>toggle(e.target.checked)}/>Эпизод сериала</label>
@@ -113,13 +131,18 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
             <VideoPoster cid={clip.cid} cover={frame}/>
             <span>{i===0?"Выбор AltNet · ":""}{Math.floor(at/60)}:{String(Math.floor(at)%60).padStart(2,"0")}</span>
           </button>)}</div>
-          <small>Проверьте, что в кадре нет личных данных. Только выбранное изображение попадёт в подписанный выпуск.</small>
+          <small>Проверьте, что в кадре нет личных данных. Другие кадры можно отдельно разрешить для превью.</small>
         </div>}
         <label><span><ImagePlus size={16}/> Обложка · 16∶9</span>
           <input type="file" accept="image/png,image/jpeg" aria-label="Обложка выпуска" onChange={e=>{
             const file=e.target.files?.[0];e.target.value="";if(file)void poster(file);
           }}/></label>
         {cover&&<button className="vh-action" onClick={()=>paint(undefined)}>Убрать обложку</button>}
+        {!!cover&&!!stills.length&&<div className="vc-stills">
+          <label className="vc-check"><input type="checkbox" data-allow-stills checked={sendFrames} onChange={()=>allow(!sendFrames)}/>Показывать превью при наведении</label>
+          <div>{stills.map(still=><VideoPoster key={still} cid={clip.cid} cover={still}/>)}</div>
+          <small>Эти кадры будут доступны вместе с обложкой, если вы включите превью.</small>
+        </div>}
         <label>Трейлер в AltNet<input placeholder="CID или ipfs://…" autoComplete="off" spellCheck={false} value={trailer} maxLength={160} onChange={e=>pick(e.target.value)}/></label>
         {!!choices.length&&<select aria-label="Трейлер из видеотеки" value={choices.some(v=>v.cid===sample)?sample:""} onChange={e=>pick(e.target.value)}>
           <option value="">Из истории и сохранённых</option>{choices.map(v=><option key={v.cid} value={v.cid}>{v.title}</option>)}</select>}
@@ -129,7 +152,7 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
     <label className="vc-date">Премьера по местному времени<input disabled={busy} type="datetime-local" value={date} onChange={e=>setDate(e.target.value)}/></label>
     {badDate&&<small role="alert">Выберите дату в пределах {renew?"30 дней":"трёх дней или разрешите продление до 30 дней"}.</small>}
     <p>Без даты выпуск доступен сразу. Выберите дату в пределах {renew?"30 дней":"3 дней"}. Афиша и CID появятся сразу. До премьеры плеер предложит только трейлер, но по CID запись можно открыть раньше.</p>
-    <p>Выпуск и ссылка на трейлер открыты для сети на 3 дня. Псевдоним, обложка и описание будут видны за пределами контактов. Подпись общая с каталогом и комментариями этого профиля. У участников могут остаться копии.</p>
+    <p>Выпуск и ссылка на трейлер открыты для сети на 3 дня. Псевдоним, обложка, превью, имена актёров и описание будут видны за пределами контактов. Подпись общая с каталогом и комментариями этого профиля. У участников могут остаться копии.</p>
     <label className="vc-check"><input type="checkbox" checked={renew} onChange={e=>extend(e.target.checked)}/>Разрешить продление до 30 дней при открытом профиле</label>
     <div className="vh-row">
       <button className="vh-action vh-primary" data-video-submit disabled={busy||!valid||remove} onClick={()=>void submit(false)}>{old?"Сохранить выпуск":"Опубликовать выпуск"}</button>

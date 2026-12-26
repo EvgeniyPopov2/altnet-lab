@@ -155,3 +155,26 @@ export function episodeRun(rows:VideoRow[],start:VideoRow,now:number):QueueClip[
   }
   return result.map(item=>({...item,episodeRun:true}));
 }
+
+const folded=(s:string)=>s.normalize("NFC").toLocaleLowerCase("ru");
+export function relatedFilms(rows:VideoRow[],current:VideoRow,now:number){
+  const cast=new Set(current.edition?.video.cast?.map(folded));
+  const ranked=rows.flatMap(row=>{
+    if(row.clip.cid===current.clip.cid||releaseAt(row)>now||row.kind!==current.kind)return [];
+    if(current.episode&&row.episode&&row.source===current.source&&folded(row.episode.name)===folded(current.episode.name))return [];
+    const actor=row.edition?.video.cast?.find(s=>cast.has(folded(s)));
+    const genre=!!current.genre&&row.genre===current.genre;
+    const topic=!!current.topic&&row.topic===current.topic;
+    if(!actor&&!genre&&!topic)return [];
+    return [{row,rank:(genre?3:0)+(actor?4:0)+Number(topic),
+      reason:actor?"В ролях · "+actor:genre?"Тот же жанр":"Общая тема"}];
+  }).sort((a,b)=>b.rank-a.rank||releaseAt(b.row)-releaseAt(a.row)||videoKey(a.row).localeCompare(videoKey(b.row)));
+  const seen=new Set<string>(),series=new Set<string>();
+  return ranked.filter(({row})=>{
+    if(seen.has(row.clip.cid))return false;
+    const name=row.episode&&row.source+":"+folded(row.episode.name);
+    if(name&&series.has(name))return false;
+    if(name)series.add(name);
+    seen.add(row.clip.cid);return true;
+  }).slice(0,6);
+}

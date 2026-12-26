@@ -178,6 +178,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   const hints=useHints();
   const [localSlot,setLocalSlot]=useState<HTMLDivElement|null>(null);
   const initialTab=music?"Музыка":destination==="Музыка"?undefined:destination;
+  const [catalogVisit,revisit]=useState(0);
   const [tab,setTab]=useState<Tab>(initialTab??"Для вас");
   const [queue,setQueue]=useState<{items:QueueClip[];index:number}>();
   const [repeat,loop]=useState(false);
@@ -289,7 +290,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     setQueue(undefined);load(false);play(undefined);copy(undefined);fail(message);
   }
   function show(next:Tab,id="",serverTag=""){
-    setTab(next);select(id);filter(serverTag);search("");more(24);setPanel(undefined);
+    revisit(n=>n+1);setTab(next);select(id);filter(serverTag);search("");more(24);setPanel(undefined);
     top.current?.scrollIntoView({block:"start"});
   }
   function playList(items:QueueClip[],index:number,keep=false){
@@ -458,7 +459,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
     {!home&&extras}
     {catalogue&&(tab!=="Для вас"||catalogue.videos.length||data.interests?.hidden.length)?
-      <SocialScope {...social}><VideoCatalogue extras={home?extras:null} autoNext={data.autoNext??(profile==="fast")} key={tab+channel} {...catalogue} tab={tab} query={q} own={owner.id} id={channel}
+      <SocialScope {...social}><VideoCatalogue extras={home?extras:null} autoNext={data.autoNext??(profile==="fast")} key={tab+channel+":"+catalogVisit} {...catalogue} tab={tab} query={q} own={owner.id} id={channel}
         visit={id=>show("Каналы",id)} data={data} change={change} play={playList} download={download} save={save}/></SocialScope>:
     tab==="Мои выпуски"?<MyVideos profile={profile} owner={owner} view={directoryState.view} data={data} query={q}
       open={cid=>void open(cid)} download={download}/>:

@@ -5,12 +5,13 @@ import type {ReputationEntry} from "../identity/reputation";
 import {parseSiteRoot} from "../sites/siteCid";
 import type {Index,PublicSource} from "./catalogue";
 import {videoGenres} from "./waveList";
+import {encodeCinema,frameSize,readCinema} from "./cinemaArt";
 import {artSize,encodeArt} from "./videoArtwork";
 
 export const posterWidth=48,posterHeight=27,libraryCapacity=48;
 const type="altnet-channel-video-v1+jws",day=86400000,ttl=3*day;
 export type Episode={name:string;season:number;number:number};
-export type VideoDetails={premiere?:number;title:string;description:string;genre:string;short:boolean;trailer?:string;cover?:string;episode?:Episode};
+export type VideoDetails={cast?:string[];stills?:string[];premiere?:number;title:string;description:string;genre:string;short:boolean;trailer?:string;cover?:string;episode?:Episode};
 export type Edition={cid:string;issued:number;alias:string;video:VideoDetails};
 export type ChannelArt={bio:string;banner?:string;featured?:string};
 type ArtAction={op:"branding";issued:number;alias:string;art:ChannelArt|null;renew?:boolean};
@@ -20,9 +21,10 @@ export type VideoRecord={token:string;body:Signed;via:string;key:string;id:strin
 export type VideoArchive={films?:VideoRecord[]};
 export type LibraryView={brand?:{alias:string;issued:number;art:ChannelArt|null;renewUntil?:number};channel?:PublicSource;withdrawn?:Record<string,number>;library?:Array<Edition&{renewUntil?:number}>};
 
-export function dimensions(wide=false,cover?:string){if(cover?.startsWith("b2."))return artSize(wide);return wide?[80,16]:[posterWidth,posterHeight];}
+export function dimensions(wide=false,cover?:string){if(!wide&&cover?.startsWith("b3."))return frameSize();if(cover?.startsWith("b2."))return artSize(wide);return wide?[80,16]:[posterWidth,posterHeight];}
 export function posterPixels(cover:string,wide=false){
   requireValue(typeof cover==="string");
+  if(!wide&&cover.startsWith("b3."))return readCinema(cover);
   const block=cover.startsWith("b2.");
   const [width,height]=dimensions(wide,cover);
   if(block)cover=cover.slice(3);
@@ -38,14 +40,15 @@ export async function makePoster(file:File,wide=false){
   const image=await createImageBitmap(clean.file);
   try{
     const canvas=document.createElement("canvas");
-    [canvas.width,canvas.height]=artSize(wide);
+    [canvas.width,canvas.height]=wide?artSize(true):frameSize();
     const ctx=canvas.getContext("2d")!;
     ctx.fillStyle="#151922";ctx.fillRect(0,0,canvas.width,canvas.height);
     const scale=Math.min(image.width/canvas.width,image.height/canvas.height);
     const w=canvas.width*scale,h=canvas.height*scale;
     ctx.imageSmoothingQuality="high";
     ctx.drawImage(image,(image.width-w)/2,(image.height-h)/2,w,h,0,0,canvas.width,canvas.height);
-    return encodeArt(ctx.getImageData(0,0,canvas.width,canvas.height).data,wide);
+    const rgba=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+    return wide?encodeArt(rgba,true):encodeCinema(rgba);
   }finally{image.close();}
 }
 function text(value:unknown,limit:number){
@@ -59,13 +62,26 @@ function root(value:unknown){
 }
 export function readVideo(raw:unknown,cid:string):VideoDetails{
   requireValue(record(raw));
-  fields(raw,["title","description","genre","short",...["episode","cover","trailer","premiere"].filter(k=>Object.hasOwn(raw,k))]);
+  fields(raw,["title","description","genre","short",...["episode","cover","trailer","premiere","cast","stills"].filter(k=>Object.hasOwn(raw,k))]);
   const {title,description,genre,short,cover,trailer,episode}=raw;
   requireValue(typeof short==="boolean"&&typeof genre==="string"&&(!genre||Object.hasOwn(videoGenres,genre)));
   const video:VideoDetails={title:text(title,80),description:description===""?"":text(description,360),genre,short};
   if(raw.premiere!==undefined){
     requireValue(typeof raw.premiere==="number"&&Number.isSafeInteger(raw.premiere)&&raw.premiere>0&&raw.premiere<8640000000000000);
     video.premiere=raw.premiere;
+  }
+  if(raw.cast!==undefined){
+    requireValue(Array.isArray(raw.cast)&&raw.cast.length>0&&raw.cast.length<=12);
+    const names=raw.cast.map(name=>text(name,48));
+    requireValue(names.join(", ").length<=200&&names.every(name=>!name.includes(","))&&
+      new Set(names.map(name=>name.normalize("NFC").toLocaleLowerCase("ru"))).size===names.length,"Проверьте список актёров.");
+    video.cast=names;
+  }
+  if(raw.stills!==undefined){
+    requireValue(typeof cover==="string"&&Array.isArray(raw.stills)&&raw.stills.length>0&&raw.stills.length<=2&&new Set(raw.stills).size===raw.stills.length);
+    video.stills=raw.stills.map(frame=>{
+      requireValue(typeof frame==="string");readCinema(frame,true);return frame;
+    });
   }
   if(cover!==undefined){
     requireValue(typeof cover==="string");posterPixels(cover);video.cover=cover;

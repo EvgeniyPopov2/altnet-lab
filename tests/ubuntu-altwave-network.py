@@ -309,8 +309,13 @@ def channel_exchange(own,cid):
     put(form+" [data-video-alias]","Канал "+node)
     put(form+" [data-video-description]","Премьера "+own[-8:])
     put(form+" fieldset select","science")
+    put(form+" [data-film-cast]","Ирина Лесная, Артём Север")
+    see(form+" [data-allow-stills]")
+    assert not b.panel("return win.document.querySelector(args[0]).checked",form+" [data-allow-stills]")
+    tap(form+" [data-allow-stills]")
+    see(form+" [data-allow-stills]:checked")
     see(form+' [data-frame-choice="0"][aria-pressed="true"]')
-    assert b.panel("return win.document.querySelector(args[0]).width",form+" canvas.vc-poster")==128
+    assert b.panel("return win.document.querySelector(args[0]).width",form+" canvas.vc-poster")==256
     emit("progress",phase="automatic-poster",paired=0)
     tap(form+" [data-video-submit]:enabled")
     see(form+" [role=status]")
@@ -374,12 +379,18 @@ def channel_exchange(own,cid):
     assert b.panel("return win.document.querySelector(args[0]).textContent",entry+" .vc-synopsis")=="Премьера "+cid[-8:]
     delay=round((time.monotonic()-since)*1000)
     see(entry+" canvas.vc-poster")
-    assert b.panel("return win.document.querySelector(args[0]).width",entry+" canvas.vc-poster")==128
+    assert b.panel("return win.document.querySelector(args[0]).width",entry+" canvas.vc-poster")==256
     tap('[data-video-tab="Премьеры"]')
     tap('[data-premiere="'+cid+'"]')
     detail='[data-premiere-page="'+cid+'"]'
     see(detail+' time')
     see(detail+' [data-video-open]')
+    see(detail+' [data-film-credits]')
+    assert b.panel("return Array.from(win.document.querySelectorAll(args[0]),n=>n.textContent)",detail+" [data-film-credits] bdi")==["Ирина Лесная","Артём Север"]
+    tap(detail+' button[aria-label="Следующий кадр"]')
+    see(detail+' [data-film-image="1"] canvas[width="80"]')
+    tap(detail+' button[aria-label="Обложка"]')
+    see(detail+' [data-film-image="0"] canvas[width="256"]')
     assert b.panel("return win.document.querySelector(args[0]).textContent",detail+" p")=="Премьера "+cid[-8:]
     tap('[data-video-tab="Жанры"]')
     see('[data-genre-collection="science"] '+entry)
@@ -405,7 +416,7 @@ def channel_exchange(own,cid):
     tap('.vc-sections button:first-child')
     see(entry)
     emit("progress",phase="channel-received",paired=len(peers),banner=True,poster=True,featured=True,later=True,
-         premiere=True,genre=True,feed=True,coverWidth=128,bannerWidth=200)
+         premiere=True,genre=True,feed=True,coverWidth=256,bannerWidth=200)
     tap('[data-video-tab="Для вас"]')
     see('[data-cinema-home]')
     hero='[data-cinema-home="'+cid+'"]'
@@ -502,6 +513,13 @@ def next_episode(own,received):
     tap(personal)
     see("[data-history-pick]")
     tap(".vc-options summary")
+    tap('[data-film-info="'+received+'"]')
+    see('[data-film-page="'+received+'"] [data-similar-film]')
+    tap('[data-similar-film]')
+    see('[data-film-page]:not([data-film-page="'+received+'"])')
+    tap(".cf-film > .vc-name")
+    see('[data-film-page="'+received+'"]')
+    tap(".cf-film > .vc-name")
     name="Экспедиция "+node
     for i,cid in enumerate([received,own],1):
         if shown("[data-video-close]"):
@@ -524,6 +542,13 @@ def next_episode(own,received):
     see(entry)
     see('[data-video-series] [data-video-open="'+own+'"]')
     assert b.panel("return win.document.querySelectorAll(args[0]).length===1",entry)
+    tap('[data-video-series] [data-film-info="'+received+'"]')
+    see('[data-film-seasons] [data-film-episode="'+own+'"]')
+    tap('[data-film-episode="'+own+'"]')
+    see('[data-film-page="'+own+'"]')
+    tap(".cf-film > .vc-name")
+    tap(".cf-film > .vc-name")
+    see(entry)
     auto=".vc-auto input"
     see(auto)
     assert b.panel("return win.document.querySelector(args[0]).checked",auto)==(profile=="fast")
@@ -550,7 +575,7 @@ def next_episode(own,received):
           Number(d?.querySelector('[data-playing-height]')?.dataset.playingHeight)===180;
     """,second),"second moving",35)
     tap("[data-video-close]")
-    emit("nextEpisode",automatic=True,cinemaHome=True,historyToggle=True,automaticPoster=True,elapsedMs=round((time.monotonic()-start)*1000),height=180)
+    emit("nextEpisode",automatic=True,cinemaHome=True,coverWidth=256,cast=True,preview=True,seriesPage=True,similar=True,historyToggle=True,automaticPoster=True,elapsedMs=round((time.monotonic()-start)*1000),height=180)
 
 
 def download(cid):

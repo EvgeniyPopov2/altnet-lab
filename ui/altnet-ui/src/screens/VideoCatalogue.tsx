@@ -6,6 +6,7 @@ import {videoGenres} from "../core/communities/waveList";
 import type {Change,Clip,Shelf} from "../core/sites/movieShelf";
 import {AuthorButton,Discussion,Permissions} from "./Social";
 import {VideoPoster} from "./VideoPublisher";
+import {FilmPage,HoverPoster} from "./FilmPage";
 import {CinemaHome} from "./CinemaHome";
 import "./videoCatalogue.css";
 
@@ -20,7 +21,8 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
   const [order,sortBy]=useState("recent");
   const channel=authors.get(id),series=tab==="Сериалы",directory=tab==="Каналы"&&!id,subs=tab==="Подписки";
   const premieres=tab==="Премьеры",collections=tab==="Жанры";
-  const [detail,show]=useState(""),[unread,onlyNew]=useState(false),[source,focus]=useState("");
+  const [detailQuery,rememberQuery]=useState(query);
+  const [trail,show]=useState<string[]>([]),[unread,onlyNew]=useState(false),[source,focus]=useState("");
   const [now,tick]=useState(()=>Date.now());
   const nextDate=Math.min(...videos.map(releaseAt).filter(at=>at>now));
   useEffect(()=>{
@@ -45,7 +47,8 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
   });
   const rows=subs?feedRows(unique,data,unread,source):unique;
   if(premieres)rows.sort((a,b)=>releaseAt(b)-releaseAt(a));
-  const selectedPremiere=premieres||subs?rows.find(r=>r.edition&&videoKey(r)===detail):undefined;
+  if(detailQuery!==query){rememberQuery(query);show([]);}
+  const selectedPremiere=trail.length?videos.find(r=>videoKey(r)===trail.at(-1)):undefined;
   const releases=rows.filter(v=>releaseAt(v)<=now),soon=rows.filter(v=>releaseAt(v)>now).reverse();
   const genreRows=new Map<string,VideoRow[]>();
   if(collections)for(const row of rows){
@@ -75,8 +78,12 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
     return ms?<time dateTime={new Date(ms).toISOString()}>{ms>now?"Скоро · ":""}{new Date(ms).toLocaleString("ru-RU",{day:"numeric",month:"long",year:"numeric",hour:"2-digit",minute:"2-digit"})}</time>:null;
   }
   function openPremiere(key:string){
-    show(key);
-    requestAnimationFrame(()=>document.querySelector<HTMLElement>("[data-premiere-page], [data-premiere-catalogue]")?.focus());
+    show(list=>key?[...list,key].slice(-24):list.slice(0,-1));
+    requestAnimationFrame(()=>{
+      const view=document.querySelector<HTMLElement>(".vh-page [data-premiere-page], .vh-page [data-premiere-catalogue]");
+      view?.focus({preventScroll:true});
+      view?.scrollIntoView({block:"start"});
+    });
   }
   function card(row:VideoRow){
     const c=row.clip,v=row.edition?.video;
@@ -85,7 +92,7 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
     return <article key={videoKey(row)} data-video-entry={c.cid}>
       {(subs||premieres)&&when(row)}
       <button className="vh-open" data-video-open={upcoming?undefined:c.cid} onClick={()=>upcoming?openPremiere(videoKey(row)):playOne(row)}>
-        <span className="vh-cover"><VideoPoster cid={c.cid} cover={v?.cover}/><span>{upcoming?"Скоро · ":<Play size={14} fill="currentColor"/>}
+        <span className="vh-cover"><HoverPoster row={row}/><span>{upcoming?"Скоро · ":<Play size={14} fill="currentColor"/>}
           {row.episode?"Сезон "+row.episode.season+" · Серия "+row.episode.number:genres[row.genre??""]??(row.kind==="short"?"Клип":"Фильм")}</span>
           {!!row.progress&&<progress value={row.progress} max={1} aria-label="Просмотрено"/>}</span>
         <b dir="auto">{series?row.episode?.title:row.label}</b>
@@ -94,7 +101,8 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
       {preview&&<button className="vc-trailer" onClick={()=>play([{cid:preview,title:"Трейлер · "+v?.title,kind:"short",
         network:true,sourceId:row.source,previewOf:c.cid,edition:row.edition?.issued}],0)}><Play size={14} fill="currentColor"/>Трейлер</button>}
       <div className="vh-row">{!id&&!series&&author(row)}{fresh.has(row.source+":"+c.cid)&&<strong className="vc-new">Новое</strong>}
-        {subs&&v&&<button className="vc-name" data-feed-premiere onClick={()=>openPremiere(videoKey(row))}>О выпуске</button>}
+        <button className="vc-name" data-feed-premiere={subs&&!!v||undefined} data-film-info={c.cid} onClick={()=>openPremiere(videoKey(row))}>
+          {subs?"О выпуске":row.episode?"О сериале":row.kind==="short"?"О клипе":"О фильме"}</button>
         {row.tag&&<small>#{row.tag}</small>}<small>{row.reason}</small></div>
       <div className="vh-row">{save(c)}{!upcoming&&download([row.item])}
         <button className="vh-action" title="Скрыть из рекомендаций" aria-label={"Скрыть "+row.label} onClick={()=>change({op:"hide",id:c.cid})}><EyeOff size={16}/></button></div>
@@ -104,7 +112,7 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
   function poster(row:VideoRow){
     return <article key={videoKey(row)} className="vc-show">
       <button data-premiere={row.clip.cid} onClick={()=>openPremiere(videoKey(row))}>
-        <div className="vc-preview"><VideoPoster cid={row.clip.cid} cover={row.edition?.video.cover}/>
+        <div className="vc-preview"><HoverPoster row={row}/>
           <bdi>{genres[row.genre??""]??"Премьера"}</bdi></div>
         {when(row)}<strong dir="auto">{row.label}</strong>
       </button>{author(row)}
@@ -113,29 +121,25 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
   const autoplay=<label className="vc-auto"><input type="checkbox" checked={autoNext} onChange={e=>change({op:"autoNext",value:e.target.checked})}/>
     Автовоспроизведение следующей серии</label>;
   if(selectedPremiere){
-    const row=selectedPremiere,v=row.edition!.video,upcoming=releaseAt(row)>now;
-    return <section className="vc" data-premiere-page={row.clip.cid} tabIndex={-1}>
-      <button className="vc-name" onClick={()=>openPremiere("")}><ArrowLeft size={16}/>{subs?"К подпискам":"К премьерам"}</button>
-      <div className="vc-focus vc-bill">
-        <div className="vc-preview"><VideoPoster cid={row.clip.cid} cover={v.cover}/></div>
-        <div><small>{upcoming?"СКОРО":"ВЫШЛО"} · {genres[row.genre??""]??"Видео"}</small>
-          <h2 dir="auto">{row.label}</h2>{when(row)}{author(row)}
-          <p dir="auto">{v.description}</p>
-          <div className="vh-row">
-            {!upcoming&&<button className="vh-action vh-primary" data-video-open={row.clip.cid} onClick={()=>playOne(row)}><Play size={16}/>Смотреть</button>}
-            {v.trailer&&!hidden.includes(v.trailer)&&<button className="vh-action" onClick={()=>play([{cid:v.trailer!,title:"Трейлер · "+v.title,
-              kind:"short",network:true,sourceId:row.source,previewOf:row.clip.cid,edition:row.edition!.issued}],0)}>Трейлер</button>}
-            {save(row.clip)}{!upcoming&&download([row.item])}
-          </div>{row.episode&&autoplay}
-        </div>
-      </div>
+    const row=selectedPremiere,v=row.edition?.video,upcoming=releaseAt(row)>now;
+    const backLabel=trail.length>1?"Назад":subs?"К подпискам":premieres?"К премьерам":id?"К каналу":"К каталогу";
+    return <FilmPage key={videoKey(row)+":"+row.edition?.issued} row={row} rows={videos} now={now}
+      backLabel={backLabel} back={()=>openPremiere("")} open={r=>openPremiere(videoKey(r))}
+      by={<>{when(row)}{author(row)}</>} play={playOne} actions={<>
+        <div className="vh-row">
+          {!upcoming&&<button className="vh-action vh-primary" data-video-open={row.clip.cid} onClick={()=>playOne(row)}><Play size={16}/>Смотреть</button>}
+          {v?.trailer&&!hidden.includes(v.trailer)&&<button className="vh-action" onClick={()=>play([{cid:v.trailer!,title:"Трейлер · "+v.title,
+            kind:"short",network:true,sourceId:row.source,previewOf:row.clip.cid,edition:row.edition!.issued}],0)}>Трейлер</button>}
+          {save(row.clip)}{!upcoming&&download([row.item])}
+        </div>{row.episode&&autoplay}
+      </>}>
       <Discussion cid={row.clip.cid}/>
-      {rows.some(r=>r!==row&&r.edition)&&<><h2>{subs?"Ещё из подписок":"Ещё в афише"}</h2><div className="vh-grid">{rows.filter(r=>r!==row&&r.edition).slice(0,4).map(poster)}</div></>}
-    </section>;
+      {(premieres||subs)&&rows.some(r=>videoKey(r)!==videoKey(row)&&r.edition)&&<><h2>{subs?"Ещё из подписок":"Ещё в афише"}</h2><div className="vh-grid">{rows.filter(r=>videoKey(r)!==videoKey(row)&&r.edition).slice(0,4).map(poster)}</div></>}
+    </FilmPage>;
   }
-  return <section className="vc" aria-label="Видеокаталог" data-premiere-catalogue={premieres||subs||undefined} tabIndex={premieres||subs?-1:undefined}>
+  return <section className="vc" aria-label="Видеокаталог" data-premiere-catalogue tabIndex={-1}>
     {tab==="Для вас"&&!query&&!genre&&!id&&<CinemaHome rows={rows} data={data} visit={visit} change={change}
-      play={playOne} name={key=>authors.get(key)?.name??"Канал"} preview={row=>{
+      info={row=>openPremiere(videoKey(row))} play={playOne} name={key=>authors.get(key)?.name??"Канал"} preview={row=>{
         const v=row.edition?.video;
         if(v?.trailer&&!hidden.includes(v.trailer))play([{cid:v.trailer,title:"Трейлер · "+v.title,
           kind:"short",network:true,sourceId:row.source,previewOf:row.clip.cid,edition:row.edition!.issued}],0);

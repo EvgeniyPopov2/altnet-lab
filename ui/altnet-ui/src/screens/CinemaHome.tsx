@@ -3,11 +3,12 @@ import {ArrowLeft,ArrowRight,Check,Clock3,Film,Play,Radio} from "lucide-react";
 import {highlights,videoKey,type VideoRow} from "../core/communities/videoCatalogue";
 import {videoGenres} from "../core/communities/waveList";
 import type {Change,Shelf} from "../core/sites/movieShelf";
+import {HoverPoster} from "./FilmPage";
 import {VideoPoster} from "./VideoPublisher";
 import "./cinemaHome.css";
 
 type Props={rows:VideoRow[];data:Shelf;change:(action:Change)=>void;visit:(id:string)=>void;
-  play:(row:VideoRow)=>void;preview:(row:VideoRow)=>void;name:(id:string)=>string};
+  info:(row:VideoRow)=>void;play:(row:VideoRow)=>void;preview:(row:VideoRow)=>void;name:(id:string)=>string};
 const genres:Record<string,string>=videoGenres;
 function title(row:VideoRow){
   return row.episode?.name??row.edition?.video.title??row.label;
@@ -17,7 +18,7 @@ function reason(row:VideoRow){
   if(row.reason==="Знакомый канал")return "Вы смотрели этот канал";
   return row.reason;
 }
-export function CinemaHome({rows,data,change,visit,play,preview,name}:Props){
+export function CinemaHome({rows,data,change,visit,play,preview,name,info}:Props){
   const [picked,select]=useState("");
   const pool=highlights(rows,data);
   if(!pool.length)return null;
@@ -45,6 +46,7 @@ export function CinemaHome({rows,data,change,visit,play,preview,name}:Props){
         <div className="vh-show-buttons">
           <button type="button" className="vh-play-feature" data-feature-play onClick={()=>play(lead)}>
             <Play size={16} fill="currentColor"/>{lead.progress?"Продолжить":"Смотреть"}</button>
+          <button type="button" data-feature-info onClick={()=>info(lead)}>{ep?"О сериале":lead.kind==="short"?"О клипе":"О фильме"}</button>
           {v?.trailer&&!data.interests?.hidden.includes(v.trailer)&&
             <button type="button" onClick={()=>preview(lead)}>Трейлер</button>}
           <button type="button" aria-pressed={later} data-feature-later disabled={!later&&(data.later?.length??0)>=200}
@@ -64,7 +66,7 @@ export function CinemaHome({rows,data,change,visit,play,preview,name}:Props){
       {pool.map(row=><button type="button" key={videoKey(row)} data-feature-choice={row.clip.cid}
         data-history-pick={personal&&row.fromHistory?row.clip.cid:undefined} aria-pressed={row===lead}
         onClick={()=>select(videoKey(row))}>
-        <div><VideoPoster cid={row.clip.cid} cover={row.edition?.video.cover}/>
+        <div><HoverPoster row={row}/>
           {!!row.progress&&<progress value={row.progress} max={1} aria-label="Просмотрено"/>}</div>
         <strong dir="auto">{title(row)}</strong>
         <small dir="auto">{row.episode?"С"+row.episode.season+" · "+row.episode.number+" — "+row.episode.title:name(row.source)}</small>
@@ -75,7 +77,7 @@ export function CinemaHome({rows,data,change,visit,play,preview,name}:Props){
       <h2>{hasHistory?"Ещё по вашим интересам":"На основе истории"}</h2>
       <div className="vh-strip">
         {picks.map(row=><button type="button" key={videoKey(row)} data-history-pick={row.clip.cid} onClick={()=>play(row)}>
-          <div><VideoPoster cid={row.clip.cid} cover={row.edition?.video.cover}/></div>
+          <div><HoverPoster row={row}/></div>
           <strong dir="auto">{row.label}</strong><small>{row.reason}</small>
         </button>)}
       </div>

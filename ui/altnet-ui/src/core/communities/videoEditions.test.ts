@@ -7,7 +7,8 @@ import {visibleRoots} from "./discussion";
 import {fixture,tag} from "./groupFixture";
 import {playable,type QueueClip} from "./travel";
 import {artSize,drawArt,encodeArt} from "./videoArtwork";
-import {episodeRun,feedRows,releaseAt,forViewer,highlights,seriesGroups,videoCatalogue} from "./videoCatalogue";
+import {encodeCinema} from "./cinemaArt";
+import {relatedFilms,episodeRun,feedRows,releaseAt,forViewer,highlights,seriesGroups,videoCatalogue} from "./videoCatalogue";
 import {posterPixels,publishVideo,readVideo,type VideoAction} from "./videoEditions";
 import {editShelf,emptyShelf,readShelf,videoSelection} from "../sites/movieShelf";
 
@@ -207,6 +208,37 @@ describe("Библиотека автора",()=>{
 });
 
 describe("Киноафиша",()=>{
+  it("доставляет постер, кадры и актёров с подписью через два перехода",async()=>{
+    const {a,b,c}=pair(),cmd=await release(0);
+    const frame=(tone:number)=>encodeCinema(new Uint8ClampedArray(80*48*4).fill(tone),true);
+    const video={...cmd.video!,cover:encodeCinema(new Uint8ClampedArray(256*144*4).fill(160)),
+      description:"Л".repeat(360),stills:[frame(30),frame(100)],cast:["Вера Летова","Даниил Берег"]};
+    for(const extra of [{cast:["Лиа","лиа"]},{cast:["Х".repeat(49)]},{cast:["https://example.invalid"]},
+      {cast:["Вера, Ольга"]},{cast:[]},{stills:[frame(15),frame(15)]},{stills:[frame(10),frame(20),frame(30)]},
+      {stills:["https://example.invalid"]},{stills:[video.cover]},{cover:undefined}]){
+      expect(()=>readVideo({...video,...extra},cmd.cid)).toThrow();
+    }
+    await publishVideo(a,"anon",{...cmd,video},[],now);
+    expect(a.films![0].token.length).toBeLessThanOrEqual(11200);
+    await transmit(a,b);await transmit(b,c,2);
+    const received=(await networkView(c,[])).sources[0].films![0].video;
+    expect(received).toMatchObject(video);
+  });
+  it("не включает другие серии того же сериала, повторы CID и будущие выпуски в похожие",async()=>{
+    const {a}=pair();
+    for(let i=0;i<5;i++){
+      const cmd=await release(i);
+      if(i>=2)delete cmd.video!.episode;
+      if(i===4)cmd.video!.premiere=now+day;
+      if(i===0||i===3)cmd.video!.cast=["Мария Озёрная"];
+      await publishVideo(a,"anon",cmd,[],now+i);
+    }
+    const {videos}=videoCatalogue((await fixture()).view(0),emptyShelf(),[],[(await networkView(a,[])).channel!]);
+    const lead=videos.find(r=>r.episode?.number===1)!;
+    const result=relatedFilms([...videos,...videos],lead,now+100);
+    expect(result.map(r=>r.row.clip.cid)).toEqual([await root(3),await root(2)]);
+    expect(result[0].reason).toContain("Мария Озёрная");
+  });
   it.each([false,true])("чёткая миниатюра, без внешнего источника и байтов сверх лимита, баннер %s",wide=>{
     const [w,h]=artSize(wide),data=new Uint8ClampedArray(w*h*4);
     for(let i=0;i<w*h;i++)data.set([(i%w)*255/w,Math.floor(i/w)*255/h,i%w+12,255],i*4);
