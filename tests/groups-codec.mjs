@@ -861,6 +861,83 @@ async function serverStage(stage){
       kind:1,start:Date.now()+3600000,duration:90,title:id===1?"Фестиваль":"Закрытая премьера",detail:"Показ"}}});
     return send();
   }
+  if(stage.startsWith("show")){
+    const films=[
+      {title:"Маяк",cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq"},
+      {title:"Север",cid:"bafyreidgayitfnn2mz3nyq3euzukpnwffojsol5imbpkjguiprx5ah3eqe"}
+    ];
+    const plan=()=>room().server.events.find(e=>e.title==="Орбита");
+    if(stage==="showCreate"){
+      const event={title:"Орбита",kind:1,start:Date.now()+(profile==="anon"?60000:30000),duration:80,detail:"По приглашению"};
+      const invited=room().members.map(g=>g.epoch);
+      configure({type:"plan",channel:1,event,films,invited});
+      configure({type:"plan",channel:1,event:{...event,title:"Только для второго"},films,invited:[invited[0]]});
+      assert(!JSON.stringify(snapshotFor(room(),me(2))).includes("Только для второго"));
+      return send();
+    }
+    if(stage==="showCount"){
+      await collect(1);await collect(2);
+      const e=plan();
+      assert.equal(e.guests.length,3);assert.deepEqual(e.programme.ballots,[0,2,2]);
+      assert.throws(()=>change({op:"screen",channel:1,cid:films[1].cid,planned:{id:e.id,version:e.version}}));
+      return send();
+    }
+    if(stage==="showStart"){
+      const e=plan(),planned={id:e.id,version:e.version};
+      const gap=e.start-Date.now();
+      assert(gap<62000);
+      if(gap>0)await new Promise(r=>setTimeout(r,gap+40));
+      assert.throws(()=>configure({type:"event",channel:1,request:{...planned,type:"cinemaVote",choice:1}}));
+      assert.throws(()=>change({op:"screen",channel:1,cid:films[0].cid,planned}));
+      change({op:"screen",channel:1,cid:films[1].cid,planned});
+      assert.equal(room().cinema.session,plan().programme.started);
+      change({op:"clock",session:room().cinema.session,clock:{ms:16200,rate:1,running:true}});
+      return send();
+    }
+    if(stage==="showEnd"){
+      change({op:"finish",session:room().cinema.session});
+      const e=plan();
+      assert.throws(()=>change({op:"screen",channel:1,cid:films[1].cid,planned:{id:e.id,version:e.version}}));
+      change({op:"grant",peer:me(2),role:"removed"});
+      return send();
+    }
+    const b=await open(0,await wire("B"+i));
+    s=await receiveBoard(s,profile,{...peers[i].person,deviceId:me(i).device,primary:true,contacts:[peers[0].person]},root(),b);
+    if(stage==="showWarm"){
+      s=activate(s,root(),{kind:"chat",tag:key,seq:Date.now(),epoch:b.epoch,entries:[]});
+      return true;
+    }
+    if(stage==="showFinal"){
+      assert(!board().cinema);
+      if(i===2){assert.equal(board().role,"removed");assert(!board().portal);}
+      return true;
+    }
+    const e=board().portal.events.find(e=>e.title==="Орбита");
+    assert.equal(!!board().portal.events.find(e=>e.title==="Только для второго"),i===1);
+    assert(e.programme&&!('invited' in e.programme)&&!('ballots' in e.programme));
+    if(stage==="showVote"){
+      assert(!e.going);
+      const ref={id:e.id,version:e.version};
+      proposal({...ref,type:"rsvp",going:true});
+      proposal({...ref,type:"cinemaVote",choice:2});
+      return flush();
+    }
+    assert(e.going&&e.count===3&&e.programme.mine===2);
+    assert.deepEqual(e.programme.votes,[0,2]);
+    if(stage==="showVerify"){
+      for(const dt of [-15000,0]){
+        const at=new Date(e.start+dt);
+        assert(reminders(board(),1,defaults,"",at).some(v=>v.id===e.id));
+        assert(!reminders(board(),1,{...defaults,reminder:0},"",at).length);
+      }
+    }else{
+      assert.equal(stage,"showWatch");
+      const x=board().cinema;
+      assert(x.running&&x.audience.closed&&x.ms===16200&&x.session===e.programme.started);
+      assert.equal(x.cid,films[1].cid);assert.equal(e.programme.winner,1);
+    }
+    await persist();return true;
+  }
   if(stage==="jointCreate"){
     change({op:"post",channel:1,text:jointTitle("Наш кинозал")});
     return send();

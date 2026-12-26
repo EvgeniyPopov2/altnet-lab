@@ -201,3 +201,35 @@
 @media(max-width:850px) and (orientation:portrait){
   .an-theatre.an-wide:has(.hall-panel:not([hidden])){padding-right:6px}
 }
+
+/* Персональная афиша кинозала */
+.show-agenda,.show-ticket,.show-setup,.show-setup label{display:grid;min-width:0;gap:10px}
+.show-setup{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+.show-setup label{color:var(--an-muted);font-size:13px;gap:5px}
+.show-setup input{box-sizing:border-box;width:100%;font:inherit}
+.show-ticket{
+  padding:clamp(12px,2vw,20px);color:var(--an-ink);overflow-wrap:anywhere;border-radius:16px;
+  background:linear-gradient(130deg,var(--an-soft),var(--an-panel) 65%);border:1px solid var(--an-line)
+}
+.show-ticket header,.show-ticket header span,.show-ticket time,.show-ticket footer,.show-choice{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap
+}
+.show-agenda .show-ticket header{justify-content:space-between;font-size:13px;font-weight:600;color:var(--an-accent)}
+.show-ticket h3,.show-ticket p{margin:0}
+.show-ticket h3{font-size:clamp(18px,2vw,22px);line-height:1.2}
+.show-ticket small,.show-ticket summary,.show-ticket p{font-size:13px;color:var(--an-muted);line-height:1.45}
+.show-ticket summary{cursor:pointer;width:fit-content;padding:4px 0}
+.show-ticket summary:hover,.show-ticket summary:focus-visible{color:var(--an-ink)}
+.show-ticket code{display:block;font-size:12px;overflow-wrap:anywhere}
+.show-choice{
+  box-sizing:border-box;position:relative;isolation:isolate;overflow:hidden;flex-wrap:nowrap;min-height:44px;
+  border-radius:11px;width:100%;text-align:left;padding:9px 13px;color:inherit;background:var(--an-bg);border:1px solid var(--an-line)
+}
+.show-choice span{flex:1;min-width:0}
+.show-choice i{position:absolute;inset:0 auto 0 0;background:var(--an-accent);opacity:.11;z-index:-1}
+@media (prefers-reduced-motion:no-preference){.show-choice i{transition:width .25s ease}}
+.show-choice[aria-pressed=true],.show-choice[data-winner=true],button.show-choice:hover,.show-ticket .cm-btn[aria-pressed=true]{
+  color:var(--an-accent);border-color:var(--an-accent)
+}
+.show-ticket footer{padding-top:10px;border-top:1px dashed var(--an-line)}
+.show-ticket footer details{margin-left:auto}

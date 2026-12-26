@@ -54,7 +54,7 @@ def rendezvous(stack, connections, homes, port):
     return hosts
 
 
-def main(out, anon=False, travel=False):
+def main(out, anon=False, travel=False, sessions=False):
     manifest = json.loads((out/"manifest.json").read_text())
     report = out/("cinema-tor.json" if anon else "cinema-ygg.json")
     assert __debug__ and not report.exists()
@@ -158,8 +158,24 @@ def main(out, anon=False, travel=False):
             assert both("read") == [{"broadcast": "Северный эфир"}]*2
             assert host.call("stop")
             assert both("read") == [{"ended": True}]*2
+        if sessions:
+            assert host.call("schedule")
+            assert both("pick") == [True, True]
+            print("Two votes delivered, awaiting scheduled start", flush=True)
+            assert host.call("launch") == decoded
+            assert all(x["closed"] and not x["playing"] for x in both("read"))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                joining = pool.submit(both, "join")
+                while not wait([joining], timeout=18).done:
+                    assert host.call("clock", clock=dict(ms=0, running=False, rate=1))
+                assert joining.result() == [decoded, decoded]
+            assert host.call("clock", clock=dict(ms=500, running=True, rate=1))
+            assert all(x["running"] and x["playing"] and x["ms"] == 500 for x in both("read"))
+            assert host.call("stop")
+            assert both("read") == [{"ended": True}]*2
+            print("Scheduled film decoded on three clients, play and stop confirmed", flush=True)
         retries = both("retries")
-    result = dict(hostTicks=ticks, retries=retries, testBundle=hashes[0], audience=3, votes=2, separatePermissions=True, excludedUninvited=True, reactions=2,
+    result = dict(scheduled=sessions, hostTicks=ticks, retries=retries, testBundle=hashes[0], audience=3, votes=2, separatePermissions=True, excludedUninvited=True, reactions=2,
                   package=manifest["package"], transport="Tor / temporary authorized onions" if anon else "Yggdrasil / test sockets", nodes=3,
                   video=decoded, samples=samples, rejectedTamper=True, rejectedReplay=True,
                   rejectedWrongProfile=True, stopped=True)
@@ -171,5 +187,5 @@ def main(out, anon=False, travel=False):
 
 
 if __name__ == "__main__":
-    assert set(sys.argv[2:]) <= {"--tor", "--travel"}
-    main(Path(sys.argv[1]).resolve(), "--tor" in sys.argv[2:], "--travel" in sys.argv[2:])
+    assert set(sys.argv[2:]) <= {"--tor", "--travel", "--sessions"}
+    main(Path(sys.argv[1]).resolve(), "--tor" in sys.argv[2:], "--travel" in sys.argv[2:], "--sessions" in sys.argv[2:])

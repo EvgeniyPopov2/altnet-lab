@@ -10,6 +10,7 @@ import {SocialScope,Discussion} from "./Social";
 import {releaseAt,videoCatalogue,seriesTitle,episodeName} from "../core/communities/videoCatalogue";
 import type {FrameChoice} from "../core/communities/videoFrames";
 import {MyVideos,PublishVideo,VideoPoster} from "./VideoPublisher";
+import {showtimes} from "../core/communities/travel";
 import {VideoCatalogue} from "./VideoCatalogue";
 import {OfflineVideo} from "./OfflineVideo";
 import {playOffline} from "../core/sites/offlineMusic";
@@ -46,7 +47,7 @@ import {playable,type QueueClip} from "../core/communities/travel";
 import {news,station} from "../core/communities/subscriptions";
 import {useDiscovery} from "../core/communities/useDiscovery";
 import type {TravelControls} from "./Travel";
-type Props={music?:boolean;travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
+type Props={music?:boolean;travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string,channel?:number)=>void; openProfile:()=>void};
 const musicTabs=["Музыка","Офлайн","Плейлисты","Каналы","Сохранённые","История"] as const;
 const tabs=["Для вас","Коллекции","Вместе","Календарь","Новые серии","Премьеры","Жанры","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Посмотреть позже","Сохранённые","История"] as const;
 type Tab=typeof tabs[number]|typeof musicTabs[number];
@@ -214,7 +215,9 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   const [clock,tick]=useState(()=>Date.now());
   const now=Math.max(clock,Date.now());
   const premieres=catalog?.videos.map(releaseAt).filter(at=>at>now)??[];
-  const nextDate=Math.min(...premieres);
+  const shows=hub?.ready&&!hub.channels.error&&tab==="Календарь"?
+    showtimes(owner,profile,hub.rows,hub.channels.state,marks,now,shelf?.interests?.hidden).filter(s=>s.invitation):[];
+  const nextDate=Math.min(...premieres,...shows.map(s=>s.start+s.invitation!.duration*60000));
   useEffect(()=>{
     if(!Number.isFinite(nextDate))return;
     const timer=setTimeout(()=>tick(Date.now()),Math.max(1,Math.min(nextDate-Date.now(),86400000)));
@@ -359,7 +362,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
           if(screen?.session!==join||!live(screen)){fail("Время сеанса истекло.");return;}
           room={...r,session:join};
         }else{
-          const {state}=await accountService.rooms(profile,owner.id,{op:"edit",tag:r.tag,edit:{op:"screen",cid,channel:r.channel,party:r.party}});
+          const {state}=await accountService.rooms(profile,owner.id,{op:"edit",tag:r.tag,edit:{op:"screen",cid,channel:r.channel,party:r.party,planned:r.planned}});
           const started=hosted(state,r.tag).cinema;
           if(!started||started.cid!==cid)throw Error();
           room={...r,session:started.session};
@@ -472,7 +475,9 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
     {!home&&extras}
     {catalogue&&(tab!=="Для вас"||catalogue.videos.length||data.interests?.hidden.length)?
-      <SocialScope {...social}><VideoCatalogue now={now} hub={hub} access={{active:visible&&!playing&&!loading,profile,
+      <SocialScope {...social}><VideoCatalogue now={now} hub={hub} openHall={back}
+        shows={shows}
+        access={{active:visible&&!playing&&!loading,profile,
         allowed:(row,poster)=>recheck(row.item)&&(!poster||!data.interests?.hidden.includes(poster)&&!marks.some(m=>m.id===poster&&m.mark!=="trusted")),
         stream:async(cid,signal)=>library.hasVideo(cid)?
           playOfflineVideo(await accountService.offlineMusic(profile,owner.id,"video"),cid,signal):watchMovie(cid,profile,signal)

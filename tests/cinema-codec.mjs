@@ -10,7 +10,7 @@ import {createAccount,lockAccount,roomExchange} from "../ui/altnet-ui/src/core/i
 import {filmIndex} from "../ui/altnet-ui/src/core/sites/ipfsSitePackage";
 import {verifyFilmLink,volumeBlocks} from "../ui/altnet-ui/src/core/sites/film";
 import {live,position} from "../ui/altnet-ui/src/core/communities/cinema";
-import {receiveBatch,emptyRooms,applyEdit,activate,hosted,mergeLetter,snapshotFor,readyPacket,streamFor,checkedStore} from "../ui/altnet-ui/src/core/communities/rooms";
+import {enqueueText,receiveBatch,emptyRooms,applyEdit,activate,hosted,mergeLetter,snapshotFor,readyPacket,streamFor,checkedStore} from "../ui/altnet-ui/src/core/communities/rooms";
 import {summarizeReputation,summarizeRatings} from "../ui/altnet-ui/src/core/identity/reputationSummary";
 import {invitation,renameAccount,signReputationStatement} from "../ui/altnet-ui/src/core/identity/account";
 import {inspectInvitation} from "../ui/altnet-ui/src/core/identity/accountRoster";
@@ -349,6 +349,28 @@ async function step(q){
       assert.deepEqual(current().audience.counts,[2,0]);
       return send();
     }
+    if(q.op==="schedule"){
+      const room=hosted(state,tag);
+      const event={kind:1,title:"Кино на орбите",detail:"",start:Date.now()+(profile==="anon"?60000:25000),duration:15};
+      edit({op:"server",version:room.seq,change:{type:"plan",channel:1,event,invited:room.members.map(g=>g.epoch),
+        films:[{title:"Другой фильм",cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq"},{title:"Выбранный фильм",cid:pack.cid}]}});
+      return send();
+    }
+    if(q.op==="launch"){
+      for(const i of [1,2]){
+        const p=group[i],packet=await roomExchange(session,profile,p.person,p.device,false,responses[i]);
+        assert.equal(packet.entries.length,2);
+        state=receiveBatch(state,owner,peer(p),packet);
+      }
+      const e=hosted(state,tag).server.events[0];
+      assert.deepEqual(e.programme.ballots,[0,2,2]);assert.equal(e.guests.length,3);
+      await new Promise(resolve=>setTimeout(resolve,Math.max(1,e.start-Date.now()+40)));
+      edit({op:"screen",channel:1,planned:{id:e.id,version:e.version},cid:pack.cid});
+      assert(current().audience.closed);
+      const replay=await decode(pack);
+      await send();
+      return replay;
+    }
     if(q.op==="closed"){
       const epoch=hosted(state,tag).members.find(m=>m.id===group[1].person.id).epoch;
       edit({op:"screen",cid:pack.cid,channel:1,party:{closed:true,invited:[epoch],choices:[]}});
@@ -364,6 +386,19 @@ async function step(q){
     }
   }else{
     if(q.op==="catalogue")return catalogue();
+    if(q.op==="pick"){
+      const [p]=group,host=peer(p);
+      await receive(await request("B"));
+      const b=state.inbox[0].packet,e=b.portal.events[0],ref={id:e.id,version:e.version};
+      assert(e.programme&&e.programme.films.length===2&&!b.cinema);
+      state=activate(state,host,{kind:"chat",tag,seq:Date.now(),epoch:b.epoch,entries:[]});
+      for(const action of [{type:"rsvp",going:true},{type:"cinemaVote",choice:2}])
+        state=enqueueText(state,tag,host,1,"",0,undefined,undefined,{...ref,...action});
+      const packet=readyPacket(state,streamFor(state,tag,host,false));
+      const token=await roomExchange(session,profile,p.person,p.device,true,packet);
+      state=activate(state,host,packet);
+      return request("R",token);
+    }
     if(q.op==="respond"){
       const [p]=group,seq=Date.now();
       const packet={kind:"chat",tag,epoch:state.inbox[0].packet.epoch,seq,entries:[],
@@ -385,6 +420,11 @@ async function step(q){
         await assert.rejects(receive(token.slice(0,i)+(token[i]==="a"?"b":"a")+token.slice(i+1)));
         await assert.rejects(roomExchange(session,profile==="fast"?"anon":"fast",group[0].person,group[0].device,false,token));
         previous=token;
+      }
+      const show=state.inbox[0].packet.portal?.events.find(v=>v.programme?.started===film.session);
+      if(show){
+        assert(show.going&&show.programme.mine===2&&show.programme.films[1].cid===film.cid);
+        assert.deepEqual(show.programme.votes,[0,2]);
       }
       const h=film.audience;
       assert(!("invited" in h));

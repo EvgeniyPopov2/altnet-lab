@@ -1,4 +1,4 @@
-import {dutyPreview,initialServer,serverSpam,canMirror,canRequest,checkPortal,checkRequest,checkServer,editServer,portalWrite,reconcileServer,rememberPost,serverEntry,serverView,visible,writes,
+import {reserveShow,dutyPreview,initialServer,serverSpam,canMirror,canRequest,checkPortal,checkRequest,checkServer,editServer,portalWrite,reconcileServer,rememberPost,serverEntry,serverView,visible,writes,
   type Portal,type Server,type ServerEdit,type ServerRequest} from "./server";
 import {ackFor,archiveFields,checkArchive,checkCopies,checkSlice,checkStored,confirmCopy,
   type Archive,type Copy,type Stamp,type Slice,type Stored} from "./groupArchive";
@@ -408,7 +408,14 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
     requireValue(h.channels.some(c=>c.id===action.channel)&&!h.channels.some(c=>c.id!==action.channel&&c.name.toLowerCase()===name.toLowerCase()),"Имя канала занято.");
     next.channels=h.channels.map(c=>c.id===action.channel?{...c,name}:c);
   }else if(action.op==="screen"||action.op==="allow"||action.op==="attend"||action.op==="clock"||action.op==="finish"){
-    if(action.op==="screen"){
+    let screenAction=action;
+    if(action.op==="screen"&&action.planned){
+      requireValue(!action.broadcast&&!action.party);
+      const {server,party}=reserveShow(h,action.planned,action.channel,action.cid,seq);
+      next.server=server;screenAction={...action,party};
+    }
+    if(screenAction.op==="screen"){
+      const action=screenAction;
       const channel=h.channels.find(c=>c.id===action.channel);
       if(action.party?.closed)requireValue(action.party.invited.every(epoch=>h.members.some(g=>g.epoch===epoch&&
         g.chat!==undefined&&channel&&visible(h,g,channel)&&active(owner.contacts.find(p=>p.id===g.id),g)&&
@@ -417,7 +424,7 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
         active(owner.contacts.find(p=>p.id===g.id),g)&&streamFor(state,tag,g,true)?.epoch===g.epoch),
         "Для этого канала нужен участник с автодоставкой.");
     }
-    const cinema=updateScreening(h.cinema,action,seq,Math.min(seq,Date.now()),owner.callsign);
+    const cinema=updateScreening(h.cinema,screenAction,seq,Math.min(seq,Date.now()),owner.callsign);
     if(cinema)next.cinema=cinema;
     else delete next.cinema;
   }else if(action.op==="grant"){

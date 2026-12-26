@@ -1,4 +1,6 @@
 import {boundedText,bytes,fields,requireValue as check} from "../identity/accountCrypto";
+import {checkPlaybill,checkProgramme,leading,playbill,withdraw,type Programme,type Playbill,type Reservation} from "./cinemaPlan";
+import type {Choice} from "./audience";
 import {lease} from "./management";
 import {flood} from "./governance";
 import type {Board,Channel,Entry,Hosted,Role,Peer,Store} from "./rooms";
@@ -18,9 +20,10 @@ type Seat={hits?:number[];epoch:number;roles:number[];until:number;last:{channel
 export type Look={mood:number;tone:number;about:string;rules:string};
 export type EventSpec={title:string;kind:number;start:number;duration:number;detail:string};
 type Scheduled=EventSpec&{id:number;channel:number;version:number;cancelled:boolean};
-type EventRow=Scheduled&{by:number;guests:number[]};
+type EventRow=Scheduled&{by:number;guests:number[];programme?:Programme};
 export type ServerRequest=
   |Patrol
+  |{type:"cinemaVote";id:number;version:number;choice:number}
   |{type:"rsvp";id:number;version:number;going:boolean}
   |{type:"schedule";event:EventSpec}
   |{type:"cancel";id:number;version:number}
@@ -38,9 +41,10 @@ export type ServerChange=
   |{type:"route";route:Route}
   |{type:"restrict";epoch:number;minutes:number;reason:string}
   |{type:"resolve";id:number;erase:boolean}
+  |{type:"plan";channel:number;event:EventSpec;films:Choice[];invited:number[]}
   |{type:"clearEvent";id:number}
   |{type:"revise";id:number;event:EventSpec}
-  |{type:"event";channel:number;request:Extract<ServerRequest,{type:"schedule"|"cancel"|"rsvp"}>};
+  |{type:"event";channel:number;request:Extract<ServerRequest,{type:"schedule"|"cancel"|"rsvp"|"cinemaVote"}>};
 export type ServerEdit={op:"server";version:number;change:ServerChange};
 const actions={defense:"Защита сервера",spam:"Автоматическая пауза",issue:"Ссылка выдана",cancelPass:"Ссылка отозвана",clearEvent:"Удаление события",look:"Оформление",badge:"Роль",order:"Порядок ролей",forget:"Удаление роли",assign:"Назначение ролей",
  category:"Категория",uncategorize:"Удаление категории",route:"Права канала",restrict:"Ограничение",resolve:"Разбор жалобы",
@@ -53,7 +57,7 @@ export type Server={autonomous?:boolean;strict?:boolean;rev:number;look:Look;rol
  events:EventRow[];cases:Case[];audit:Audit[]};
 export type Portal={duty?:Duty;strict?:boolean;rev:number;look:Look;badges:{name:string;tone:number}[];until:number;
  categories:{id:number;name:string}[];routes:{channel:number;category:number;post:boolean;files:boolean;slow:number;next:number}[];
- events:(Scheduled&{count:number;going:boolean;manage:boolean})[];allow:Power[];targets:number[]};
+ events:(Scheduled&{count:number;going:boolean;manage:boolean;programme?:Playbill})[];allow:Power[];targets:number[]};
 export const initialServer=(rev:number):Server=>({rev,look:{mood:0,tone:0,about:"",rules:""},roles:[],seats:[],
  categories:[],routes:[],events:[],cases:[],audit:[]});
 const num=(n:number,min=0,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
@@ -201,7 +205,8 @@ export function serverView(h:Hosted,g:Grant,channels:Channel[],links?:Board["lin
   const sees=(channel:number)=>channels.some(x=>x.id===channel);
   return {...(links&&s.autonomous?{duty:dutyFor(h,g,links)}:{}),strict:!!s.strict,rev:s.rev,look:s.look,badges:badges(s,g).map(({name,tone})=>({name,tone})),until:seat(s,g)?.until??0,
     categories:s.categories.filter(k=>routes.some(r=>r.category===k.id)).map(({id,name})=>({id,name})),routes,allow,
-    events:s.events.filter(e=>sees(e.channel)).map(({by,guests,...x})=>({...x,count:guests.length,
+    events:s.events.filter(e=>sees(e.channel)&&(!e.programme||e.programme.invited.includes(g.epoch)))
+      .map(({by,guests,programme,...x})=>({...x,...(programme?{programme:playbill(programme,g.epoch)}:{}),count:guests.length,
       going:guests.includes(g.epoch),manage:by===g.epoch&&allow.includes("events")})),
     targets:allow.some(k=>k==="erase"||k==="mute")?h.posts.filter(p=>sees(p.channel)).slice(-64)
       .filter(p=>target(h,g,p.id)).map(p=>p.id):[]};
@@ -231,6 +236,9 @@ export function checkRequest(r:ServerRequest){
   }
   if(r.type==="schedule"){fields(r,["type","event"]);fields(r.event,eventKeys);spec(r.event);return;}
   check(num(r.id,1));
+  if(r.type==="cinemaVote"){
+    fields(r,["type","id","version","choice"]);check(num(r.version,1)&&num(r.choice,0,5));return;
+  }
   if(r.type==="rsvp"||r.type==="cancel"){
     fields(r,["type","id","version",...(r.type==="rsvp"?["going"]:[])]);
     check(num(r.version,1)&&(r.type!=="rsvp"||yes(r.going)));return;
@@ -261,7 +269,11 @@ export function checkPortal(b:Board){
   }
   rows(p.events,12);
   for(const e of p.events){
-    fields(e,[...eventKeys,"id","channel","version","cancelled","count","going","manage"]);validateEvent(e,b.channels,b.seq);
+    fields(e,[...eventKeys,"id","channel","version","cancelled","count","going","manage",...("programme" in e?["programme"]:[])]);validateEvent(e,b.channels,b.seq);
+    if("programme" in e){
+      check(e.programme&&e.kind===1&&!e.manage&&e.count<=33&&b.chat!==undefined);
+      checkPlaybill(e.programme,b.seq);
+    }
     check(num(e.count,0,257)&&yes(e.going)&&yes(e.manage));
   }
   check(list(p.targets,64)&&p.targets.every(x=>num(x,1,b.seq)));
@@ -297,7 +309,12 @@ export function checkServer(h:Hosted){
   }
   rows(s.events,12);
   for(const e of s.events){
-    fields(e,[...eventKeys,"id","channel","version","cancelled","by","guests"]);validateEvent(e,h.channels,h.seq);
+    fields(e,[...eventKeys,"id","channel","version","cancelled","by","guests",...("programme" in e?["programme"]:[])]);validateEvent(e,h.channels,h.seq);
+    if("programme" in e){
+      check(e.programme&&e.kind===1&&!e.by);
+      checkProgramme(e.programme,h.seq,n=>eligible(h,e.channel,n),e.cancelled);
+      check(e.guests.every(n=>!n||e.programme!.invited.includes(n)));
+    }
     check(num(e.by)&&list(e.guests,257)&&unique(e.guests)&&e.guests.every(x=>x===0||member(x)));
   }
   rows(s.cases,100);
@@ -326,7 +343,25 @@ function replace<T extends {id:number}>(xs:T[],item:T,seq:number){
 function restrict(s:Server,epoch:number,minutes:number,at:number){
   check(num(minutes,0,43200));slot(s,epoch).until=minutes?at+minutes*60000:0;s.rev=at;
 }
-function eventAction(s:Server,seq:number,actor:number,channel:number,r:Extract<ServerRequest,{type:"schedule"|"cancel"|"rsvp"}>){
+function eligible(h:Hosted,channel:number,epoch:number){
+  const c=h.channels.find(c=>c.id===channel);
+  return !!c&&h.members.some(g=>g.epoch===epoch&&g.role!=="removed"&&g.chat!==undefined&&visible(h,g,c));
+}
+
+export function reserveShow(h:Hosted,r:Reservation,channel:number,cid:string,seq:number){
+  const server=structuredClone(h.server),now=Date.now();
+  const e=server?.events.find(x=>x.id===r.id&&x.version===r.version&&x.channel===channel);
+  check(server&&e&&e.programme&&!e.cancelled&&!e.programme.started&&now>=e.start&&now<e.start+e.duration*60000,
+    "Сеанс ещё не начался, уже запущен или отменён.");
+  const p=e.programme;
+  checkProgramme(p,h.seq,n=>eligible(h,channel,n));
+  const winner=leading(playbill(p,0).votes);
+  check(p.films[winner].cid===cid,"Результаты изменились. Откройте сеанс заново.");
+  p.started=seq;p.winner=winner;
+  return {server,party:{closed:true,invited:[...p.invited],choices:[]}};
+}
+
+function eventAction(s:Server,seq:number,actor:number,channel:number,r:Extract<ServerRequest,{type:"schedule"|"cancel"|"rsvp"|"cinemaVote"}>){
   checkRequest(r);
   if(r.type==="schedule"){
     timing(r.event);
@@ -336,7 +371,14 @@ function eventAction(s:Server,seq:number,actor:number,channel:number,r:Extract<S
   }
   const e=s.events.find(x=>x.id===r.id&&x.channel===channel);
   check(e&&e.version===r.version&&!e.cancelled&&Date.now()<e.start+e.duration*60000,"Встреча уже изменилась или завершилась.");
+  const p=e.programme;
+  check(!p||!actor||p.invited.includes(actor),"Приглашение недействительно.");
+  if(r.type==="cinemaVote"){
+    check(p&&p.films.length>1&&r.choice<=p.films.length&&!p.started&&Date.now()<e.start,"Голосование закрыто.");
+    p.ballots[actor?p.invited.indexOf(actor)+1:0]=r.choice;return;
+  }
   if(r.type==="cancel"){
+    check(!p?.started);
     check(!actor||e.by===actor);e.cancelled=true;e.version=seq;log(s,seq,actor,"cancel",e.id);
   }else{
     e.guests=e.guests.filter(n=>n!==actor);if(r.going)e.guests.push(actor);
@@ -374,9 +416,17 @@ export function editServer(h:Hosted,a:ServerEdit,previous:number){
       if(x.erase)result.posts=result.posts.filter(p=>p.id!==object);
       s.cases=s.cases.filter(y=>y.id!==c.id);break;
     }
+    case "plan":{
+      timing(x.event);
+      check(x.event.kind===1&&s.events.length<12&&Array.isArray(x.invited)&&x.invited.length<=32,"Проверьте афишу и гостей.");
+      const programme={films:x.films,invited:x.invited,ballots:Array(x.invited.length+1).fill(0) as number[]};
+      checkProgramme(programme,seq,n=>eligible(h,x.channel,n));
+      s.events.push({...x.event,programme,by:0,id:seq,channel:x.channel,version:seq,guests:[0],cancelled:false});
+      log(s,seq,0,"schedule",seq,x.event.title);return result;
+    }
     case "event":check(h.channels.some(c=>c.id===x.channel));eventAction(s,seq,0,x.channel,x.request);return result;
     case "revise":{
-      const e=s.events.find(e=>e.id===x.id);check(e&&!e.cancelled);timing(x.event);
+      const e=s.events.find(e=>e.id===x.id);check(e&&!e.cancelled&&!e.programme);timing(x.event);
       Object.assign(e,x.event,{version:seq,guests:[]});object=e.id;note=x.event.title;break;
     }
     case "clearEvent":{
@@ -396,7 +446,14 @@ export function reconcileServer(h:Hosted,action?:string,id=0){
   s.seats=s.seats.filter(m=>live.some(g=>g.epoch===m.epoch));
   for(const m of s.seats)m.last=m.last.filter(x=>exists(x.channel));
   s.events=s.events.filter(e=>exists(e.channel));
-  for(const e of s.events)e.guests=e.guests.filter(n=>!n||live.some(g=>g.epoch===n&&visible(h,g,h.channels.find(c=>c.id===e.channel)!)));
+  for(const e of s.events){
+    if(e.programme){
+      withdraw(e.programme,n=>eligible(h,e.channel,n));
+      if(!e.programme.invited.length)e.cancelled=true;
+    }
+    e.guests=e.guests.filter(n=>!n||(e.programme?e.programme.invited.includes(n):
+      live.some(g=>g.epoch===n&&visible(h,g,h.channels.find(c=>c.id===e.channel)!))));
+  }
   s.cases=s.cases.filter(x=>h.posts.some(p=>p.id===x.post));
   if(s.autonomous&&action==="grant")s.rev=h.seq;
   if(action==="issue"||action==="cancelPass")log(s,h.seq,0,action,id);
@@ -408,6 +465,8 @@ export function canRequest(b:Board,r:ServerRequest,ch:number){
   if(!p||p.until>Date.now()||!b.channels.some(c=>c.id===ch))return false;
   if(r.type==="patrol")return patrolAllowed(b,b.epoch,ch,r,Date.now());
   if(r.type==="schedule")return p.allow.includes("events");
+  if(r.type==="cinemaVote")return p.events.some(e=>e.channel===ch&&e.id===r.id&&e.version===r.version&&!e.cancelled&&
+    e.programme&&!e.programme.started&&e.start>Date.now()&&e.programme.films.length>1&&r.choice<=e.programme.films.length);
   if(r.type==="cancel"||r.type==="rsvp")return p.events.some(e=>e.channel===ch&&e.id===r.id&&e.version===r.version&&!e.cancelled&&(r.type==="rsvp"||e.manage));
   return b.posts.some(x=>x.channel===ch&&x.id===r.id&&!x.self)&&(r.type==="report"||p.targets.includes(r.id)&&p.allow.includes(r.type));
 }
@@ -437,8 +496,8 @@ export function serverEntry(h:Hosted,g:Grant,e:Entry,seq:number,callsign:string)
   const s=structuredClone(h.server),actor=g.epoch,allow=capabilities(s,g),out={...h,server:s};
   if(r.type==="patrol"){
     out.posts=applyPatrol(h,g,e,r,s,c,seq);
-  }else if(r.type==="schedule"||r.type==="rsvp"||r.type==="cancel"){
-    check(r.type==="rsvp"||allow.includes("events"));
+  }else if(r.type==="schedule"||r.type==="rsvp"||r.type==="cinemaVote"||r.type==="cancel"){
+    check(r.type==="rsvp"||r.type==="cinemaVote"||allow.includes("events"));
     eventAction(s,seq,actor,c.id,r);
   }else{
     const p=h.posts.find(x=>x.channel===c.id&&x.id===r.id);

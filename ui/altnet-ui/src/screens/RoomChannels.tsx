@@ -61,6 +61,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
   const [studioNotice,showNotice]=useState(false);
   const [message,tell]=useState(""),[failure,fail]=useState(""),[sent,confirm]=useState(false);
   const destination=useRef<HTMLDivElement>(null);
+  const sendButton=useRef<HTMLButtonElement>(null);
   const loaded=!!state;
   useLayoutEffect(()=>{
     if(!loaded||!visit)return;
@@ -222,6 +223,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
     void perform(async()=>{
       const reply=admin||connect?undefined:{channel:channel.id,text:remove?"":text,remove};
       const {prepared}=await accountService.rooms(profile,owner.id,{op:"prepare",tag,peer,reply,connect});
+      if(connect)requestAnimationFrame(()=>sendButton.current?.focus());
       stage(prepared&&reply&&!remove?{...prepared,replyDraft:draft}:prepared);
       tell(connect?"Вы разрешаете автоматически передавать свои сообщения владельцу "+(privateGroup?"группы.":"сервера."):admin?(grant?.role==="removed"?"Будет передано уведомление об исключении.":"Подготовлены каналы для роли «"+roles[grant!.role]+"»."):
         remove?"Владелец получит запрос на удаление.":"Владелец проверит предложение перед публикацией.");
@@ -293,7 +295,14 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
     {paused&&<p role="status">Только чтение до {new Date(Math.max(board?.access?.until??0,board?.portal?.until??0,hold)).toLocaleString("ru-RU")}</p>}
     {board?.group&&!!board.links?.length&&(!board.expires||now>=board.expires)&&<p role="status">Автономный обмен приостановлен. Ждём обновления прав от владельца.</p>}
     {visit&&!visit.agenda&&<div ref={destination}/>}
-    {channel&&watch&&!privateGroup&&<CinemaLobby key={channel.id} hub={hub} row={row} channel={channel} watch={watch}/>}
+    {channel&&watch&&!privateGroup&&<CinemaLobby key={channel.id} hub={hub} row={row} channel={channel} watch={watch}
+      busy={busy} connected={!!stream&&!paused} now={now}
+      connect={!admin&&chat&&connectable&&!stream&&!paused?()=>{
+        if(!pending)prepare(0,true);
+        sendButton.current?.focus();
+      }:undefined}
+      pending={waiting.flatMap(e=>e.srv&&"id" in e.srv?[e.srv.id]:[])}
+      save={(change,done)=>edit({op:"server",version:room.seq,change},done)} send={sendServer}/>}
     <div className="cr-grid" data-single={feed.channels.length===1&&!layout?.categories.length}>
       <ChannelNav channels={feed.channels} channel={channel} config={layout} visit={switchChannel}/>
       <div className="cr-log">
@@ -449,7 +458,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
       {admin&&grant&&!pending&&<button className="cm-btn cm-primary" data-room-prepare disabled={busy||role!==grant.role||live!==(grant.chat!==undefined)||mesh!==!!grant.mesh} onClick={()=>prepare()}>
         <ShieldCheck size={16}/>{grant.role==="removed"?"Подготовить отзыв":"Подготовить отправку"}</button>}
       {pending&&peer&&(pending.keeper||samePeer(peer,pending.peer))&&<>
-        <button className="cm-btn cm-primary" disabled={busy} data-room-send onClick={send}><Send size={15}/>Отправить через {profile==="anon"?"Tor":"Yggdrasil"}</button>
+        <button className="cm-btn cm-primary" disabled={busy} ref={sendButton} data-room-send onClick={send}><Send size={15}/>Отправить через {profile==="anon"?"Tor":"Yggdrasil"}</button>
         <button className="cm-btn" disabled={busy} onClick={reset}>Отмена</button>
       </>}
       {peer&&profile==="fast"&&window.altNetVoice?.air&&(!admin||grant&&grant.role!=="removed")&&

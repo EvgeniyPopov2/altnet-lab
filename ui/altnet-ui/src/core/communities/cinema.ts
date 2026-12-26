@@ -1,3 +1,4 @@
+import type {Reservation} from "./cinemaPlan";
 import {arrive,checkAudience,createAudience,tally,type Audience,type Party,type Presence} from "./audience";
 import type {TrackFormat,TrackSource} from "../rtc/airTrackMedia";
 import {boundedText,fields,requireValue} from "../identity/accountCrypto";
@@ -8,12 +9,12 @@ export type Clock={ms:number;rate:number;running:boolean};
 export type Broadcast={distributed?:true;title:string;source:TrackSource;format:TrackFormat};
 export type Screening=Clock&{broadcast?:Broadcast;audience?:Audience;channel:number;cid:string;session:number;stamp:number};
 export type CinemaEdit=
-  | {op:"screen";broadcast?:Broadcast;channel:number;cid:string;party?:Party}
+  | {op:"screen";planned?:Reservation;broadcast?:Broadcast;channel:number;cid:string;party?:Party}
   | {op:"attend";session:number;presence:Presence}
   | {op:"allow";session:number;epoch:number;mic:boolean;camera:boolean}
   | {op:"clock";session:number;clock:Clock}
   | {op:"finish";session:number};
-export type WatchRequest={scope:string;server:string;tag:string;channel:number;cid:string;party?:Party;resume?:number;guest?:{session:number;epoch:number;device:string}};
+export type WatchRequest={scope:string;server:string;tag:string;channel:number;cid:string;party?:Party;planned?:Reservation;resume?:number;guest?:{session:number;epoch:number;device:string}};
 export type Watching=WatchRequest&{session:number};
 export const lease=75000;
 export function checkScreening(s:Screening,channels:{id:number}[],seq:number,local=false){

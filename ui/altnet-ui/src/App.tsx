@@ -705,7 +705,7 @@ export default function App() {
                 media={{...controls,lookup:travelLookup?.scope===communities.scope?{cid:travelLookup.cid,done:()=>setTravelLookup(undefined)}:undefined}} onSite={openSharedSite} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} openProfile={openProfile}/>:undefined}
               consume={()=>watch(undefined)} servers={serverList} back={showServer} openProfile={openProfile}/>
           </Suspense>}
-          {communities.owner&&<GroupAlerts key={communities.scope} hub={communities} open={(id,g)=>g?openGroup(id):showServer(id)}/>}
+          {communities.owner&&<GroupAlerts key={communities.scope} hub={communities} open={(id,g,ch)=>g?openGroup(id):showServer(id,ch)}/>}
           <AnimatePresence key={profile+account.status+panic} mode="wait">
             <motion.main
               ref={sectionFrame}

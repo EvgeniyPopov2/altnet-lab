@@ -28,14 +28,14 @@ function channels(hub?:Communities){
       const write=admin||!!(board&&peer&&board.chat!==undefined&&stream?.epoch===board.epoch&&
         (!board.access||allows(board.access,"post",now))&&portalWrite(board,c.id,false,now)&&
         offlineUntil(state,board,peer,board.epoch,now)<=now);
-      return {id:row.id+":"+c.id,name:row.name+" / #"+c.name,channel:c.id,tag:row.tag,admin,write,peer,
+      return {server:row.id,id:row.id+":"+c.id,name:row.name+" / #"+c.name,channel:c.id,tag:row.tag,admin,write,peer,
         lists:jointFilms(feed.posts.filter(p=>!hidden?.has(p.id)),c.id)};
     });
   });
 }
 export type JointSelection={room:string;focus:number};
-type Props={value:JointSelection;setValue:(s:JointSelection)=>void;hub?:Communities;videos:VideoRow[];open:(r:VideoRow)=>void;query:string};
-export function JointFilms({hub,videos,open,query,value:{room,focus},setValue}:Props){
+type Props={openHall:(server:string,channel:number)=>void;value:JointSelection;setValue:(s:JointSelection)=>void;hub?:Communities;videos:VideoRow[];open:(r:VideoRow)=>void;query:string};
+export function JointFilms({hub,videos,open,query,openHall,value:{room,focus},setValue}:Props){
   const pick=(id:number)=>setValue({room,focus:id});
   const [name,set]=useState(""),[film,select]=useState(""),[busy,wait]=useState(false),[notice,say]=useState("");
   const [erase,ask]=useState(0);
@@ -74,6 +74,10 @@ export function JointFilms({hub,videos,open,query,value:{room,focus},setValue}:P
     {!options.length&&<p>{hub?.channels.error?"Не удалось открыть список каналов.":"Создайте сервер или вступите в канал по приглашению. Подборки можно открыть после получения прав на чтение."}</p>}
     {room&&!current&&<p role="status">Канал больше недоступен. Выберите другой.</p>}
     {current&&<>
+      <div className="vh-row">
+        <button className="vh-action" data-joint-hall onClick={()=>openHall(current.server,current.channel)}>В кинозал</button>
+        <small>{current.admin?"Откройте «Кинозал» → «По расписанию», чтобы пригласить друзей и выбрать фильм.":"В канале вы можете ответить на приглашение и проголосовать."}</small>
+      </div>
       <div className="fc-warn"><LockKeyhole size={17}/> Название и ссылки увидят читатели канала. Личные оценки и рецензии остаются у вас. Срок хранения зависит от истории канала.</div>
       {current.write?<form className="fj-form" onSubmit={e=>{
         e.preventDefault();

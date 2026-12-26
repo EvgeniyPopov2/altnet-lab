@@ -184,6 +184,74 @@ try{
     }
   },{cards,tag});
   await host.locator(".cinema-start:not(.live-start) summary").click();
+  if(process.argv.includes("--sessions")){
+    const ticket=p=>p.locator("[data-show-ticket]");
+    const lobby=host.locator(".cinema-start:not(.live-start)");
+    const when=Math.ceil((Date.now()+32000)/60000)*60000;
+    await lobby.getByRole("button",{name:"По расписанию"}).click();
+    await lobby.getByLabel("Название сеанса").fill("Кино на орбите");
+    await lobby.getByLabel("Начало по местному времени").fill(new Date(when-new Date(when).getTimezoneOffset()*60000).toISOString().slice(0,16));
+    await lobby.getByLabel("Станция-1").check();
+    await lobby.getByLabel("Станция-2").check();
+    await lobby.getByLabel("Название первого фильма").fill("На орбите");
+    await lobby.getByLabel("Выбрать фильм голосованием").check();
+    await lobby.getByLabel("Название варианта 1").fill("Север");
+    await lobby.getByLabel("CID варианта 1").fill(await host.evaluate(()=>window.sequel));
+    await lobby.getByRole("button",{name:"Разослать приглашения"}).click();
+    await ticket(host).waitFor();
+    await lobby.locator("summary").click();
+    for(const p of [b,c]){
+      await ticket(p).getByRole("button",{name:"Подключить чат для ответа"}).click();
+      await p.locator("[data-room-send]").click();
+      await ticket(p).locator("[data-show-rsvp]").click();
+      await ticket(p).locator('[data-show-rsvp][aria-pressed=true]').waitFor();
+      await ticket(p).getByRole("button",{name:/Север/}).click();
+      await ticket(p).locator('.show-choice[aria-pressed=true]').waitFor();
+    }
+    await ticket(host).locator('[aria-label="Голосов 2"]').waitFor();
+    assert.equal(await host.locator("[data-show-start]").count(),0);
+    await b.setViewportSize({width:390,height:844});
+    for(const [p,label] of [[host,"desktop"],[b,"mobile"]]){
+      await ticket(p).evaluate(n=>n.scrollIntoView({block:"center"}));
+      assert(await ticket(p).evaluate(n=>n.scrollWidth<=n.clientWidth+1&&n.getBoundingClientRect().right<=innerWidth+1));
+      await screen(p,"schedule-"+label);
+    }
+    await c.evaluate(()=>{location.hash="#section/video";});
+    await c.locator('[data-video-tab="Календарь"]').click();
+    const card=c.locator("[data-calendar-show]").filter({hasText:"Кино на орбите"});
+    await card.waitFor();
+    assert.match(await card.innerText(),/Пойду/);
+    await card.click();
+    await ticket(c).waitFor();
+    console.log("Проверены приглашения и голоса. До старта, с",Math.round((when-Date.now())/1000));
+    await b.locator(".gc-notice").filter({hasText:"Время встречи"}).waitFor({timeout:100000});
+    await b.locator(".gc-notice button").first().click();
+    await ticket(host).locator("[data-show-start]").click({timeout:13000});
+    for(const p of [b,c]){
+      await p.locator("[data-show-selected]").filter({hasText:"Север"}).waitFor({timeout:15000});
+      await p.locator("[data-cinema-join]").click({timeout:15000});
+      await p.frameLocator(".cinema-deck iframe").locator('video[src^="blob:"]').waitFor();
+    }
+    for(const p of pages){
+      await p.waitForFunction(()=>window.loads>0);
+      await p.frameLocator(".cinema-deck iframe").locator("video").evaluate(async v=>{
+        if(v.readyState<2)await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>reject(Error("Нет кадра за 10 секунд")),10000);
+          v.addEventListener("loadeddata",()=>{clearTimeout(timer);resolve();},{once:true});
+        });
+        if(!(v.videoWidth>0&&v.videoHeight>0))throw Error("Нет кадра фильма");
+      });
+      assert.equal(await p.locator("[data-show-start]").count(),0);
+    }
+    const selected=await host.evaluate(async({tag,id})=>{
+      const a=window.client,r=await a.rooms("fast",id);
+      const h=r.state.hosted.find(h=>h.tag===tag);
+      return h.cinema?.cid===window.sequel&&h.cinema?.audience?.closed&&h.server.events[0].programme.started===h.cinema.session;
+    },{tag,id:cards[0].id});
+    assert(selected);assert.deepEqual(errors,[]);
+    writeFileSync(join(dir,"sessions.json"),JSON.stringify({windows:3,realClock:true,calendar:true,frames:3,selected,invited:2,ballots:2,joined:2,sent}));
+    console.log("Сеанс запущен, оба зрителя открыли выбранный фильм");
+  }else{
   await host.getByLabel("Голосование за следующий фильм").check();
   const add=host.getByRole("button",{name:"+ Вариант",exact:true});
   const remove=host.getByRole("button",{name:"Убрать последний",exact:true});
@@ -537,6 +605,7 @@ try{
   assert.deepEqual(errors,[]);
   writeFileSync(join(dir,"cinema-app.json"),JSON.stringify({windows:3,livePanel:true,relayOptIn:true,relayOnly:true,closed:true,open:true,reactions:true,ballot:true,permissions:true,airUi:true,sent,explicitJoin:true,personalPause:true,seek:true,resync:true,stop:true,background:true,profileSwitch:true,drag:true,volume:true,fullWindow:true},null,2));
   console.log("Проверены кинозал, два зрителя, переключение раздела и профиля",sent);
+  }
 }catch(e){
   console.log(errors.slice(0,3));
   for(const [i,p] of pages.entries()){

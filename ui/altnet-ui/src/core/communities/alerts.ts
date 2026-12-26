@@ -50,7 +50,7 @@ export function eventRows(feed:Feed,channel:number){
       by:"items" in item?"Задачи":"Опрос",card:true});
   }
   for(const item of feed.portal?.events??[])if(item.channel===channel){
-    events.push({seq:item.version,topic:-1,by:item.cancelled?"Отменено":item.version===item.id?"Встреча":"Изменение встречи",text:item.title,card:true});
+    events.push({seq:item.version,topic:-1,by:item.cancelled?"Отменено":item.programme?"Приглашение в кинозал":item.version===item.id?"Встреча":"Изменение встречи",text:item.title,card:true});
   }
   return events.sort((a,b)=>a.seq-b.seq);
 }
@@ -59,7 +59,7 @@ export function reminders(feed:Feed,channel:number,s:Settings,name:string,now:Da
   const lead=s.reminder??15;
   if(!lead||!s.cards||!s.banner&&!s.sound)return [];
   return agenda(feed).filter(e=>e.channel===channel&&e.going&&!e.cancelled&&
-    e.start>now.getTime()&&e.start-now.getTime()<=lead*60000&&
+    (e.start>now.getTime()||!!e.programme&&now.getTime()-e.start<120000)&&e.start-now.getTime()<=lead*60000&&
     notify(s,{seq:e.version,topic:-1,by:"Афиша",text:e.title,card:true},name,now));
 }
 export function notify(s:Settings,e:ReturnType<typeof eventRows>[number],name:string,now:Date){

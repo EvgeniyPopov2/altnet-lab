@@ -25,7 +25,7 @@ export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[
   return clips.some(c=>c.cid===item.cid&&c.tag===item.tag&&(!item.wave||c.title===item.title));
 }
 export type Picked={mood?:string;network?:boolean;clip:Clip;kind:MediaKind;source:string;author:string;tag?:string;topic?:Topic;reason:string;score:number;progress:number};
-export type Showtime={row:Community;channel:number;channelName:string;session:number;kind:"broadcast"|"cinema"|"event";title:string;start:number;detail:string};
+export type Showtime={invitation?:{going:boolean;duration:number};row:Community;channel:number;channelName:string;session:number;kind:"broadcast"|"cinema"|"event";title:string;start:number;detail:string};
 export type TravelIndex={media:Picked[];servers:{row:Community;reason:string;score:number}[]};
 export function terms(input:string){
   return input.normalize("NFKC").toLocaleLowerCase("ru").replace(/ё/g,"е").trim().split(/\s+/).filter(Boolean).slice(0,20);
@@ -146,8 +146,10 @@ export function showtimes(owner:ProfileView,profile:Profile,rows:Community[],sta
     }
     for(const ev of host?.server?.events??board?.portal?.events??[]){
       const dest=channels.find(c=>c.id===ev.channel);
-      if(!dest||ev.cancelled||ev.start+ev.duration*60000<=now)continue;
+      if(!dest||ev.cancelled||ev.programme?.started||ev.start+ev.duration*60000<=now)continue;
+      if(ev.programme?.films.some(f=>denied.has(f.cid)))continue;
       out.push({row,channel:dest.id,channelName:dest.name,session:ev.id,kind:"event",
+        ...(ev.programme?{invitation:{going:"going" in ev?ev.going:ev.guests.includes(0),duration:ev.duration}}:{}),
         title:ev.title,start:ev.start,detail:ev.detail});
     }
   }

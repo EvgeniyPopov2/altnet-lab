@@ -204,20 +204,24 @@ function Agenda({s,room,save,selected,admin,board,send,visit,connected,now}:Prop
     </form>}
     {!items.length&&id===undefined&&<p>Здесь появятся встречи, кинопоказы и трансляции ваших каналов.</p>}
     <div className="sv-events">{[...items].sort((a,b)=>a.start-b.start).map(e=>{
+      const session=e.programme?.started;
+      const showing=session&&(admin?room.cinema:board?.cinema)?.session===session;
       const over=e.cancelled||e.start+e.duration*60000<=now;
+      const status=e.cancelled?"Отменено":showing?"Идёт показ":over?"Завершено":session?"Показ закрыт":
+        now<e.start?format(e.start):e.programme?"Ожидает запуска":"Идёт сейчас";
       const date=new Date(e.start);
       return <section data-sv-event={e.id} key={e.id} className="sv-event" data-over={over}>
         {items.length===1&&<div className="sv-poster"><Art poster look={admin?s.look:board!.portal!.look}/></div>}
         <div className="sv-date">{date.getDate()}<small>{date.toLocaleString("ru-RU",{month:"short"})}</small></div>
-        <div><small>{kinds[e.kind]} · {e.cancelled?"Отменено":over?"Завершено":now>=e.start?"Идёт сейчас":format(e.start)} · {e.duration} мин</small>
+        <div><small>{kinds[e.kind]} · {status} · {e.duration} мин</small>
           <h3>{e.title}</h3>{e.detail&&<p>{e.detail}</p>}
-          <button className="an-text-action" onClick={()=>visit(e.channel)}>#{channels.find(c=>c.id===e.channel)?.name}<ChevronRight size={14}/></button>
+          <button className="an-text-action" onClick={()=>visit(e.channel)}>{e.programme?"В кинозал · ":""}#{channels.find(c=>c.id===e.channel)?.name}<ChevronRight size={14}/></button>
           <div className="sv-line"><UsersRound size={15}/><span data-sv-count>{e.count}</span>
-            {!over&&(admin||connected)&&<button className="cm-btn" data-sv-going aria-pressed={e.going}
+            {!over&&!session&&(admin||connected)&&<button className="cm-btn" data-sv-going aria-pressed={e.going}
               onClick={()=>request(e.channel,{type:"rsvp",id:e.id,version:e.version,going:!e.going})}>{e.going?<><Check size={16}/>Пойду</>:"Участвовать"}</button>}
-            {!over&&admin&&<button className="an-text-action" onClick={()=>choose(e.id)}>Изменить</button>}
-            {!over&&e.manage&&(admin||connected)&&<button className="an-text-action" onClick={()=>request(e.channel,{type:"cancel",id:e.id,version:e.version})}>Отменить встречу</button>}
-            {over&&admin&&<button className="an-text-action" onClick={()=>save({type:"clearEvent",id:e.id})}>Убрать с афиши</button>}
+            {!over&&admin&&!e.programme&&<button className="an-text-action" onClick={()=>choose(e.id)}>Изменить</button>}
+            {!over&&!e.programme?.started&&e.manage&&(admin||connected)&&<button className="an-text-action" onClick={()=>request(e.channel,{type:"cancel",id:e.id,version:e.version})}>Отменить встречу</button>}
+            {over&&!showing&&admin&&<button className="an-text-action" onClick={()=>save({type:"clearEvent",id:e.id})}>Убрать с афиши</button>}
           </div>
         </div>
       </section>;

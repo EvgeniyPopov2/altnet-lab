@@ -1,7 +1,7 @@
 import {patrolAllowed} from "./server";
 import {defaults,reminders} from "./alerts";
 import {ticket} from "./management";
-import {describe,expect,it} from "vitest";
+import {describe,expect,it,vi} from "vitest";
 import {fixture} from "./groupFixture";
 import {activate,allowed,applyEdit,checkedStore,emptyRooms,enqueueText,forgetUnsent,hosted,mergeLetter,parsePacket,
   readyPacket,receiveBatch,shareable,snapshotFor,streamFor,type Edit,type Entry,type Role,type Store} from "./rooms";
@@ -285,5 +285,93 @@ describe("Управление сообществом",()=>{
     expect(()=>parsePacket({...b,portal:{...b.portal,audit:[]}})).toThrow();
     expect(()=>parsePacket({...b,portal:{...b.portal,look:{...change.look,url:"outside"}}})).toThrow();
     expect(()=>parsePacket({...b,portal:{...b.portal,events:[{...event(),id:1,channel:999,version:1,manage:false,count:0,going:false,cancelled:false}]}})).toThrow();
+  });
+});
+
+describe("Закрытые показы по расписанию",()=>{
+  const films=[
+    {title:"Маяк",cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq"},
+    {title:"Север",cid:"bafyreidgayitfnn2mz3nyq3euzukpnwffojsol5imbpkjguiprx5ah3eqe"}
+  ];
+  async function show(){
+    const c=await club(),spec=event();
+    const create={type:"plan" as const,event:spec,channel:1,invited:[c.member(2).epoch,c.member(3).epoch],films};
+    const id=c.set(create),ref={id,version:id};
+    const vote=(n:number,choice:number)=>c.send(n,{...ref,type:"cinemaVote",choice});
+    const rsvp=(n:number,going=true)=>c.send(n,{...ref,type:"rsvp",going});
+    const view=(n:number)=>c.board(n).portal!.events[0];
+    const start={op:"screen" as const,channel:1,planned:ref,cid:films[0].cid};
+    return {...c,create,ref,vote,rsvp,view,start,spec};
+  }
+  it("скрывает приглашение даже от модератора, проверяет голос и формат пакета",async()=>{
+    const c=await show();
+    expect(c.view(1)).toBeUndefined();
+    expect(c.vote(1,2)||c.rsvp(1)).toBe(false);
+    expect(c.vote(3,2)).toBe(true);
+    expect(c.vote(3,2)).toBe(true);
+    expect(c.view(3).programme).toEqual({films,votes:[0,1],mine:2});
+    expect(c.view(2).programme?.mine).toBe(0);
+    expect(c.vote(3,1)).toBe(true);
+    expect(c.view(2).programme!.votes).toEqual([1,0]);
+    expect(c.vote(3,0)).toBe(true);
+    expect(c.view(2).programme!.votes).toEqual([0,0]);
+    expect(c.vote(3,3)).toBe(false);
+    const b=c.board(2);parsePacket(b);
+    const p=b.portal!.events[0].programme!;
+    for(const bad of [{invited:[]},{mine:1},{votes:[34,0]},{films:[films[0],films[0]]},{votes:[2]}]){
+      expect(()=>parsePacket({...b,portal:{...b.portal,events:[{...c.view(2),programme:{...p,...bad}}]}})).toThrow();
+    }
+  });
+  it("не принимает произвольный URL, двойной допуск, чужой канал и устаревшие правки",async()=>{
+    const c=await show();
+    for(const bad of [{invited:[]},{invited:[1]},{channel:123},{films:[]},{films:[films[1],films[1]]},
+      {invited:[c.member(3).epoch,c.member(3).epoch]},{films:[{title:"Сайт",cid:"https://example.org"}]}]){
+      expect(()=>c.set({...c.create,...bad})).toThrow();
+    }
+    expect(()=>c.set({type:"revise",id:c.ref.id,event:event()})).toThrow();
+    expect(c.send(2,{type:"cinemaVote",id:c.ref.id,version:c.ref.id+1,choice:1})).toBe(false);
+  });
+  it("отзыв роли убирает голос и участие, повторный доступ не возвращает приглашение",async()=>{
+    const c=await show();
+    expect(c.vote(3,1)&&c.rsvp(3)).toBe(true);
+    c.grant(3,"removed");c.grant(3,"reader");
+    expect(c.view(3)).toBeUndefined();expect(c.rsvp(3)).toBe(false);
+    expect(c.view(2).count).toBe(1);expect(c.view(2).programme!.votes).toEqual([0,0]);
+    c.grant(2,"removed");
+    expect(c.h().server!.events[0].cancelled).toBe(true);
+  });
+  it("напоминает участнику перед показом и в начале, соблюдает тишину и отмену встречи",async()=>{
+    const c=await show(),when=c.spec.start;
+    const at=(t:number,p={})=>reminders(c.board(2),1,{...defaults,...p},"",new Date(when+t));
+    expect(at(-1000)).toHaveLength(0);
+    expect(c.rsvp(2)).toBe(true);
+    expect(at(-900001)).toHaveLength(0);
+    for(const time of [-900000,0,119999]){
+      expect(at(time)).toHaveLength(1);
+      for(const p of [{mute:when+150000},{reminder:0},{mode:"none"},{cards:false},{banner:false,sound:false}])
+        expect(at(time,p)).toHaveLength(0);
+    }
+    expect(at(120000)).toHaveLength(0);
+    expect(c.rsvp(2,false)).toBe(true);expect(at(0)).toHaveLength(0);
+    expect(c.rsvp(2)).toBe(true);
+    c.set({type:"event",channel:1,request:{type:"cancel",...c.ref}});
+    expect(at(0)).toHaveLength(0);expect(c.vote(2,2)).toBe(false);
+  });
+  it("фиксирует победителя в момент старта и блокирует подмену доступа и повторный запуск",async()=>{
+    const c=await show();
+    expect(c.vote(3,2)&&c.vote(2,1)).toBe(true);
+    expect(()=>c.edit(c.start)).toThrow();
+    const now=vi.spyOn(Date,"now").mockReturnValue(c.spec.start);
+    try{
+      expect(c.vote(2,2)).toBe(false);
+      expect(()=>c.edit({...c.start,cid:films[1].cid})).toThrow();
+      expect(()=>c.edit({...c.start,party:{closed:false,invited:[],choices:[]}})).toThrow();
+      const session=c.edit(c.start);
+      expect(c.board(1).cinema).toBeUndefined();
+      expect(c.board(3).cinema!.session).toBe(session);
+      expect(c.board(2).cinema!.audience!.closed).toBe(true);
+      c.edit({op:"finish",session});
+      expect(()=>c.edit(c.start)).toThrow();
+    }finally{now.mockRestore();}
   });
 });

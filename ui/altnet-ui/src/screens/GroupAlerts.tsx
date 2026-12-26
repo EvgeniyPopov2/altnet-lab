@@ -22,7 +22,7 @@ async function tone(){
   }finally{await ctx.close();}
 }
 type Notice={id:string;channel:number;meeting?:string;privateGroup:boolean;sequence?:number;preview:boolean;token:number};
-export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:boolean)=>void}){
+export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:boolean,channel:number)=>void}){
   const [notice,set]=useState<Notice>();
   const announced=useRef(new Set<string>());
   const [tick,checkTime]=useState(0);
@@ -43,13 +43,17 @@ export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:bo
       const agenda=("portal" in feed?feed.portal?.events:"server" in feed?feed.server?.events:undefined)??[];
       // Не будим приложение из-за чужих мероприятий или отключённых напоминаний.
       for(const e of agenda){
-        if(e.cancelled||e.start<=now.getTime()||!("going" in e?e.going:e.guests.includes(0)))continue;
+        if(e.cancelled||e.start+(e.programme?120000:0)<=now.getTime()||!("going" in e?e.going:e.guests.includes(0)))continue;
         const key=row.id+":"+e.id+":"+e.version;
         active.add(key);
-        if(announced.current.has(key))continue;
         const prefs=state.watches?.find(w=>roomKey(w)===row.id+":"+e.channel)?.settings??defaults;
         const lead=prefs.reminder??15;
         if(!lead||prefs.mode==="none"||!prefs.cards||!prefs.banner&&!prefs.sound||prefs.mute>=e.start)continue;
+        if(e.programme){
+          active.add(key+":start");
+          if(e.start>now.getTime())delay=Math.min(delay,e.start-now.getTime());
+        }
+        if(announced.current.has(key))continue;
         let fire=Math.max(e.start-lead*60000,prefs.mute,now.getTime());
         if(prefs.quiet){
           const local=new Date(fire),m=local.getHours()*60+local.getMinutes();
@@ -64,7 +68,7 @@ export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:bo
         const previous=last.current.get(id);
         const events=eventRows(feed,channel.id).filter(e=>!hidden?.has(e.seq));
         for(const e of reminders(feed,channel.id,s,owner.callsign,now)){
-          const key=row.id+":"+e.id+":"+e.version;
+          const key=row.id+":"+e.id+":"+e.version+(now.getTime()>=e.start?":start":"");
           if(announced.current.has(key))continue;
           if(s.banner&&message){delay=Math.min(delay,5400);continue;}
           announced.current.add(key);
@@ -111,10 +115,10 @@ export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:bo
   let title="AltNet",body:string;
   if(notice.meeting){
     const event=reminders(feed,channel.id,prefs,owner.callsign,now)
-      .find(e=>row.id+":"+e.id+":"+e.version===notice.meeting);
+      .find(e=>row.id+":"+e.id+":"+e.version+(now.getTime()>=e.start?":start":"")===notice.meeting);
     if(!event)return null;
     if(preview)title=row.name;
-    body=preview?event.title+" · "+new Date(event.start).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}):"Скоро начнётся мероприятие";
+    body=now.getTime()>=event.start?(preview?"Время сеанса · "+event.title:"Время встречи"):preview?event.title+" · "+new Date(event.start).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}):"Скоро начнётся мероприятие";
   }else{
     const event=eventRows(feed,channel.id).find(e=>e.seq===notice.sequence);
     if(!event||event.seq<=(watch?.seen??0)||!notify(prefs,event,owner.callsign,now))return null;
@@ -122,7 +126,7 @@ export function GroupAlerts({hub,open}:{hub:Communities;open:(id:string,group:bo
     if(preview)title=row.name+" · "+channel.name;
     body=preview?event.by+" · "+event.text.slice(0,100):notice.privateGroup?"Новое в групповом чате":"Обновление на сервере";
   }
-  return <aside className="gc-notice" role="status"><Bell size={18}/><button type="button" onClick={()=>{open(notice.id,notice.privateGroup);set(undefined);}}>
+  return <aside className="gc-notice" role="status"><Bell size={18}/><button type="button" onClick={()=>{open(notice.id,notice.privateGroup,notice.channel);set(undefined);}}>
     <strong dir="auto">{title}</strong><span dir="auto">{body}</span></button>
     <button aria-label="Скрыть уведомление" onClick={()=>set(undefined)}><X size={15}/></button></aside>;
 }
@@ -143,7 +147,7 @@ function Form({initial,save,feed,channel,busy}:{initial:Settings;save:(s:Setting
       <select aria-label="Напомнить об участии" disabled={!s.cards||s.mode==="none"} value={s.reminder??15} onChange={e=>set({...s,reminder:Number(e.target.value)})}>
         <option value={0}>Не напоминать</option><option value={5}>За 5 минут</option><option value={15}>За 15 минут</option><option value={60}>За час</option>
       </select>
-      <small>Для встреч с отметкой «Пойду». Учитываются фильтры, пауза и тихие часы.</small>
+      <small>Для встреч с отметкой «Пойду». О кинопоказе напомним и в момент начала. Учитываются фильтры, пауза и тихие часы.</small>
     </label>}
     {s.quiet&&<div className="gc-row">{(["start","end"] as const).map(k=><label key={k}>{k==="start"?"С":"До"}
       <input required type="time" value={format(s[k])} onChange={e=>{if(e.target.value)set({...s,[k]:e.target.valueAsNumber/60000});}}/></label>)}

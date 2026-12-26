@@ -13,11 +13,12 @@ check_hosts = runpy.run_path(str(Path(__file__).with_name("story-lab-hosts.py"))
 test, run = lab["test"], lab["run"]
 
 
-def main(out, profile, joint=False):
+def main(out, profile, joint=False, sessions=False):
     if not __debug__ or profile not in ("fast", "anon"):
         raise ValueError("Нужен обычный запуск с проверками и профиль fast или anon")
     version = json.loads((out / "manifest.json").read_text())["package"]
-    report = out / (f"joint-{profile}.json" if joint else f"groups-{profile}.json")
+    scenario = "sessions" if sessions else "joint" if joint else "groups"
+    report = out / f"{scenario}-{profile}.json"
     assert not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
         path = Path(d)
@@ -53,6 +54,17 @@ def main(out, profile, joint=False):
             a.send(dict(op="setup", peers=people, port=port, onion=onion))
         assert [a.read() for a in guests] == [True, True]
         print(profile, "готовы три клиента", flush=True)
+        if sessions:
+            for stage in ("start", "showWarm", "showCreate", "showVote", "showCount", "showVerify",
+                          "showStart", "showWatch", "showEnd", "showFinal"):
+                for agent in ([host] if stage in ("start", "showCreate", "showCount", "showStart", "showEnd") else guests):
+                    assert agent.call("server", stage=stage)
+                print(profile, stage, flush=True)
+            result = dict(package=version, profile=profile, participants=nodes, synthetic=True, codec=hashes[0],
+                          invited=2, rsvp=3, votes=[0, 2], reminderWindows=2, realStart=True, viewers=2,
+                          runningAtMs=16200, revoked=True, replayAndTamperRejected=True)
+            stack.callback(report.write_text, json.dumps(result, indent=2))
+            return
         if joint:
             for stage in ("start", "jointCreate", "jointAdd", "jointCollect", "jointRead", "jointRemove", "jointFinal"):
                 for agent in ([host] if stage in ("start", "jointCreate", "jointCollect", "jointRemove") else guests):
@@ -197,4 +209,4 @@ def main(out, profile, joint=False):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(strict=True), sys.argv[2], "--joint" in sys.argv[3:])
+    main(Path(sys.argv[1]).resolve(strict=True), sys.argv[2], "--joint" in sys.argv[3:], "--sessions" in sys.argv[3:])
