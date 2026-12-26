@@ -1,7 +1,8 @@
 import {encodeCinema,frameSize} from "./cinemaArt";
+import {posterCanvas} from "./filmStudio";
 import {artSize} from "./videoArtwork";
 
-export type FrameChoice={cover:string;at:number;still?:string};
+export type FrameChoice={cover:string;at:number;still?:string;poster?:Blob};
 type Sample=FrameChoice&{score:number;signature:Uint8Array};
 const [w,h]=artSize(false);
 const tile=8;
@@ -73,6 +74,7 @@ export async function filmFrames(clean:File,duration:number,signal:AbortSignal){
   const ctx=canvas.getContext("2d",{willReadFrequently:true});
   if(!ctx)return [];
   const samples:Sample[]=[];
+  const posters=new Map<number,Blob>();
   const pictures=new Map<number,Uint8ClampedArray>();
   const [fw,fh]=frameSize();
   const full=document.createElement("canvas");
@@ -101,6 +103,15 @@ export async function filmFrames(clean:File,duration:number,signal:AbortSignal){
         samples.push({...rank,cover:"",at});
       }
     }
+    const best=bestFrames(samples);
+    for(const {at} of best.length>1?best:bestFrames(samples,1)){
+      if(performance.now()>deadline+4000)break;
+      await until(video,"seeked",()=>{video.currentTime=at;},signal,1800);
+      signal.throwIfAborted();
+      const canvas=posterCanvas(video);
+      const full=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/jpeg",.96));
+      if(full&&full.size<=3*1024*1024)posters.set(at,full);
+    }
   }catch{signal.throwIfAborted();}
   finally{
     video.removeAttribute("src");video.load();URL.revokeObjectURL(url);
@@ -114,6 +125,6 @@ export async function filmFrames(clean:File,duration:number,signal:AbortSignal){
     const pixels=pictures.get(at)!;
     fullCtx!.putImageData(new ImageData(new Uint8ClampedArray(pixels),fw,fh),0,0);
     ctx.drawImage(full,(fw-pw*fh/ph)/2,0,pw*fh/ph,fh,0,0,pw,ph);
-    return {at,cover:encodeCinema(pixels),still:encodeCinema(ctx.getImageData(0,0,pw,ph).data,true)};
+    return {at,poster:posters.get(at),cover:encodeCinema(pixels),still:encodeCinema(ctx.getImageData(0,0,pw,ph).data,true)};
   });
 }

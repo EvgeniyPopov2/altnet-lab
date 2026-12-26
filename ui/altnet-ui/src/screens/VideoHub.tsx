@@ -459,7 +459,11 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
     {!home&&extras}
     {catalogue&&(tab!=="Для вас"||catalogue.videos.length||data.interests?.hidden.length)?
-      <SocialScope {...social}><VideoCatalogue extras={home?extras:null} autoNext={data.autoNext??(profile==="fast")} key={tab+channel+":"+catalogVisit} {...catalogue} tab={tab} query={q} own={owner.id} id={channel}
+      <SocialScope {...social}><VideoCatalogue access={{active:visible&&!playing&&!loading,profile,
+        allowed:(row,poster)=>recheck(row.item)&&(!poster||!data.interests?.hidden.includes(poster)&&!marks.some(m=>m.id===poster&&m.mark!=="trusted")),
+        stream:async(cid,signal)=>library.hasVideo(cid)?
+          playOfflineVideo(await accountService.offlineMusic(profile,owner.id,"video"),cid,signal):watchMovie(cid,profile,signal)
+      }} extras={home?extras:null} autoNext={data.autoNext??(profile==="fast")} key={tab+channel+":"+catalogVisit} {...catalogue} tab={tab} query={q} own={owner.id} id={channel}
         visit={id=>show("Каналы",id)} data={data} change={change} play={playList} download={download} save={save}/></SocialScope>:
     tab==="Мои выпуски"?<MyVideos profile={profile} owner={owner} view={directoryState.view} data={data} query={q}
       open={cid=>void open(cid)} download={download}/>:

@@ -77,8 +77,8 @@ export async function makeMovie(title:string, files:File[], progress:Progress, s
   const index=await createSitePackage(title,[{path:"index.html",title,html}],new Map([["index.html",tracks]]));
   signal.throwIfAborted();
   if(onValidated&&tracks[0].height){
-    const preferred=tracks.findIndex(t=>t.height>=360&&t.height<=720);
-    const i=preferred<0?0:preferred;
+    // Для постера используем самый детальный проверенный вариант.
+    const i=tracks.length-1;
     onValidated(cleaned[i],tracks[i].duration);
   }
   return {...index,title,tracks,parts};

@@ -1,7 +1,8 @@
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {Clapperboard,ImagePlus,Play,Radio,Trash2} from "lucide-react";
+import {buildPoster,pinPoster,type PosterFile} from "../core/communities/filmStudio";
 import {accountService,type Profile,type ProfileView} from "../core/identity/accountService";
-import {dimensions,libraryCapacity,makePoster,posterPixels,type VideoDetails} from "../core/communities/videoEditions";
+import {dimensions,libraryCapacity,makePoster,posterPixels,readVideo,type VideoDetails} from "../core/communities/videoEditions";
 import type {NetworkView} from "../core/communities/catalogue";
 import type {Clip,Shelf} from "../core/sites/movieShelf";
 import {parseSiteRoot} from "../core/sites/siteCid";
@@ -55,10 +56,17 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
   const cast=credits.split(",").map(s=>s.trim()).filter(Boolean);
   const badCast=cast.length>12||cast.join(", ").length>200||cast.some(s=>s.length>48)||
     new Set(cast.map(s=>s.normalize("NFC").toLocaleLowerCase("ru"))).size!==cast.length;
+  const [custom,setCustom]=useState<Blob>();
+  const [full,prepare]=useState<PosterFile>();
+  const [keepPoster,keep]=useState(!!old?.video.poster);
+  const [excerpt,cut]=useState(String(old?.video.excerpt??""));
+  const request=useRef<AbortController|null>(null);
+  useEffect(()=>()=>request.current?.abort(),[]);
   const [sendFrames,allow]=useState(!!old?.video.stills?.length);
   const [cover,paint]=useState(old?old.video.cover:frames?.[0]?.cover);
   const stills=old?.video.stills??[...new Set((frames??[]).filter(f=>f.cover!==cover)
     .sort((a,b)=>a.at-b.at).flatMap(f=>f.still?[f.still]:[]))].slice(0,2);
+  const original=custom??frames?.find(f=>f.cover===cover)?.poster;
   const [trailer,pick]=useState(old?.video.trailer??"");
   const ep=old?.video.episode;
   const [episodic,toggle]=useState(!!ep),[series,setSeries]=useState(ep?.name??"");
@@ -69,12 +77,26 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
   const badTrailer=!!trailer.trim()&&(!sample||sample===clip.cid);
   const scheduled=date?new Date(date).getTime():0;
   const badDate=!!date&&(!Number.isFinite(scheduled)||scheduled<=0||scheduled>Date.now()+(renew?30:3)*86400000);
-  const valid=!badCast&&!badDate&&!!alias.trim()&&!!title.trim()&&!badTrailer&&(!episodic||!!series.trim()&&
+  const valid=(!excerpt||/^\d{1,5}$/.test(excerpt)&&Number(excerpt)<86400)&&!badCast&&!badDate&&!!alias.trim()&&!!title.trim()&&!badTrailer&&(!episodic||!!series.trim()&&
     Number.isInteger(+season)&&+season>0&&+season<=99&&Number.isInteger(+number)&&+number>0&&+number<=999);
   const choices=[...new Map([...data.history,...data.saved].filter(i=>i.kind!=="music"&&i.cid!==clip.cid).map(c=>[c.cid,c])).values()];
+  function chooseCover(value?:string,input?:Blob){
+    prepare(undefined);keep(false);paint(value);setCustom(input);
+  }
+  async function prepareFull(){
+    if(!original||busy)return;
+    const controller=request.current=new AbortController();
+    wait(true);tell("");
+    try{
+      const pack=await buildPoster(original,profile,controller.signal);
+      controller.signal.throwIfAborted();
+      prepare(pack);
+    }catch{if(!controller.signal.aborted)tell("Не удалось подготовить постер. Выберите другое изображение или оставьте миниатюру.");}
+    finally{wait(false);}
+  }
   async function poster(file:File){
     wait(true);tell("");
-    try{paint(await makePoster(file));}
+    try{chooseCover(await makePoster(file),file);}
     catch{tell("Обложка не прошла проверку. Выберите другое изображение PNG или JPEG.");}
     finally{wait(false);}
   }
@@ -85,12 +107,22 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
     const video:VideoDetails|null=withdraw?null:{
       title:title.trim(),description:description.trim(),genre,short:clip.kind==="short",
       ...(cast.length?{cast}:{}),
+      ...(excerpt?{excerpt:Number(excerpt)}:{}),
+      ...(full?{poster:full.root}:keepPoster&&old?.video.poster?{poster:old.video.poster}:{}),
       ...(cover&&sendFrames&&stills.length?{stills}:{}),
       ...(date?{premiere:scheduled}:{}),
       ...(sample?{trailer:sample}:{}),...(cover?{cover}:{}),
       ...(episodic?{episode:{name:series.trim(),season:+season,number:+number}}:{})
     };
     try{
+      if(video&&full){
+        readVideo(video,clip.cid);
+        const snapshot=accountService.getSnapshot();
+        if(snapshot.profiles?.[profile]?.id!==owner.id||
+            snapshot.reputation?.[profile]?.some(m=>m.mark!=="trusted"&&[clip.cid,full.root,video.trailer].includes(m.id)))throw Error();
+        try{await pinPoster(full,profile);}
+        catch{tell("Не удалось закрепить постер. Проверьте квоту в сетевом центре или уберите большой постер.");return;}
+      }
       const result=await accountService.discovery(profile,owner.id,{op:"video",cid:clip.cid,issued:stamp,video,alias:alias.trim(),renew});
       version(result.view.library?.find(f=>f.cid===clip.cid)?.issued??result.view.withdrawn?.[clip.cid]??0);
       confirm(false);
@@ -127,7 +159,7 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
         {!!frames?.length&&<div className="vh-frames" data-auto-frames>
           <strong>Кадры из видео</strong>
           <div>{frames.map(({cover:frame,at},i)=><button type="button" key={frame} data-frame-choice={i}
-            aria-pressed={cover===frame} onClick={()=>paint(frame)}>
+            aria-pressed={cover===frame} onClick={()=>chooseCover(frame)}>
             <VideoPoster cid={clip.cid} cover={frame}/>
             <span>{i===0?"Выбор AltNet · ":""}{Math.floor(at/60)}:{String(Math.floor(at)%60).padStart(2,"0")}</span>
           </button>)}</div>
@@ -137,12 +169,23 @@ export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;fr
           <input type="file" accept="image/png,image/jpeg" aria-label="Обложка выпуска" onChange={e=>{
             const file=e.target.files?.[0];e.target.value="";if(file)void poster(file);
           }}/></label>
-        {cover&&<button className="vh-action" onClick={()=>paint(undefined)}>Убрать обложку</button>}
+        {cover&&<button className="vh-action" onClick={()=>chooseCover()}>Убрать обложку</button>}
+        {cover&&(full||keepPoster||original)&&<div className="cf-quality">
+          {full||keepPoster?<><strong data-poster-prepared>{full?"Постер · "+full.width+" × "+full.height+" · "+Math.ceil(full.car.length/1024)+" КиБ":"Постер опубликован"}</strong>
+            <button type="button" className="vc-name" onClick={()=>{prepare(undefined);keep(false);}}>Оставить только обложку</button></>:
+            <button type="button" data-prepare-poster className="vh-action" onClick={()=>void prepareFull()}>Подготовить большой постер</button>}
+          <small>Публикуется весь кадр без обрезки, до 1920 пикселей. Постер закрепляется отдельно при отправке. Удалить его можно в сетевом центре, даже если выпуск снят или не подписан.</small>
+          {full&&<img src={full.url} alt="Полный постер перед публикацией"/>}
+        </div>}
         {!!cover&&!!stills.length&&<div className="vc-stills">
           <label className="vc-check"><input type="checkbox" data-allow-stills checked={sendFrames} onChange={()=>allow(!sendFrames)}/>Показывать превью при наведении</label>
           <div>{stills.map(still=><VideoPoster key={still} cid={clip.cid} cover={still}/>)}</div>
           <small>Эти кадры будут доступны вместе с обложкой, если вы включите превью.</small>
         </div>}
+        <label>Начало видеопревью, сек.
+          <input data-preview-at type="number" placeholder="Автоматически" min="0" max="86399" step="1" value={excerpt} onChange={e=>cut(e.target.value)}/>
+          <small>До 10 секунд без звука из доступной записи. Зритель запускает фрагмент вручную.</small>
+        </label>
         <label>Трейлер в AltNet<input placeholder="CID или ipfs://…" autoComplete="off" spellCheck={false} value={trailer} maxLength={160} onChange={e=>pick(e.target.value)}/></label>
         {!!choices.length&&<select aria-label="Трейлер из видеотеки" value={choices.some(v=>v.cid===sample)?sample:""} onChange={e=>pick(e.target.value)}>
           <option value="">Из истории и сохранённых</option>{choices.map(v=><option key={v.cid} value={v.cid}>{v.title}</option>)}</select>}

@@ -8,7 +8,8 @@ import {fixture,tag} from "./groupFixture";
 import {playable,type QueueClip} from "./travel";
 import {artSize,drawArt,encodeArt} from "./videoArtwork";
 import {encodeCinema} from "./cinemaArt";
-import {relatedFilms,episodeRun,feedRows,releaseAt,forViewer,highlights,seriesGroups,videoCatalogue} from "./videoCatalogue";
+import {posterSize,previewWindow} from "./filmStudio";
+import {filmography,relatedFilms,episodeRun,feedRows,releaseAt,forViewer,highlights,seriesGroups,videoCatalogue} from "./videoCatalogue";
 import {posterPixels,publishVideo,readVideo,type VideoAction} from "./videoEditions";
 import {editShelf,emptyShelf,readShelf,videoSelection} from "../sites/movieShelf";
 
@@ -212,8 +213,9 @@ describe("Киноафиша",()=>{
     const {a,b,c}=pair(),cmd=await release(0);
     const frame=(tone:number)=>encodeCinema(new Uint8ClampedArray(80*48*4).fill(tone),true);
     const video={...cmd.video!,cover:encodeCinema(new Uint8ClampedArray(256*144*4).fill(160)),
-      description:"Л".repeat(360),stills:[frame(30),frame(100)],cast:["Вера Летова","Даниил Берег"]};
-    for(const extra of [{cast:["Лиа","лиа"]},{cast:["Х".repeat(49)]},{cast:["https://example.invalid"]},
+      poster:await root(137),excerpt:30,description:"Л".repeat(360),stills:[frame(30),frame(100)],cast:["Вера Летова","Даниил Берег"]};
+    for(const extra of [{poster:cmd.cid},{poster:video.trailer},{poster:"https://example.invalid"},{excerpt:-1},
+      {excerpt:3.2},{excerpt:86400},{poster:""},{cast:["Лиа","лиа"]},{cast:["Х".repeat(49)]},{cast:["https://example.invalid"]},
       {cast:["Вера, Ольга"]},{cast:[]},{stills:[frame(15),frame(15)]},{stills:[frame(10),frame(20),frame(30)]},
       {stills:["https://example.invalid"]},{stills:[video.cover]},{cover:undefined}]){
       expect(()=>readVideo({...video,...extra},cmd.cid)).toThrow();
@@ -223,6 +225,35 @@ describe("Киноафиша",()=>{
     await transmit(a,b);await transmit(b,c,2);
     const received=(await networkView(c,[])).sources[0].films![0].video;
     expect(received).toMatchObject(video);
+  });
+  it("ограничивает полный постер, сохраняя ориентацию и размер небольших оригиналов",()=>{
+    expect(posterSize(3840,2160)).toEqual([1920,1080]);
+    expect(posterSize(2160,3840)).toEqual([1080,1920]);
+    expect(posterSize(320,180)).toEqual([320,180]);
+    const [w,h]=posterSize(4096,4096);
+    expect(w).toBe(h);expect(w*h).toBeLessThanOrEqual(1920*1080);
+    for(const n of [0,-1,Infinity,NaN,99999])expect(()=>posterSize(n,64)).toThrow();
+  });
+  it("ограничивает превью десятью секундами и не выходит за конец короткой записи",()=>{
+    expect(previewWindow(100,30)).toEqual({start:30,end:40});
+    expect(previewWindow(100,0)).toEqual({start:0,end:10});
+    expect(previewWindow(100)).toEqual({start:12,end:22});
+    expect(previewWindow(6,200)).toEqual({start:0,end:6});
+    expect(previewWindow(13,200)).toEqual({start:3,end:13});
+    expect(()=>previewWindow(Number.NaN)).toThrow();
+  });
+  it("собирает фильмографию по полному имени, исключая тёзок с другим написанием, дубли и будущие серии",async()=>{
+    const {a}=pair();
+    for(let i=0;i<5;i++){
+      const cmd=await release(i);
+      if(i>=2)delete cmd.video!.episode;
+      if(i===4)cmd.video!.premiere=now+day;
+      cmd.video!.cast=[i===3?"Вера Северная":i===2?"ВЕРА СЕВЕР":"Вера Север"];
+      await publishVideo(a,"anon",cmd,[],now+i);
+    }
+    const {videos}=videoCatalogue((await fixture()).view(0),emptyShelf(),[],[(await networkView(a,[])).channel!]);
+    expect(filmography([...videos,...videos],"Вера Север",now+50).map(r=>r.clip.cid)).toEqual([await root(2),await root(1)]);
+    expect(filmography(videos,"Север",now+50)).toEqual([]);
   });
   it("не включает другие серии того же сериала, повторы CID и будущие выпуски в похожие",async()=>{
     const {a}=pair();

@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {ArrowLeft,ChevronLeft,ChevronRight,Clapperboard,Play} from "lucide-react";
-import {relatedFilms,releaseAt,seriesGroups,videoKey,type VideoRow} from "../core/communities/videoCatalogue";
+import {filmography,relatedFilms,releaseAt,seriesGroups,videoKey,type VideoRow} from "../core/communities/videoCatalogue";
 import {videoGenres} from "../core/communities/waveList";
 import {VideoPoster} from "./VideoPublisher";
 import "./filmPage.css";
@@ -50,9 +50,9 @@ export function HoverPoster({row}:{row:VideoRow}){
   </i>;
 }
 
-type Props={row:VideoRow;rows:VideoRow[];now:number;back:()=>void;backLabel:string;
+type Props={actor:(name:string)=>void;row:VideoRow;rows:VideoRow[];now:number;back:()=>void;backLabel:string;
   open:(row:VideoRow)=>void;play:(row:VideoRow)=>void;actions:ReactNode;by:ReactNode;children:ReactNode};
-export function FilmPage({row,rows,now,back,backLabel,open,play,actions,by,children}:Props){
+export function FilmPage({actor,row,rows,now,back,backLabel,open,play,actions,by,children}:Props){
   const v=row.edition?.video,cid=row.clip.cid,ep=row.episode;
   const ready=releaseAt(row)<=now;
   const episodes=ep?seriesGroups(rows).find(list=>list.some(r=>videoKey(r)===videoKey(row)))??[]:[];
@@ -83,7 +83,7 @@ export function FilmPage({row,rows,now,back,backLabel,open,play,actions,by,child
         <div className="vh-row cf-by">{by}</div>
         <p dir="auto">{v?.description||"Автор пока не добавил описание."}</p>
         {!!v?.cast?.length&&<div className="cf-cast" data-film-credits>
-          <strong>В ролях</strong>{v.cast.map(name=><bdi key={name}>{name}</bdi>)}
+          <strong>В ролях</strong>{v.cast.map(name=><button type="button" key={name} data-actor onClick={()=>actor(name)}><bdi>{name}</bdi></button>)}
         </div>}
         {actions}
       </div>
@@ -113,5 +113,35 @@ export function FilmPage({row,rows,now,back,backLabel,open,play,actions,by,child
         </button>)}</div>
     </section>}
     {children}
+  </section>;
+}
+
+export function ActorPage({name,rows,now,back,open}:{name:string;rows:VideoRow[];now:number;back:()=>void;open:(row:VideoRow)=>void}){
+  const [type,filter]=useState("Все");
+  const list=filmography(rows,name,now);
+  const kind=(r:VideoRow)=>r.episode?"Сериалы":r.kind==="short"?"Клипы":"Фильмы";
+  const categories=["Все","Фильмы","Сериалы","Клипы"].filter(t=>t==="Все"||list.some(r=>kind(r)===t));
+  const selected=categories.includes(type)?type:"Все";
+  const initials=name.split(/\s+/).slice(0,2).map(s=>Array.from(s)[0]).join("").toUpperCase();
+  return <section className="vc cf-film" tabIndex={-1} data-actor-page>
+    <button className="vc-name" type="button" onClick={back}><ArrowLeft size={16}/>Назад</button>
+    <div className="cf-person">
+      <div aria-hidden="true">{initials}</div>
+      <div><small>ALT / КИНО</small><h1 dir="auto">{name}</h1>
+        <p>Имя из титров в вашем каталоге. У разных людей могут совпадать имена.</p></div>
+    </div>
+    <h2>Фильмография · {list.length}</h2>
+    {categories.length>2&&<div className="vh-row">{categories.map(t=><button type="button" className="vh-action" key={t} aria-pressed={t===selected}
+      onClick={()=>filter(t)}>{t}</button>)}</div>}
+    {!list.length&&<p>Пока нет вышедших работ.</p>}
+    <div className="vh-grid">
+      {list.filter(r=>selected==="Все"||kind(r)===selected).map(r=><article key={videoKey(r)}>
+        <button className="vh-open" type="button" data-actor-film={r.clip.cid} onClick={()=>open(r)}>
+          <span className="vh-cover"><HoverPoster row={r}/><span>{r.episode?"Сериал":r.kind==="short"?"Клип":"Фильм"}</span></span>
+          <b dir="auto">{r.episode?.name??r.edition?.video.title??r.label}</b>
+        </button>
+        <small dir="auto">{r.edition?.alias} {r.genre&&genres[r.genre]?"· "+genres[r.genre]:""}</small>
+      </article>)}
+    </div>
   </section>;
 }

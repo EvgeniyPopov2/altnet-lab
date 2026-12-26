@@ -6,15 +6,16 @@ import {videoGenres} from "../core/communities/waveList";
 import type {Change,Clip,Shelf} from "../core/sites/movieShelf";
 import {AuthorButton,Discussion,Permissions} from "./Social";
 import {VideoPoster} from "./VideoPublisher";
-import {FilmPage,HoverPoster} from "./FilmPage";
+import {FilmExtras,type FilmAccess} from "./FilmExtras";
+import {ActorPage,FilmPage,HoverPoster} from "./FilmPage";
 import {CinemaHome} from "./CinemaHome";
 import "./videoCatalogue.css";
 
-type Props=ReturnType<typeof videoCatalogue>&{extras?:ReactNode;autoNext:boolean;tab:string;query:string;id:string;own:string;data:Shelf;
+type Props=ReturnType<typeof videoCatalogue>&{access:FilmAccess;extras?:ReactNode;autoNext:boolean;tab:string;query:string;id:string;own:string;data:Shelf;
   change:(action:Change)=>void;visit:(id:string)=>void;play:(items:QueueClip[],index:number)=>void;
   download:(items:QueueClip[])=>ReactNode;save:(clip:Clip)=>ReactNode};
 const genres:Record<string,string>=videoGenres;
-export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,data,change,visit,play,download,save}:Props){
+export function VideoCatalogue({access,extras,autoNext,authors,videos,tab,query,id,own,data,change,visit,play,download,save}:Props){
   const [seasons,pick]=useState<Record<string,number>>({});
   const [genre,choose]=useState(""),[limit,more]=useState(24);
   const [section,switchTo]=useState("Все");
@@ -22,7 +23,7 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
   const channel=authors.get(id),series=tab==="Сериалы",directory=tab==="Каналы"&&!id,subs=tab==="Подписки";
   const premieres=tab==="Премьеры",collections=tab==="Жанры";
   const [detailQuery,rememberQuery]=useState(query);
-  const [trail,show]=useState<string[]>([]),[unread,onlyNew]=useState(false),[source,focus]=useState("");
+  const [trail,show]=useState<(string|{actor:string;film:string})[]>([]),[unread,onlyNew]=useState(false),[source,focus]=useState("");
   const [now,tick]=useState(()=>Date.now());
   const nextDate=Math.min(...videos.map(releaseAt).filter(at=>at>now));
   useEffect(()=>{
@@ -39,7 +40,7 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
   const ranked=tab==="Для вас"?forViewer(videos.filter(v=>releaseAt(v)<=now),data):videos;
   const eligible=ranked.filter(v=>(premieres?!!v.edition:subs||releaseAt(v)<=now)&&(!id||section==="Все"||(section==="Сериалы"?!!v.episode:!v.episode&&v.kind===(section==="Фильмы"?"film":"short")))&&(!id||id===v.source)&&(!subs||data.following.includes(v.source))&&
     (tab!=="Фильмы"||!v.episode&&v.kind==="film")&&(!series||v.episode));
-  const filter=(v:VideoRow)=>(!genre||v.genre===genre)&&matches(v.label,v.edition?.video.description,v.tag,v.clip.cid,v.author,authors.get(v.source)?.name,genres[v.genre??""]);
+  const filter=(v:VideoRow)=>(!genre||v.genre===genre)&&matches(v.label,v.edition?.video.description,v.tag,v.clip.cid,v.author,authors.get(v.source)?.name,genres[v.genre??""],...(v.edition?.video.cast??[]));
   const unique=eligible.filter(v=>{
     const key=subs||premieres?videoKey(v):v.clip.cid;
     if(!filter(v)||seen.has(key))return false;
@@ -48,7 +49,8 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
   const rows=subs?feedRows(unique,data,unread,source):unique;
   if(premieres)rows.sort((a,b)=>releaseAt(b)-releaseAt(a));
   if(detailQuery!==query){rememberQuery(query);show([]);}
-  const selectedPremiere=trail.length?videos.find(r=>videoKey(r)===trail.at(-1)):undefined;
+  const focusPage=trail.at(-1);
+  const selectedPremiere=focusPage?videos.find(r=>videoKey(r)===(typeof focusPage==="string"?focusPage:focusPage.film)):undefined;
   const releases=rows.filter(v=>releaseAt(v)<=now),soon=rows.filter(v=>releaseAt(v)>now).reverse();
   const genreRows=new Map<string,VideoRow[]>();
   if(collections)for(const row of rows){
@@ -77,10 +79,10 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
     const ms=releaseAt(row)||receipts.get(videoKey(row))?.at;
     return ms?<time dateTime={new Date(ms).toISOString()}>{ms>now?"Скоро · ":""}{new Date(ms).toLocaleString("ru-RU",{day:"numeric",month:"long",year:"numeric",hour:"2-digit",minute:"2-digit"})}</time>:null;
   }
-  function openPremiere(key:string){
+  function openPremiere(key:string|{actor:string;film:string}){
     show(list=>key?[...list,key].slice(-24):list.slice(0,-1));
     requestAnimationFrame(()=>{
-      const view=document.querySelector<HTMLElement>(".vh-page [data-premiere-page], .vh-page [data-premiere-catalogue]");
+      const view=document.querySelector<HTMLElement>(".vh-page [data-premiere-page], .vh-page [data-actor-page], .vh-page [data-premiere-catalogue]");
       view?.focus({preventScroll:true});
       view?.scrollIntoView({block:"start"});
     });
@@ -122,14 +124,21 @@ export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,
     Автовоспроизведение следующей серии</label>;
   if(selectedPremiere){
     const row=selectedPremiere,v=row.edition?.video,upcoming=releaseAt(row)>now;
+    if(typeof focusPage==="object"&&v?.cast?.includes(focusPage.actor)){
+      return <ActorPage key={focusPage.actor} name={focusPage.actor} rows={videos} now={now}
+        open={r=>openPremiere(videoKey(r))} back={()=>openPremiere("")}/>;
+    }
     const backLabel=trail.length>1?"Назад":subs?"К подпискам":premieres?"К премьерам":id?"К каналу":"К каталогу";
     return <FilmPage key={videoKey(row)+":"+row.edition?.issued} row={row} rows={videos} now={now}
+      actor={actor=>openPremiere({actor,film:videoKey(row)})}
       backLabel={backLabel} back={()=>openPremiere("")} open={r=>openPremiere(videoKey(r))}
       by={<>{when(row)}{author(row)}</>} play={playOne} actions={<>
         <div className="vh-row">
           {!upcoming&&<button className="vh-action vh-primary" data-video-open={row.clip.cid} onClick={()=>playOne(row)}><Play size={16}/>Смотреть</button>}
           {v?.trailer&&!hidden.includes(v.trailer)&&<button className="vh-action" onClick={()=>play([{cid:v.trailer!,title:"Трейлер · "+v.title,
             kind:"short",network:true,sourceId:row.source,previewOf:row.clip.cid,edition:row.edition!.issued}],0)}>Трейлер</button>}
+          {access.active&&access.allowed(row)&&<FilmExtras key={access.profile+":"+String(access.allowed(row,v?.poster))}
+            access={access} row={row} ready={!upcoming}/>}
           {save(row.clip)}{!upcoming&&download([row.item])}
         </div>{row.episode&&autoplay}
       </>}>

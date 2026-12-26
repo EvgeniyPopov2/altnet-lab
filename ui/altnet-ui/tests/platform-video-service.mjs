@@ -23,7 +23,7 @@ await testPages(async({p,url,click,btn,width})=>{
     if(location.pathname==="/tests/closed")return route.fulfill({contentType:"text/html",body:"<!doctype html>"});
     if(location.pathname==="/tests/linked.webm")return route.fulfill({contentType:"video/webm",body:Buffer.from(long,"base64")});
     if(location.pathname==="/tests/controlled.webm")return route.fulfill({contentType:"video/webm",body:film});
-    if(!["/src/screens/VideoHub.tsx","/src/screens/OfflineMusic.tsx","/src/screens/OfflineVideo.tsx","/src/core/sites/movieLibrary.ts","/src/components/DownloadCenter.tsx","/src/core/sites/downloadQueue.ts"].includes(location.pathname))return route.continue();
+    if(!["/src/screens/VideoHub.tsx","/src/screens/OfflineMusic.tsx","/src/screens/OfflineVideo.tsx","/src/core/sites/movieLibrary.ts","/src/core/communities/filmStudio.ts","/src/components/DownloadCenter.tsx","/src/core/sites/downloadQueue.ts"].includes(location.pathname))return route.continue();
     const response=await route.fetch({maxRetries:2});
     return route.fulfill({response,body:(await response.text()).replaceAll("workspaceRecords()","window.testRecords")});
   });
@@ -63,10 +63,18 @@ await testPages(async({p,url,click,btn,width})=>{
       for(const [key,read] of second.parts)store.set(key,(await read()).slice().buffer);
       window.second=second.root;
       const firstPart=[...store.keys()][0];
+      let poster,episode;
       window.preview=false;
-      window.stats={start:0,other:0,roots:0,invalid:0};
+      window.stats={start:0,other:0,roots:0,invalid:0,posters:0,fragments:0};
       window.testRecords.batch=async(bucket,[{cid,volume,profile,select,op,key}])=>{
         if(bucket==="site-transport"&&op==="cancel"&&key)return [true];
+        if(bucket==="altnet-ipfs-site-cache"&&op==="read"&&key==="profile:anon:"+poster?.root)return [undefined];
+        if(bucket==="site-transport"&&profile==="anon"&&cid===poster?.root&&poster){window.stats.posters++;return [poster.car.slice().buffer];}
+        if(bucket==="site-transport"&&profile==="anon"&&episode&&cid===episode.root){
+          window.stats.fragments++;
+          if(!volume)return [episode.car.slice().buffer];
+          return [await mergeVolumes([store.get(volume)],volume,select)];
+        }
         if(bucket==="media-storage")return [window.queueStatus()];
         if(bucket!=="site-transport"||profile!=="anon"||(cid!==plan.root&&cid!==second.root)||
           (volume&&(!store.has(volume)||!(select?.length===1||window.preview&&select?.length===2)))){window.stats.invalid++;window.stats.problem={bucket,profile,op,correct:cid===plan.root,stored:store.has(volume),length:select?.length};throw Error("Некорректный запрос");}
@@ -111,6 +119,25 @@ await testPages(async({p,url,click,btn,width})=>{
           }
           return width===256||width===80?encodeCinema(pixels,width===80):encodeArt(pixels,width===200);
         };
+        const {buildPoster,posterImage}=await import("/src/core/communities/filmStudio.ts");
+        const paint=document.createElement("canvas");
+        paint.width=1920;paint.height=1080;
+        const ctx=paint.getContext("2d");
+        const sky=ctx.createLinearGradient(0,0,0,1080);
+        sky.addColorStop(0,"#151945");sky.addColorStop(.6,"#a33965");sky.addColorStop(1,"#e19263");
+        ctx.fillStyle=sky;ctx.fillRect(0,0,1920,1080);
+        ctx.fillStyle="#ffda91";ctx.beginPath();ctx.arc(1360,525,216,0,7);ctx.fill();
+        for(let k=0;k<4;k++){
+          ctx.fillStyle=["#914569","#693767","#36264e","#121431"][k];
+          ctx.beginPath();ctx.moveTo(0,1080);
+          for(let i=0;i<1921;i++)ctx.lineTo(i,640+k*91+87*Math.sin(i/152+k)+28*Math.cos(i/33)+6*Math.sin(i*.22+k)+2*Math.cos(i*1.7));
+          ctx.lineTo(1920,1080);ctx.fill();
+        }
+        ctx.fillStyle="#ffecda";ctx.font="bold 124px sans-serif";ctx.fillText("М А Я К",100,360);
+        ctx.font="32px sans-serif";ctx.fillText("О Т К Л И К    /    0 2",109,430);
+        poster=await buildPoster(await new Promise(r=>paint.toBlob(r)),"fast",signal);
+        const damaged=poster.car.slice();damaged[damaged.length-2]^=1;
+        if(await posterImage(damaged,poster.root).then(()=>true,()=>false))throw Error("Принята подмена");
         const covers=[.35,.55,.24,.73].map((sun,i)=>i===3?dusk(256,144,sun):dusk(128,72,sun));
         const planned=await makeMovie("Новая орбита",[file],()=>{},new AbortController().signal);
         window.planned=planned.root;
@@ -118,11 +145,12 @@ await testPages(async({p,url,click,btn,width})=>{
           title:"Новая орбита",description:"Скоро на канале",genre:"science",short:false,
           cover:covers[0],premiere:Date.now()+3600000,trailer:plan.root}},[]);
         for(const [i,title] of ["Старт","Эхо","Сигнал","Отклик"].entries()){
-          const cid=(await makeMovie(title,[file],()=>{},new AbortController().signal)).root;
+          episode=await makeMovie(title,[file],()=>{},new AbortController().signal);
+          const cid=episode.root;
           sessionStorage.setItem("testPreview",cid);
           await publishVideo(publisher,"anon",{op:"video",alias:"Орбита",cid,issued:0,video:{
             title,description:"Космическая экспедиция",genre:"science",short:false,cover:covers[i],trailer:plan.root,
-            cast:["Кира Северина","Марк Летний"],...(i===3?{stills:[dusk(80,48,.25),dusk(80,48,.59)]}:{}),
+            cast:["Кира Северина","Марк Летний"],...(i===3?{poster:poster.root,excerpt:4,stills:[dusk(80,48,.25),dusk(80,48,.59)]}:{}),
             episode:{name:"Маяк",season:1+(i>>1),number:1+i%2}}},[]);
         }
         for(let i=0;i<5;i++){
@@ -268,6 +296,29 @@ await testPages(async({p,url,click,btn,width})=>{
   await p.waitForFunction(()=>{const el=document.querySelector("[data-film-page] .vc-bill .vc-preview");
     const box=el?.getBoundingClientRect();return !!box&&box.top>=0&&box.bottom<innerHeight;});
   await screenshot("premiere");
+  await bill.locator("[data-actor]").first().click();
+  const person=p.locator("[data-actor-page]");
+  await person.getByRole("heading",{name:"Кира Северина"}).waitFor();
+  assert.equal(await person.locator("[data-actor-film]").count(),1);
+  await screenshot("actor");
+  await person.locator("[data-actor-film]").click();
+  await click("Назад",bill);
+  await click("Назад",person);
+  assert.equal(await p.evaluate(()=>window.stats.posters+window.stats.fragments),0);
+  await bill.locator("[data-full-poster]").click();
+  await p.waitForFunction(()=>document.querySelector(".cf-image img")?.naturalWidth===1920);
+  await screenshot("poster");
+  await p.locator(".cf-image button").click();
+  await p.locator(".cf-image button[aria-pressed=true]").waitFor();
+  await p.keyboard.press("Escape");
+  await bill.locator("[data-excerpt]").click();
+  await p.waitForFunction(()=>Number(document.querySelector("[data-excerpt-at]")?.dataset.excerptAt)>5);
+  const clip=p.frameLocator(".cf-excerpt-frame").locator("video");
+  assert.equal(await clip.evaluate(v=>v.muted&&v.volume===0&&v.videoHeight>0),true);
+  await screenshot("fragment");
+  if(width===1440)await p.locator(".cf-screen").waitFor({state:"detached",timeout:18000});
+  else await click("Закрыть просмотр",p.locator(".cf-screen"));
+  assert.equal(await p.evaluate(()=>window.stats.posters===1&&window.stats.fragments>=2),true);
   await bill.getByRole("button",{name:"Следующий кадр"}).click();
   await bill.locator('[data-film-image="1"] canvas[width="80"]').waitFor();
   await bill.getByRole("button",{name:"Обложка",exact:true}).click();
@@ -282,11 +333,13 @@ await testPages(async({p,url,click,btn,width})=>{
   await p.locator('[data-premiere="'+planned+'"]').click();
   await bill.locator(".vc-bill").getByText("Трейлер").waitFor();
   assert.equal(await bill.locator("[data-video-open]").count(),0);
+  assert.equal(await bill.locator("[data-excerpt]").count(),0);
   assert.equal(await bill.locator(".aw-download").count(),0);
   await bill.locator("[data-video-later]").waitFor();
   const due=await p.evaluate(()=>window.reschedule());
   await bill.locator('.vc-bill time[datetime="'+new Date(due).toISOString()+'"]').waitFor();
   assert.equal(await bill.locator("[data-video-open]").count(),0);
+  assert.equal(await bill.locator("[data-excerpt]").count(),0);
   await bill.locator("[data-video-open]").waitFor();
   assert.ok(await p.evaluate(()=>Date.now())>=due);
   const related=bill.locator("[data-similar-film]");

@@ -194,6 +194,7 @@ def test(stages, profile, album, soak, shared, cinema=False, channels=False):
                     episode=expect(n,"nextEpisode")
                     assert episode["automatic"] and episode["height"]==180 and episode["elapsedMs"]>=4000
                     assert episode["historyToggle"] and episode["automaticPoster"] and episode["cinemaHome"]
+                    assert episode["posterWidth"]==1920 and episode["filmography"] and episode["excerpt"]
                     assert episode["coverWidth"]==256 and all(episode[key] for key in ("cast","preview","seriesPage","similar"))
                     checks[n]["nextEpisode"]=episode
             for n in nodes:

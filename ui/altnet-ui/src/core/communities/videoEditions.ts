@@ -11,7 +11,7 @@ import {artSize,encodeArt} from "./videoArtwork";
 export const posterWidth=48,posterHeight=27,libraryCapacity=48;
 const type="altnet-channel-video-v1+jws",day=86400000,ttl=3*day;
 export type Episode={name:string;season:number;number:number};
-export type VideoDetails={cast?:string[];stills?:string[];premiere?:number;title:string;description:string;genre:string;short:boolean;trailer?:string;cover?:string;episode?:Episode};
+export type VideoDetails={poster?:string;excerpt?:number;cast?:string[];stills?:string[];premiere?:number;title:string;description:string;genre:string;short:boolean;trailer?:string;cover?:string;episode?:Episode};
 export type Edition={cid:string;issued:number;alias:string;video:VideoDetails};
 export type ChannelArt={bio:string;banner?:string;featured?:string};
 type ArtAction={op:"branding";issued:number;alias:string;art:ChannelArt|null;renew?:boolean};
@@ -62,13 +62,22 @@ function root(value:unknown){
 }
 export function readVideo(raw:unknown,cid:string):VideoDetails{
   requireValue(record(raw));
-  fields(raw,["title","description","genre","short",...["episode","cover","trailer","premiere","cast","stills"].filter(k=>Object.hasOwn(raw,k))]);
+  fields(raw,["title","description","genre","short",...["episode","cover","trailer","premiere","cast","stills","poster","excerpt"].filter(k=>Object.hasOwn(raw,k))]);
   const {title,description,genre,short,cover,trailer,episode}=raw;
   requireValue(typeof short==="boolean"&&typeof genre==="string"&&(!genre||Object.hasOwn(videoGenres,genre)));
   const video:VideoDetails={title:text(title,80),description:description===""?"":text(description,360),genre,short};
   if(raw.premiere!==undefined){
     requireValue(typeof raw.premiere==="number"&&Number.isSafeInteger(raw.premiere)&&raw.premiere>0&&raw.premiere<8640000000000000);
     video.premiere=raw.premiere;
+  }
+  if(raw.poster!==undefined){
+    const poster=root(raw.poster);
+    requireValue(!!cover&&poster!==cid&&poster!==trailer);
+    video.poster=poster;
+  }
+  if(raw.excerpt!==undefined){
+    requireValue(typeof raw.excerpt==="number"&&Number.isSafeInteger(raw.excerpt)&&raw.excerpt>=0&&raw.excerpt<86400);
+    video.excerpt=raw.excerpt;
   }
   if(raw.cast!==undefined){
     requireValue(Array.isArray(raw.cast)&&raw.cast.length>0&&raw.cast.length<=12);
@@ -136,7 +145,7 @@ async function inspect(token:string,profile:Profile,via:string,now:number):Promi
 export function visibleVideo(row:VideoRecord,marks:ReputationEntry[],now:number){
   const {cid,video,issued,art}=row.body;
   return issued>now-ttl&&issued<=now+120000&&!!(video||art)&&!marks.some(m=>m.mark!=="trusted"&&
-    [cid,video?.trailer,art?.featured,row.id,row.via.slice(0,64)].includes(m.id));
+    [cid,video?.trailer,video?.poster,art?.featured,row.id,row.via.slice(0,64)].includes(m.id));
 }
 export function purgeVideos(index:Index,now:number){
   // Истёкшие собственные выпуски остаются редактируемыми только на устройстве автора.
@@ -186,7 +195,7 @@ export async function publishVideo(index:Index,profile:Profile,cmd:VideoAction,m
   const token=await sign(type,{profile,publisher:key.x,issued,alias,cid,video},key);
   requireValue(token.length<=11200,"Сократите описание или уберите обложку. Выпуск слишком велик для обмена.");
   const row=await inspect(token,profile,"",now);
-  requireValue(!video||visibleVideo(row,marks,now),"Проверьте отметки репутации записи и трейлера.");
+  requireValue(!video||visibleVideo(row,marks,now),"Проверьте отметки репутации записи, постера и трейлера.");
   if(video&&cmd.renew)row.renewUntil=now+30*day;
   index.key=key;
   index.films=[row,...(index.films??[]).filter(r=>r!==old)];

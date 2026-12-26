@@ -156,7 +156,7 @@ export function episodeRun(rows:VideoRow[],start:VideoRow,now:number):QueueClip[
   return result.map(item=>({...item,episodeRun:true}));
 }
 
-const folded=(s:string)=>s.normalize("NFC").toLocaleLowerCase("ru");
+export const folded=(s:string)=>s.normalize("NFC").toLocaleLowerCase("ru");
 export function relatedFilms(rows:VideoRow[],current:VideoRow,now:number){
   const cast=new Set(current.edition?.video.cast?.map(folded));
   const ranked=rows.flatMap(row=>{
@@ -177,4 +177,18 @@ export function relatedFilms(rows:VideoRow[],current:VideoRow,now:number){
     if(name)series.add(name);
     seen.add(row.clip.cid);return true;
   }).slice(0,6);
+}
+
+// Имя из титров не является идентификатором участника AltNet.
+export function filmography(rows:VideoRow[],name:string,now:number){
+  const key=folded(name),seen=new Set<string>(),series=new Set<string>();
+  return rows.filter(r=>releaseAt(r)<=now&&r.edition?.video.cast?.some(s=>folded(s)===key))
+    .sort((a,b)=>releaseAt(b)-releaseAt(a)||videoKey(a).localeCompare(videoKey(b)))
+    .filter(r=>{
+      const show=r.episode&&r.source+":"+folded(r.episode.name);
+      if(seen.has(r.clip.cid)||show&&series.has(show))return false;
+      seen.add(r.clip.cid);
+      if(show)series.add(show);
+      return true;
+    });
 }

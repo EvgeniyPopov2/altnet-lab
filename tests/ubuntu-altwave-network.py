@@ -278,22 +278,27 @@ def open_remote(cid):
     return open_link(cid)
 
 
-def artwork(section):
+def artwork(section, full=False):
     selector=section+' input[type="file"]'
     see(selector)
     assert b.panel("""
         const el=win.document.querySelector(args[0]), dt=new content.DataTransfer();
         const canvas=win.document.createElement('canvas');
-        canvas.width=480;canvas.height=270;
+        canvas.width=args[1]?1920:480;canvas.height=args[1]?1080:270;
         const ctx=canvas.getContext('2d');
-        ctx.fillStyle='#336688';ctx.fillRect(0,0,480,270);
+        ctx.fillStyle='#336688';ctx.fillRect(0,0,canvas.width,canvas.height);
+        if(args[1]){
+          ctx.fillStyle='#ebefcc';
+          for(let x=0;x<canvas.width;x+=12)ctx.fillRect(x,640+Math.round(160*Math.sin(x/90)),3,398);
+          ctx.font='bold 120px sans-serif';ctx.fillText('ALTNET / '+args[2],128,410);
+        }
         ctx.fillStyle='#ffaa44';ctx.fillRect(210,0,60,270);
         const a=Uint8Array.from(atob(canvas.toDataURL('image/png').split(',')[1]),x=>x.charCodeAt(0));
         dt.items.add(new content.File(Cu.cloneInto([a],content),"poster.png",Cu.cloneInto({type:"image/png"},content)));
         el.files=dt.files;
         el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
         return true;
-    """,selector)
+    """,selector,full,node)
     see(section+" canvas.vc-poster")
 
 
@@ -317,6 +322,16 @@ def channel_exchange(own,cid):
     see(form+' [data-frame-choice="0"][aria-pressed="true"]')
     assert b.panel("return win.document.querySelector(args[0]).width",form+" canvas.vc-poster")==256
     emit("progress",phase="automatic-poster",paired=0)
+    tap(form+" [data-prepare-poster]")
+    see(form+" [data-poster-prepared]")
+    assert "320 × 180" in b.panel("return win.document.querySelector(args[0]).innerText",form+" [data-poster-prepared]")
+    artwork(form,True)
+    see(form+" [data-prepare-poster]:enabled")
+    tap(form+" [data-prepare-poster]")
+    see(form+" [data-poster-prepared]")
+    assert "1920 × 1080" in b.panel("return win.document.querySelector(args[0]).innerText",form+" [data-poster-prepared]")
+    put(form+" [data-preview-at]","7")
+    emit("progress",phase="poster-prepared",paired=0)
     tap(form+" [data-video-submit]:enabled")
     see(form+" [role=status]")
     assert b.panel("return win.document.querySelector(args[0]).innerText.startsWith('Выпуск подписан')",form+" [role=status]")
@@ -391,6 +406,12 @@ def channel_exchange(own,cid):
     see(detail+' [data-film-image="1"] canvas[width="80"]')
     tap(detail+' button[aria-label="Обложка"]')
     see(detail+' [data-film-image="0"] canvas[width="256"]')
+    tap(detail+" [data-actor]")
+    see("[data-actor-film]")
+    assert b.panel("return win.document.querySelector('[data-actor-page] h1').innerText")=="Ирина Лесная"
+    tap("[data-actor-page] > .vc-name")
+    see(detail)
+    emit("progress",phase="actor-page",paired=2)
     assert b.panel("return win.document.querySelector(args[0]).textContent",detail+" p")=="Премьера "+cid[-8:]
     tap('[data-video-tab="Жанры"]')
     see('[data-genre-collection="science"] '+entry)
@@ -410,6 +431,20 @@ def channel_exchange(own,cid):
     see(entry)
     tap(entry+" [data-feed-premiere]")
     see(detail+' time')
+    tap(detail+" [data-full-poster]")
+    def poster_ready():
+        return b.panel("""const d=win.document.querySelector('.cf-screen');
+          const img=d?.querySelector('img');
+          return img?.naturalWidth===1920&&img.naturalHeight===1080?'ok':d?.querySelector('[role=alert]')?'error':'';""")
+    wait(poster_ready,"poster received",85)
+    assert poster_ready()=="ok"
+    tap(".cf-screen-title button")
+    emit("progress",phase="poster-received",paired=2)
+    tap(detail+" [data-excerpt]")
+    wait(lambda:b.panel("""const d=win.document.querySelector('[data-excerpt-start]');
+      return d?.dataset.excerptStart==='7'&&Number(d.dataset.excerptAt)>9;"""),"preview moving",75)
+    wait(lambda:not shown(".cf-screen"),"preview finished",35)
+    emit("progress",phase="excerpt-finished",paired=2)
     tap(detail+" > .vc-name")
     tap('[data-feed-read]:enabled')
     see('[data-feed-read]:disabled')
@@ -575,7 +610,7 @@ def next_episode(own,received):
           Number(d?.querySelector('[data-playing-height]')?.dataset.playingHeight)===180;
     """,second),"second moving",35)
     tap("[data-video-close]")
-    emit("nextEpisode",automatic=True,cinemaHome=True,coverWidth=256,cast=True,preview=True,seriesPage=True,similar=True,historyToggle=True,automaticPoster=True,elapsedMs=round((time.monotonic()-start)*1000),height=180)
+    emit("nextEpisode",automatic=True,cinemaHome=True,coverWidth=256,posterWidth=1920,filmography=True,excerpt=True,cast=True,preview=True,seriesPage=True,similar=True,historyToggle=True,automaticPoster=True,elapsedMs=round((time.monotonic()-start)*1000),height=180)
 
 
 def download(cid):
