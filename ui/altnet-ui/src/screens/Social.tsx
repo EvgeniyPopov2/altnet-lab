@@ -1,14 +1,12 @@
-import {createContext,useContext,useState,type ReactNode} from "react";
+import {useContext,useState,type ReactNode} from "react";
+import {Social,type Session} from "./socialContext";
 import {Bell,Check,MessageCircle,UserRoundPlus} from "lucide-react";
-import {accountService,type Profile,type ProfileView} from "../core/identity/accountService";
-import type {NetworkView} from "../core/communities/catalogue";
+import {accountService} from "../core/identity/accountService";
+import {parseReview} from "../core/sites/filmJournal";
 import type {Comment} from "../core/communities/discussion";
-import type {Change,Shelf} from "../core/sites/movieShelf";
 import type {news} from "../core/communities/subscriptions";
 import "./social.css";
 
-type Session={open?:import("./Discovery").OpenSite;play?:(m:import("../core/communities/travel").Picked)=>void;mode:Profile;owner:ProfileView;view:NetworkView;data:Shelf;change:(action:Change)=>void};
-const Social=createContext<Session|null>(null);
 export function SocialScope({children,...session}:Session&{children:ReactNode}){
   return <Social.Provider value={session}>{children}</Social.Provider>;
 }
@@ -76,8 +74,8 @@ function Composer({session,cid,comments}:{session:Session;cid:string;comments:Co
       const original=comments.find(n=>n.key===c.reply);
       return <article key={c.key}>
         <strong dir="auto">{c.alias}</strong> <small title={c.author}>{c.mine?"Вы":c.author.slice(0,10)} · {new Date(c.issued).toLocaleString("ru-RU")}</small>
-        {c.reply&&<blockquote>{original?original.alias+" · "+original.text.slice(0,80):"Ответ на недоступный комментарий"}</blockquote>}
-        <p dir="auto">{c.text}</p>
+        {c.reply&&<blockquote>{original?original.alias+" · "+(parseReview(original)?.spoiler?"Спойлер":original.text.slice(0,80)):"Ответ на недоступный комментарий"}</blockquote>}
+        {parseReview(c)?.spoiler?<details><summary>Рецензия со спойлером</summary><p dir="auto">{c.text}</p></details>:<p dir="auto">{c.text}</p>}
         <div className="tr-choices">
           <button disabled={busy} onClick={()=>{quote(c.key);edit("");ask("");}}>Ответить</button>
           {c.mine?<><button disabled={busy} onClick={()=>{edit(c.key);name(c.alias);write(c.text);quote("");ask("");}}>Изменить</button>

@@ -51,8 +51,8 @@ export function HoverPoster({row}:{row:VideoRow}){
 }
 
 type Props={actor:(name:string)=>void;row:VideoRow;rows:VideoRow[];now:number;back:()=>void;backLabel:string;
-  open:(row:VideoRow)=>void;play:(row:VideoRow)=>void;actions:ReactNode;by:ReactNode;children:ReactNode};
-export function FilmPage({actor,row,rows,now,back,backLabel,open,play,actions,by,children}:Props){
+  open:(row:VideoRow)=>void;play:(row:VideoRow)=>void;journal:ReactNode;actions:ReactNode;by:ReactNode;children:ReactNode};
+export function FilmPage({actor,row,rows,now,back,backLabel,open,play,actions,journal,by,children}:Props){
   const v=row.edition?.video,cid=row.clip.cid,ep=row.episode;
   const ready=releaseAt(row)<=now;
   const episodes=ep?seriesGroups(rows).find(list=>list.some(r=>videoKey(r)===videoKey(row)))??[]:[];
@@ -88,6 +88,7 @@ export function FilmPage({actor,row,rows,now,back,backLabel,open,play,actions,by
         {actions}
       </div>
     </div>
+    {journal}
     {ep&&<section className="cf-series" data-film-seasons>
       <div className="vh-row"><Clapperboard size={20}/><h2>Серии</h2>
         <select aria-label="Выбрать сезон" value={season} onChange={event=>choose(Number(event.target.value))}>

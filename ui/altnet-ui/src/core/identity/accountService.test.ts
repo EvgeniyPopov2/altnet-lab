@@ -199,12 +199,25 @@ describe("Хранилище личности и адресная книга", (
         service.movieShelf("fast",fast.id,{op:"save",clip,value:true})]);
       expect(values.size).toBe(2);
       expect([...values.values()].join("")).not.toContain(clip.cid);
+      const film={source:fast.id,cid:clip.cid,title:clip.title};
+      const value={stars:4,text:"Личный текст рецензии",spoiler:true};
+      const show={name:"Наш сериал",source:fast.id,seen:[1001]};
+      await Promise.all([
+        service.movieShelf("fast",fast.id,{op:"collection",name:"Кино на выходные",first:film}),
+        service.movieShelf("fast",fast.id,{op:"opinion",film,value}),
+        service.movieShelf("fast",fast.id,{op:"favourite",show,on:true}),
+      ]);
+      for(const token of [film.cid,film.source,value.text,show.name,"Кино на выходные"])
+        expect([...values.values()].join("")).not.toContain(token);
       const late=service.movieShelf("fast",fast.id,{op:"forget"});
       service.lock();
       await expect(late).rejects.toThrow();
       await service.unlock(password);
       const result=await service.movieShelf("fast",fast.id);
       expect(result.history).toEqual([clip]);expect(result.saved).toHaveLength(1);
+      expect(result.collections).toEqual([{name:"Кино на выходные",items:[film]}]);
+      expect(result.reviews).toEqual([{...film,...value}]);
+      expect(result.shows).toEqual([show]);
       expect(result.following).toEqual([]);
       active="anon";
       expect(await service.movieShelf("anon",anon.id)).toEqual({following:["a".repeat(64)],saved:[],history:[]});

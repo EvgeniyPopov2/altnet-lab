@@ -190,12 +190,18 @@ def test(stages, profile, album, soak, shared, cinema=False, channels=False):
             if channels:
                 for n in nodes:
                     send(n,op="episodes")
+                # Никто не подписывает второй выпуск до подписки соседа на первый.
+                for n in nodes:
+                    assert expect(n,"watchingSeries")["publisher"]==previous[n]
+                for n in nodes:
+                    send(n,op="second")
                 for n in nodes:
                     episode=expect(n,"nextEpisode")
                     assert episode["automatic"] and episode["height"]==180 and episode["elapsedMs"]>=4000
                     assert episode["historyToggle"] and episode["automaticPoster"] and episode["cinemaHome"]
                     assert episode["posterWidth"]==1920 and episode["filmography"] and episode["excerpt"]
                     assert episode["coverWidth"]==256 and all(episode[key] for key in ("cast","preview","seriesPage","similar"))
+                    assert episode["reviewReceived"] and episode["episodeAlert"] and episode["seriesPublisher"]==previous[n]
                     checks[n]["nextEpisode"]=episode
             for n in nodes:
                 send(n,op="close")
@@ -212,6 +218,7 @@ def test(stages, profile, album, soak, shared, cinema=False, channels=False):
                 assert result["height"]==180 and result["position"]>=10
                 if channels:
                     checks[n]["channelArtAndLaterAfterRestart"]=True
+                    checks[n]["collectionReviewAndFavouriteAfterRestart"]=True
                 checks[n]["offline"]=result
                 log(n,"offline",result)
                 expect(n,"closed")

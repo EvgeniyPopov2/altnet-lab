@@ -350,6 +350,9 @@ def channel_exchange(own,cid):
     tap('[data-tr-tab="network"]')
     if not shown("[data-network-settings]"):
         tap(".ds-count button")
+    discussion="[data-network-settings] .so-consent input"
+    tap(discussion+":enabled")
+    see(discussion+":checked")
     select='[data-network-settings] select[aria-label="Устройство для каталога"]'
     see(select)
     peers=b.panel("return Array.from(win.document.querySelector(args[0]).options,o=>o.value).filter(Boolean)",select)
@@ -412,6 +415,20 @@ def channel_exchange(own,cid):
     tap("[data-actor-page] > .vc-name")
     see(detail)
     emit("progress",phase="actor-page",paired=2)
+    tap(detail+" [data-collect]")
+    put(detail+" [data-collection-title]","Кино "+node)
+    tap(detail+" [data-create-collection]:enabled")
+    see(detail+' [data-in-collection][aria-pressed=true]')
+    tap(detail+' [data-rate="5"]')
+    put(detail+' textarea[aria-label="Моя рецензия"]',"Отличный кадр "+cid[-8:])
+    tap(detail+" [data-save-opinion]:enabled")
+    see(detail+" [data-share-review]")
+    assert not shown(detail+' [data-film-review="mine"]')
+    tap(detail+" [data-share-review]")
+    put(detail+' input[aria-label="Подпись рецензии"]',"Зритель "+node)
+    tap(detail+" [data-publish-review]:enabled")
+    see(detail+' [data-film-review="mine"]')
+    emit("progress",phase="shared-review",paired=2)
     assert b.panel("return win.document.querySelector(args[0]).textContent",detail+" p")=="Премьера "+cid[-8:]
     tap('[data-video-tab="Жанры"]')
     see('[data-genre-collection="science"] '+entry)
@@ -555,6 +572,14 @@ def next_episode(own,received):
     tap(".cf-film > .vc-name")
     see('[data-film-page="'+received+'"]')
     tap(".cf-film > .vc-name")
+    tap('[data-video-tab="Премьеры"]')
+    tap('[data-premiere="'+own+'"]')
+    review='[data-film-page="'+own+'"] [data-film-review="peer"]'
+    see(review,130)
+    assert b.panel("return win.document.querySelector(args[0]).innerText",review+" p")=="Отличный кадр "+own[-8:]
+    assert b.panel("return win.document.querySelector(args[0]).textContent",review+" strong").endswith("5/5")
+    assert b.panel("return win.document.querySelectorAll(args[0]).length",review)==1
+    emit("progress",phase="received-review",paired=2)
     name="Экспедиция "+node
     for i,cid in enumerate([received,own],1):
         if shown("[data-video-close]"):
@@ -570,7 +595,28 @@ def next_episode(own,received):
         tap(form+" [data-video-submit]:enabled")
         see(form+" [role=status]")
         assert b.panel("return win.document.querySelector(args[0]).innerText.startsWith('Выпуск подписан')",form+" [role=status]")
-    tap("[data-video-close]")
+        tap("[data-video-close]")
+        if i==1:
+            tap('[data-video-tab="Сериалы"]')
+            previous="node"+str((int(node[-1])+1)%3+1)
+            put('.vh-page input[type="search"]',"Экспедиция "+previous)
+            see('[data-video-series] [data-film-info]',180)
+            assert b.panel("return win.document.querySelector('[data-video-series] h2').textContent")=="Экспедиция "+previous
+            tap('[data-video-series] [data-film-info]')
+            tap('[data-favourite-show][aria-pressed=false]')
+            see('[data-favourite-show][aria-pressed=true]')
+            assert not shown("[data-episode-count]")
+            emit("watchingSeries",publisher=previous)
+            assert receive()=={"op":"second"}
+    see("[data-episode-count]",180)
+    tap('[data-video-tab="Новые серии"]')
+    alert='[data-episode-alert="'+received+'"]'
+    see(alert)
+    assert b.panel("return win.document.querySelectorAll('[data-episode-alert]').length")==1
+    tap(alert+" .vh-open")
+    see('[data-film-page="'+received+'"]')
+    assert b.panel("return win.document.querySelector('.vc-bill h1').textContent")=="Экспедиция "+previous
+    wait(lambda:not shown("[data-episode-count]"),"ack episode",20)
     tap('[data-video-tab="Сериалы"]')
     put('.vh-page input[type="search"]',name)
     entry='[data-video-series] [data-video-open="'+received+'"]'
@@ -610,7 +656,7 @@ def next_episode(own,received):
           Number(d?.querySelector('[data-playing-height]')?.dataset.playingHeight)===180;
     """,second),"second moving",35)
     tap("[data-video-close]")
-    emit("nextEpisode",automatic=True,cinemaHome=True,coverWidth=256,posterWidth=1920,filmography=True,excerpt=True,cast=True,preview=True,seriesPage=True,similar=True,historyToggle=True,automaticPoster=True,elapsedMs=round((time.monotonic()-start)*1000),height=180)
+    emit("nextEpisode",reviewReceived=True,episodeAlert=True,seriesPublisher=previous,automatic=True,cinemaHome=True,coverWidth=256,posterWidth=1920,filmography=True,excerpt=True,cast=True,preview=True,seriesPage=True,similar=True,historyToggle=True,automaticPoster=True,elapsedMs=round((time.monotonic()-start)*1000),height=180)
 
 
 def download(cid):
@@ -789,6 +835,16 @@ def play(cid, hz, channels=False):
     assert socket.if_nameindex()==[(1,"lo")]
     media_section()
     if channels:
+        tap('[data-video-tab="Коллекции"]')
+        see("[data-collection]")
+        assert "Кино "+node in b.panel("return win.document.querySelector('[data-collection]').textContent")
+        tap("[data-collection]")
+        personal='[data-personal-film="'+cid+'"]'
+        see(personal)
+        assert b.panel("return win.document.querySelector(args[0]).innerText",personal+" p")=="Отличный кадр "+cid[-8:]
+        tap('[data-video-tab="Новые серии"]')
+        see(".fj-sub")
+        assert not shown("[data-episode-count]") and not shown("[data-episode-alert]")
         tap('[data-video-tab="Посмотреть позже"]')
         see('[data-video-later="'+cid+'"][aria-pressed=true]')
         see('[data-video-open="'+cid+'"]')

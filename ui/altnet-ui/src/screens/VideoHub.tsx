@@ -1,4 +1,5 @@
-import {Clock3} from "lucide-react";
+import {episodeAlerts} from "../core/sites/filmJournal";
+import {BellRing,Clock3} from "lucide-react";
 import {useReplica} from "../components/identity/useReplica";
 import {captureCinema} from "../core/identity/deviceCinema";
 import {useWaveBuffer} from "./useWaveBuffer";
@@ -6,7 +7,7 @@ import {useOfflineMusic} from "./useOfflineMusic";
 import {DownloadMusic,OfflineMusic} from "./OfflineMusic";
 import {playOfflineVideo} from "../core/sites/offlineVideo";
 import {SocialScope,Discussion} from "./Social";
-import {videoCatalogue,seriesTitle,episodeName} from "../core/communities/videoCatalogue";
+import {releaseAt,videoCatalogue,seriesTitle,episodeName} from "../core/communities/videoCatalogue";
 import type {FrameChoice} from "../core/communities/videoFrames";
 import {MyVideos,PublishVideo,VideoPoster} from "./VideoPublisher";
 import {VideoCatalogue} from "./VideoCatalogue";
@@ -47,7 +48,7 @@ import {useDiscovery} from "../core/communities/useDiscovery";
 import type {TravelControls} from "./Travel";
 type Props={music?:boolean;travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
 const musicTabs=["Музыка","Офлайн","Плейлисты","Каналы","Сохранённые","История"] as const;
-const tabs=["Для вас","Премьеры","Жанры","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Посмотреть позже","Сохранённые","История"] as const;
+const tabs=["Для вас","Коллекции","Новые серии","Премьеры","Жанры","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Посмотреть позже","Сохранённые","История"] as const;
 type Tab=typeof tabs[number]|typeof musicTabs[number];
 function time(t:number){
   const n=Math.floor(t);
@@ -207,6 +208,16 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     const {channel,sources}=directoryState.view;
     return channel&&!music&&!travel?[channel,...sources]:sources;
   },[directoryState.view,music,travel]);
+  const catalog=useMemo(()=>!music&&!travel&&shelf?videoCatalogue(owner,shelf,marks,sources):undefined,[music,travel,owner,shelf,marks,sources]);
+  const [clock,tick]=useState(()=>Date.now());
+  const now=Math.max(clock,Date.now());
+  const premieres=catalog?.videos.map(releaseAt).filter(at=>at>now)??[];
+  const nextDate=Math.min(...premieres);
+  useEffect(()=>{
+    if(!Number.isFinite(nextDate))return;
+    const timer=setTimeout(()=>tick(Date.now()),Math.max(1,Math.min(nextDate-Date.now(),86400000)));
+    return ()=>clearTimeout(timer);
+  },[nextDate,clock]);
   const channels=[owner,...owner.contacts];
   const person=channels.find(c=>c.id===channel);
   useEffect(()=>{
@@ -415,8 +426,8 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   const paused=data.history.find(c=>c.kind!=="music"&&resumeAt(c)>0&&!data.interests?.hidden.includes(c.cid)&& !marks.some(m=>m.id===c.cid && m.mark!=="trusted"));
   const seePaused=paused && !channel && !tag && !q && tab==="Для вас";
   const missing=data.following.filter(id=>!channels.some(c=>c.id===id));
-  const catalogue=!travel&&!music&&!tag&&["Для вас","Премьеры","Жанры","Фильмы","Сериалы","Каналы","Подписки"].includes(tab)?
-    videoCatalogue(owner,data,marks,sources):undefined;
+  const catalogue=!tag&&["Для вас","Коллекции","Новые серии","Премьеры","Жанры","Фильмы","Сериалы","Каналы","Подписки"].includes(tab)?catalog:undefined;
+  const count=catalog&&data.shows?.length?episodeAlerts(catalog.videos,data.shows,now).length:0;
   const social={mode:profile,owner,view:directoryState.view,data,change};
   const result=directory?cards.length:found.length;
   const home=tab==="Для вас"&&!!catalogue?.videos.length&&!q&&!tag&&!channel;
@@ -452,14 +463,14 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {loading&&<div className="vh-row"><p role="status">Проверяем оглавление через {network}…</p><button className="vh-action" onClick={()=>stop()}>Отменить</button></div>}
     <nav className="vh-row" aria-label={music?"Музыка":"Видео"}>
       <div className="vh-tabs">{(music?musicTabs:tabs).map(t=><button key={t} aria-label={t} title={t} aria-current={tab===t?"page":undefined} data-video-tab={t} onClick={()=>show(t,"",t==="Музыка"||t==="Клипы"||t==="Для вас"?initialTag:"")}>
-        {t==="История"?<History size={17}/>:t==="Сохранённые"?<Bookmark size={17}/>:null}<span>{t}</span>
+        {t==="История"?<History size={17}/>:t==="Сохранённые"?<Bookmark size={17}/>:null}<span>{t}</span>{t==="Новые серии"&&count>0&&<b className="fj-count" data-episode-count role="status" aria-label={"Новых серий · "+count}><BellRing size={13}/>{count}</b>}
       </button>)}</div>
       <label><Search size={16}/><input aria-label={music?"Поиск музыки и каналов":"Поиск видео и каналов"} placeholder={tab==="Офлайн"?"Поиск в скачанном":"Найти в подборке"} type="search" value={query} onChange={e=>{search(e.target.value);more(24);}}/></label>
     </nav>
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
     {!home&&extras}
     {catalogue&&(tab!=="Для вас"||catalogue.videos.length||data.interests?.hidden.length)?
-      <SocialScope {...social}><VideoCatalogue access={{active:visible&&!playing&&!loading,profile,
+      <SocialScope {...social}><VideoCatalogue now={now} access={{active:visible&&!playing&&!loading,profile,
         allowed:(row,poster)=>recheck(row.item)&&(!poster||!data.interests?.hidden.includes(poster)&&!marks.some(m=>m.id===poster&&m.mark!=="trusted")),
         stream:async(cid,signal)=>library.hasVideo(cid)?
           playOfflineVideo(await accountService.offlineMusic(profile,owner.id,"video"),cid,signal):watchMovie(cid,profile,signal)
