@@ -7,7 +7,8 @@ import {DownloadMusic,OfflineMusic} from "./OfflineMusic";
 import {playOfflineVideo} from "../core/sites/offlineVideo";
 import {SocialScope,Discussion} from "./Social";
 import {videoCatalogue,seriesTitle,episodeName} from "../core/communities/videoCatalogue";
-import {MyVideos,PublishVideo} from "./VideoPublisher";
+import type {FrameChoice} from "../core/communities/videoFrames";
+import {MyVideos,PublishVideo,VideoPoster} from "./VideoPublisher";
 import {VideoCatalogue} from "./VideoCatalogue";
 import {OfflineVideo} from "./OfflineVideo";
 import {playOffline} from "../core/sites/offlineMusic";
@@ -57,7 +58,7 @@ function time(t:number){
 // В кадре только оболочка плеера AltNet. Название и разметка из CAR сюда не попадают.
 
 
-function Studio({profile,open}:{profile:Profile;open:(cid:string)=>void}){
+function Studio({profile,open,onFrames}:{profile:Profile;open:(cid:string)=>void;onFrames:(cid:string,frames:FrameChoice[])=>void}){
   const [available,setAvailable]=useState<number>();
   const [error,setError]=useState(false);
   const [refresh,check]=useState(0);
@@ -76,7 +77,7 @@ function Studio({profile,open}:{profile:Profile;open:(cid:string)=>void}){
   return <div className="tor-copies">
     {error?<p role="alert">Хранилище недоступно. <button onClick={()=>check(x=>x+1)}>Повторить</button></p>:
       available===undefined?<p role="status">Проверяем свободное место…</p>:
-      <MovieLibrary profile={profile} available={available} refresh={()=>check(x=>x+1)} onPublished={plan=>open(plan.root)}/>}
+      <MovieLibrary profile={profile} onFrames={onFrames} available={available} refresh={()=>check(x=>x+1)} onPublished={plan=>open(plan.root)}/>}
   </div>;
 }
 
@@ -152,6 +153,16 @@ export default function VideoHub(props:Props){
 }
 
 function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,back,hub,visible=true,request,consume,travel}:Props&{owner:ProfileView}){
+  const [covers,keep]=useState<Map<string,FrameChoice[]>>(()=>new Map());
+  function rememberFrames(cid:string,frames:FrameChoice[]){
+    keep(old=>{
+      const next=new Map(old);
+      next.delete(cid);
+      if(frames.length)next.set(cid,frames);
+      if(next.size>6)next.delete(next.keys().next().value!);
+      return next;
+    });
+  }
   const [localShelf,setShelf]=useState<Shelf>();
   const replica=useReplica(profile);
   const remote=profile==="fast"&&!replica.error&&replica.data?.videoSync?replica.data:undefined;
@@ -407,6 +418,20 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     videoCatalogue(owner,data,marks,sources):undefined;
   const social={mode:profile,owner,view:directoryState.view,data,change};
   const result=directory?cards.length:found.length;
+  const home=tab==="Для вас"&&!!catalogue?.videos.length&&!q&&!tag&&!channel;
+  const extras=<>
+    {seePaused && <button className="vh-resume" onClick={()=>void open(paused.cid)} data-video-resume>
+      <span className="vh-still"><VideoPoster cid={paused.cid} cover={catalogue?.videos.find(v=>v.clip.cid===paused.cid)?.edition?.video.cover}/><Play size={20} fill="currentColor"/></span>
+      <span className="vh-return"><span className="vh-kicker"><History size={15}/>Продолжить просмотр{remote?.remote.some(c=>c.cid===paused.cid)?" · с другого устройства":""}</span>
+        <strong dir="auto">{paused.title}</strong>
+        <progress value={paused.at} max={paused.duration} aria-label="Просмотрено"/>
+      </span>
+      <span className="vh-left">Осталось {time(Math.floor(paused.duration)-Math.floor(paused.at))}<small>{time(paused.at)} из {time(paused.duration)}</small></span>
+    </button>}
+    {!q&&!tag&&!channel&&(tab==="Музыка"||tab==="Для вас"||tab==="Клипы")&&
+      <AltWave download={download} key={"wave-"+tab} owner={owner} sources={sources} data={data} marks={marks} change={change} play={playList}
+        kind={tab==="Музыка"?"music":tab==="Клипы"?"short":"film"}/>}
+  </>;
   return <>{travel?travel({data,marks,change,download,play:playList,error,directoryState}):<div className="vh-page" ref={top} data-video-hub={profile} data-media-section={music?"music":"video"}>
     {tab!=="Офлайн"&&<header className="vh-row">
       <div className="vh-id"><ShieldCheck size={16}/> {network} · {owner.callsign}</div>
@@ -420,7 +445,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
     {panel==="link"&&<form className="vh-row" onSubmit={e=>{e.preventDefault();void open(address);}}>
       <input data-video-address autoComplete="off" spellCheck={false} aria-label={music?"Адрес трека":"Адрес видео"} placeholder={music?"ipfs://… или CID записи":"ipfs://… или CID ролика"} value={address} maxLength={150} onChange={e=>setAddress(e.target.value)}/>
       <button className="vh-action" disabled={loading||!address.trim()}>Открыть через {network}</button></form>}
-    {panel==="studio"&&<Studio profile={profile} open={cid=>void open(cid)}/>}
+    {panel==="studio"&&<Studio profile={profile} onFrames={rememberFrames} open={cid=>void open(cid)}/>}
     {alert}
     {unavailable&&<p>Объявление недоступно. <button className="an-text-action" onClick={()=>show("Для вас")}>К видео</button></p>}
     {loading&&<div className="vh-row"><p role="status">Проверяем оглавление через {network}…</p><button className="vh-action" onClick={()=>stop()}>Отменить</button></div>}
@@ -431,19 +456,9 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       <label><Search size={16}/><input aria-label={music?"Поиск музыки и каналов":"Поиск видео и каналов"} placeholder={tab==="Офлайн"?"Поиск в скачанном":"Найти в подборке"} type="search" value={query} onChange={e=>{search(e.target.value);more(24);}}/></label>
     </nav>
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
-    {seePaused && <button className="vh-resume" onClick={()=>void open(paused.cid)} data-video-resume>
-      <span className="vh-still"><MovieCover cid={paused.cid}/><Play size={20} fill="currentColor"/></span>
-      <span className="vh-return"><span className="vh-kicker"><History size={15}/>Продолжить просмотр{remote?.remote.some(c=>c.cid===paused.cid)?" · с другого устройства":""}</span>
-        <strong dir="auto">{paused.title}</strong>
-        <progress value={paused.at} max={paused.duration} aria-label="Просмотрено"/>
-      </span>
-      <span className="vh-left">Осталось {time(Math.floor(paused.duration)-Math.floor(paused.at))}<small>{time(paused.at)} из {time(paused.duration)}</small></span>
-    </button>}
-    {!q&&!tag&&!channel&&(tab==="Музыка"||tab==="Для вас"||tab==="Клипы")&&
-      <AltWave download={download} key={"wave-"+tab} owner={owner} sources={sources} data={data} marks={marks} change={change} play={playList}
-        kind={tab==="Музыка"?"music":tab==="Клипы"?"short":"film"}/>}
+    {!home&&extras}
     {catalogue&&(tab!=="Для вас"||catalogue.videos.length||data.interests?.hidden.length)?
-      <SocialScope {...social}><VideoCatalogue autoNext={data.autoNext??(profile==="fast")} key={tab+channel} {...catalogue} tab={tab} query={q} own={owner.id} id={channel}
+      <SocialScope {...social}><VideoCatalogue extras={home?extras:null} autoNext={data.autoNext??(profile==="fast")} key={tab+channel} {...catalogue} tab={tab} query={q} own={owner.id} id={channel}
         visit={id=>show("Каналы",id)} data={data} change={change} play={playList} download={download} save={save}/></SocialScope>:
     tab==="Мои выпуски"?<MyVideos profile={profile} owner={owner} view={directoryState.view} data={data} query={q}
       open={cid=>void open(cid)} download={download}/>:
@@ -531,7 +546,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
         {copied==="failed"&&<p role="alert">Скопируйте CID из строки ниже.</p>}
         {playing.kind!=="music"&&!playing.room&&<SocialScope {...social}><Discussion cid={playing.cid}/></SocialScope>}
         <code>{playing.cid}</code>
-        {playing.kind!=="music"&&!playing.room&&<PublishVideo key={"video-"+playing.cid} profile={profile}
+        {playing.kind!=="music"&&!playing.room&&<PublishVideo frames={covers.get(playing.cid)} key={"video-"+playing.cid} profile={profile}
           owner={owner} view={directoryState.view} clip={playing} data={data}/>}
         <Share key={playing.cid} profile={profile} clip={playing} owner={owner} servers={servers} initialTag={playing.tag}/>
         {alert}

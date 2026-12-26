@@ -48,7 +48,15 @@ await testPages(async({p,url,click,btn,width})=>{
       const {makeMovie}=await import("/src/core/sites/movieLibrary.ts");
       const {mergeVolumes}=await import("/src/core/sites/film.ts");
       const file=new File([await (await fetch("/tests/controlled.webm")).blob()],"test.webm",{type:"video/webm"});
-      const plan=await makeMovie("Путь к морю",[file],()=>{},new AbortController().signal);
+      const signal=new AbortController().signal;
+      let validated;
+      const plan=await makeMovie("Путь к морю",[file],()=>{},signal,(clean,duration)=>{validated={clean,duration};});
+      if(first){
+        const {filmFrames}=await import("/src/core/communities/videoFrames.ts");
+        const frames=await filmFrames(validated.clean,validated.duration,signal);
+        if(!frames.length||frames.length>3||frames.some(f=>!f.cover||f.at<=0||f.at>=validated.duration))
+          throw Error("Нет обложек проверенного видео");
+      }
       const store=new Map();
       for(const [key,read] of plan.parts)store.set(key,(await read()).slice().buffer);
       const second=await makeMovie("Ветер · S01E02 · Море",[file],()=>{},new AbortController().signal);
@@ -159,6 +167,34 @@ await testPages(async({p,url,click,btn,width})=>{
   };
   await tab("Каналы");
   await p.evaluate(()=>dispatchEvent(new Event("altnet:directory")));
+  await p.locator("[data-video-channel]").filter({hasText:"Орбита"}).waitFor();
+  await tab("Для вас");
+  const home=p.locator("[data-cinema-home]");
+  await home.waitFor();
+  const firstCover=await home.getAttribute("data-cinema-home");
+  const upcomingCid=await p.evaluate(()=>window.planned);
+  assert.equal(await home.locator('[data-feature-choice="'+upcomingCid+'"]').count(),0);
+  await home.getByRole("button",{name:"Следующий выпуск витрины"}).click();
+  assert.notEqual(await home.getAttribute("data-cinema-home"),firstCover);
+  await home.getByRole("button",{name:"Предыдущий выпуск витрины"}).click();
+  assert.equal(await home.getAttribute("data-cinema-home"),firstCover);
+  const laterInHome=home.locator("[data-feature-later]");
+  await laterInHome.click();
+  await home.locator('[data-feature-later][aria-pressed="true"]').waitFor();
+  await laterInHome.click();
+  await home.locator('[data-feature-later][aria-pressed="false"]').waitFor();
+  await home.locator("[data-feature-choice]").filter({hasText:"Маяк"}).first().click();
+  await home.locator(".vh-backdrop canvas").waitFor();
+  await home.evaluate(el=>{
+    for(let node=el.parentElement;node;node=node.parentElement)node.scrollTop=0;
+    scrollTo(0,0);
+  });
+  assert.ok(await home.locator("[data-feature-play]").evaluate(button=>{
+    const rect=button.getBoundingClientRect();
+    return rect.bottom<=innerHeight&&rect.top>=0&&button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+  }));
+  await screenshot("home");
+  await tab("Каналы");
 
   await p.locator("[data-video-channel]").filter({hasText:"Орбита"}).click();
   await p.getByText("Кино о море и космосе").waitFor();
@@ -259,6 +295,24 @@ await testPages(async({p,url,click,btn,width})=>{
   await p.locator('[data-video-player="'+nextEpisode+'"]').waitFor({timeout:22000});
   await p.locator('.deck-main[aria-label="Пауза"]').waitFor();
   await p.locator("[data-video-close]").click();
+  await tab("Для вас");
+  const basedOnHistory=p.locator("[data-history-pick]");
+  await basedOnHistory.first().waitFor();
+  assert.equal(await p.locator('[data-history-pick="'+cid+'"]').count(),0);
+  await basedOnHistory.first().scrollIntoViewIfNeeded();
+  await screenshot("history");
+  await p.locator(".vc-options summary").click();
+  const personal=p.getByLabel("Персональные рекомендации на устройстве",{exact:true});
+  await personal.click();
+  await basedOnHistory.first().waitFor({state:"detached"});
+  assert.equal(await personal.isChecked(),false);
+  await personal.click();
+  await basedOnHistory.first().waitFor();
+  assert.equal(await personal.isChecked(),true);
+  assert.equal(await home.evaluate(el=>{
+    const ids=[...el.querySelectorAll("button[data-feature-choice],button[data-history-pick]")].map(b=>b.dataset.featureChoice??b.dataset.historyPick);
+    return new Set(ids).size===ids.length;
+  }),true);
   await tab("Сериалы");
   await autoplay.click();
   await p.locator(".vc-auto input:not(:checked)").waitFor();

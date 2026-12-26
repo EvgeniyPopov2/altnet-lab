@@ -309,8 +309,9 @@ def channel_exchange(own,cid):
     put(form+" [data-video-alias]","Канал "+node)
     put(form+" [data-video-description]","Премьера "+own[-8:])
     put(form+" fieldset select","science")
-    artwork(form)
+    see(form+' [data-frame-choice="0"][aria-pressed="true"]')
     assert b.panel("return win.document.querySelector(args[0]).width",form+" canvas.vc-poster")==128
+    emit("progress",phase="automatic-poster",paired=0)
     tap(form+" [data-video-submit]:enabled")
     see(form+" [role=status]")
     assert b.panel("return win.document.querySelector(args[0]).innerText.startsWith('Выпуск подписан')",form+" [role=status]")
@@ -334,6 +335,7 @@ def channel_exchange(own,cid):
     peers=b.panel("return Array.from(win.document.querySelector(args[0]).options,o=>o.value).filter(Boolean)",select)
     assert len(set(peers))==len(peers)==2
     retries=0
+    emit("progress",phase="sign-channel",paired=0)
     for p in peers:
         see(select+":enabled")
         put(select,p)
@@ -362,7 +364,8 @@ def channel_exchange(own,cid):
             # Reconfirm only a stale preview, never a denial or a different device.
             assert result=="stale" and attempt<2
             retries+=1
-    emit("progress",phase="channel-published",paired=len(peers))
+    emit("channelReady",paired=len(peers))
+    assert receive()=={"op":"watch"}
     check_remote(cid)
     tap('[data-video-tab="Фильмы"]')
     entry='[data-video-entry="'+cid+'"]'
@@ -403,8 +406,15 @@ def channel_exchange(own,cid):
     see(entry)
     emit("progress",phase="channel-received",paired=len(peers),banner=True,poster=True,featured=True,later=True,
          premiere=True,genre=True,feed=True,coverWidth=128,bannerWidth=200)
+    tap('[data-video-tab="Для вас"]')
+    see('[data-cinema-home]')
+    hero='[data-cinema-home="'+cid+'"]'
+    if not shown(hero):
+        tap('[data-feature-choice="'+cid+'"]')
+    see(hero+' .vh-backdrop canvas')
+    emit("progress",phase="cinema-cover",paired=len(peers),fromFrames=True)
     started=time.monotonic()
-    tap(entry+" [data-video-open]")
+    tap(hero+" [data-feature-play]")
     deck='[data-video-player="'+cid+'"]'
     see(deck,120)
     return deck,started,delay,art_ms,retries
@@ -476,6 +486,22 @@ def next_episode(own,received):
     # Only the synthetic films on the isolated lab accounts. Wait for all three
     # downloads before changing the signed edition a neighbour is watching.
     step("episode-setup")
+    if shown("[data-video-close]"):
+        tap("[data-video-close]")
+    tap('[data-video-tab="Для вас"]')
+    see("[data-cinema-home]")
+    # Each participant has only played their own clip and the preceding
+    # publisher. A third, unseen release shares the genre of the watched one.
+    see("[data-history-pick]",100)
+    assert not shown('[data-history-pick="'+received+'"]')
+    tap(".vc-options summary")
+    personal=".vc-options > label:not(.vc-auto) input"
+    assert b.panel("return win.document.querySelector(args[0]).parentElement.textContent.includes('Персональные рекомендации')",personal)
+    tap(personal)
+    wait(lambda:not shown("[data-history-pick]"),"recommendations off",20)
+    tap(personal)
+    see("[data-history-pick]")
+    tap(".vc-options summary")
     name="Экспедиция "+node
     for i,cid in enumerate([received,own],1):
         if shown("[data-video-close]"):
@@ -524,7 +550,7 @@ def next_episode(own,received):
           Number(d?.querySelector('[data-playing-height]')?.dataset.playingHeight)===180;
     """,second),"second moving",35)
     tap("[data-video-close]")
-    emit("nextEpisode",automatic=True,elapsedMs=round((time.monotonic()-start)*1000),height=180)
+    emit("nextEpisode",automatic=True,cinemaHome=True,historyToggle=True,automaticPoster=True,elapsedMs=round((time.monotonic()-start)*1000),height=180)
 
 
 def download(cid):

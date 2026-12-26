@@ -168,18 +168,32 @@ def test(stages, profile, album, soak, shared, cinema=False, channels=False):
             assert len(set(films.values()))==3
             for n in nodes:
                 send(n,cid=films[previous[n]],hz=tones[previous[n]],channels=channels)
-            for n in nodes:
-                checks[n]=dict(source=previous[n],**expect(n,"played"))
+            # Each publisher must have explicitly enabled both peers before
+            # we start the viewer clock. This is not a delivery acknowledgement.
+            if channels:
+                with ThreadPoolExecutor(max_workers=len(nodes)) as pool:
+                    ready=list(pool.map(lambda n: expect(n,"channelReady"),nodes))
+                assert all(item["paired"]==len(nodes)-1 for item in ready)
+                for n in nodes:
+                    send(n,op="watch")
+            # Drain each guest as it reports. A missing publisher can otherwise
+            # leave its own diagnostic unread while another node waits for it.
+            def watch(n):
+                check=dict(source=previous[n],**expect(n,"played"))
                 if channels:
-                    assert checks[n]["channelMs"] is not None
-                log(n, "video",checks[n])
-                assert checks[n]["liveAudio"]["longestSilenceMs"]<500, n+" video audio gap"
+                    assert check["channelMs"] is not None
+                log(n, "video",check)
+                assert check["liveAudio"]["longestSilenceMs"]<500, n+" video audio gap"
+                return check
+            with ThreadPoolExecutor(max_workers=len(nodes)) as pool:
+                checks.update(zip(nodes,pool.map(watch,nodes)))
             if channels:
                 for n in nodes:
                     send(n,op="episodes")
                 for n in nodes:
                     episode=expect(n,"nextEpisode")
                     assert episode["automatic"] and episode["height"]==180 and episode["elapsedMs"]>=4000
+                    assert episode["historyToggle"] and episode["automaticPoster"] and episode["cinemaHome"]
                     checks[n]["nextEpisode"]=episode
             for n in nodes:
                 send(n,op="close")

@@ -6,13 +6,14 @@ import {videoGenres} from "../core/communities/waveList";
 import type {Change,Clip,Shelf} from "../core/sites/movieShelf";
 import {AuthorButton,Discussion,Permissions} from "./Social";
 import {VideoPoster} from "./VideoPublisher";
+import {CinemaHome} from "./CinemaHome";
 import "./videoCatalogue.css";
 
-type Props=ReturnType<typeof videoCatalogue>&{autoNext:boolean;tab:string;query:string;id:string;own:string;data:Shelf;
+type Props=ReturnType<typeof videoCatalogue>&{extras?:ReactNode;autoNext:boolean;tab:string;query:string;id:string;own:string;data:Shelf;
   change:(action:Change)=>void;visit:(id:string)=>void;play:(items:QueueClip[],index:number)=>void;
   download:(items:QueueClip[])=>ReactNode;save:(clip:Clip)=>ReactNode};
 const genres:Record<string,string>=videoGenres;
-export function VideoCatalogue({autoNext,authors,videos,tab,query,id,own,data,change,visit,play,download,save}:Props){
+export function VideoCatalogue({extras,autoNext,authors,videos,tab,query,id,own,data,change,visit,play,download,save}:Props){
   const [seasons,pick]=useState<Record<string,number>>({});
   const [genre,choose]=useState(""),[limit,more]=useState(24);
   const [section,switchTo]=useState("Все");
@@ -33,7 +34,7 @@ export function VideoCatalogue({autoNext,authors,videos,tab,query,id,own,data,ch
   const matches=(...s:(string|undefined)[])=>s.join(" ").toLocaleLowerCase("ru").includes(query);
   const cards=[...authors].filter(([key,a])=>(subs?data.following.includes(key):!a.network||byId.has(key))&&
     matches(a.name,a.bio,key)).sort(([a],[b])=>(byId.get(b)??0)-(byId.get(a)??0));
-  const ranked=tab==="Для вас"?forViewer(videos,data):videos;
+  const ranked=tab==="Для вас"?forViewer(videos.filter(v=>releaseAt(v)<=now),data):videos;
   const eligible=ranked.filter(v=>(premieres?!!v.edition:subs||releaseAt(v)<=now)&&(!id||section==="Все"||(section==="Сериалы"?!!v.episode:!v.episode&&v.kind===(section==="Фильмы"?"film":"short")))&&(!id||id===v.source)&&(!subs||data.following.includes(v.source))&&
     (tab!=="Фильмы"||!v.episode&&v.kind==="film")&&(!series||v.episode));
   const filter=(v:VideoRow)=>(!genre||v.genre===genre)&&matches(v.label,v.edition?.video.description,v.tag,v.clip.cid,v.author,authors.get(v.source)?.name,genres[v.genre??""]);
@@ -133,6 +134,13 @@ export function VideoCatalogue({autoNext,authors,videos,tab,query,id,own,data,ch
     </section>;
   }
   return <section className="vc" aria-label="Видеокаталог" data-premiere-catalogue={premieres||subs||undefined} tabIndex={premieres||subs?-1:undefined}>
+    {tab==="Для вас"&&!query&&!genre&&!id&&<CinemaHome rows={rows} data={data} visit={visit} change={change}
+      play={playOne} name={key=>authors.get(key)?.name??"Канал"} preview={row=>{
+        const v=row.edition?.video;
+        if(v?.trailer&&!hidden.includes(v.trailer))play([{cid:v.trailer,title:"Трейлер · "+v.title,
+          kind:"short",network:true,sourceId:row.source,previewOf:row.clip.cid,edition:row.edition!.issued}],0);
+      }}/>}
+    {extras}
     {id&&<button className="vc-name" onClick={()=>visit("")}><ArrowLeft size={16}/>К каналам</button>}
     {channel?<><div className="vc-studio">
       <div className="vc-banner">{channel.art?.banner&&<VideoPoster cid="" cover={channel.art.banner} wide/>}</div>

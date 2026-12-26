@@ -7,7 +7,9 @@ import {useDownloads} from "./downloadContext";
 import {TransferList} from "./DownloadCenter";
 import type {PrivacyProfile} from "../core/policy/types";
 
-export default function MovieLibrary({profile,available,refresh,onPublished}:{profile:PrivacyProfile;available:number;refresh:()=>void;onPublished?:(plan:MoviePlan)=>void}){
+import type {FrameChoice} from "../core/communities/videoFrames";
+
+export default function MovieLibrary({profile,available,refresh,onPublished,onFrames}:{onFrames?:(cid:string,frames:FrameChoice[])=>void;profile:PrivacyProfile;available:number;refresh:()=>void;onPublished?:(plan:MoviePlan)=>void}){
   const [encoding,setEncoding]=useState<Encoding>("auto");
   const [mode,setMode]=useState<"publish"|"mirror">("publish");
   const [title,setTitle]=useState(""),[address,setAddress]=useState("");
@@ -72,10 +74,22 @@ export default function MovieLibrary({profile,available,refresh,onPublished}:{pr
         const versions=automatic?await encodeMovie(files[0],encoding,profile,available,
           (label,value)=>{setNote(label);setPercent(value);},c.signal):files;
         if(automatic)setNote("Очищаем все версии перед вычислением CID…");
+        let footage:{file:File;duration:number}|undefined;
         const prepared=publishing?await makeMovie(title,versions,automatic?
-          (a,b)=>setPercent(90+Math.round(10*a/b)):progress,c.signal):await fetchMovie(address,profile,c.signal);
+          (a,b)=>setPercent(90+Math.round(10*a/b)):progress,c.signal,(file,duration)=>{footage={file,duration};}):await fetchMovie(address,profile,c.signal);
         c.signal.throwIfAborted();
-        setPlan(prepared);setNote(automatic?"Версии готовы. Проверьте качество и размер перед раздачей.":"");
+        let caption=automatic?"Версии готовы. Проверьте качество и размер перед раздачей.":"";
+        if(onFrames&&footage){
+          setNote("Выбираем кадры для обложки на этом устройстве…");
+          const {file,duration}=footage;
+          const frames=await import("../core/communities/videoFrames")
+            .then(({filmFrames})=>filmFrames(file,duration,c.signal)).catch(()=>[]);
+          c.signal.throwIfAborted();
+          onFrames(prepared.root,frames);
+          caption=frames.length?"Обложка готова. После закрепления откройте видео и проверьте кадр перед публикацией в канале.":
+            "Не удалось подобрать кадр. Обложку можно добавить вручную в видеоканале.";
+        }
+        setPlan(prepared);setNote(caption);
       }
     }catch(e){
       setNote("");

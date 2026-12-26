@@ -17,7 +17,7 @@ export function seriesTitle(name:string,season:number,number:number,title:string
     !Number.isInteger(number)||number<1||number>999||!title.trim())return;
   return name.trim()+" · S"+String(season).padStart(2,"0")+"E"+String(number).padStart(2,"0")+" · "+title.trim();
 }
-export type VideoRow=Picked&{edition?:Edition;label:string;genre?:string;episode?:ReturnType<typeof episodeName>;item:QueueClip};
+export type VideoRow=Picked&{fromHistory?:boolean;edition?:Edition;label:string;genre?:string;episode?:ReturnType<typeof episodeName>;item:QueueClip};
 export function videoCatalogue(owner:ProfileView,shelf:Shelf,marks:ReputationEntry[],sources:PublicSource[]){
   const authors=new Map<string,{name:string;bio?:string;network?:boolean;art?:PublicSource['art']}>();
   const announcements=new Set<string>();
@@ -49,31 +49,74 @@ export function videoCatalogue(owner:ProfileView,shelf:Shelf,marks:ReputationEnt
 // издателя не должен переносить интерес пользователя к первому каналу.
 export function forViewer(rows:VideoRow[],shelf:Shelf):VideoRow[]{
   if(shelf.interests?.personal===false)return rows;
-  const watched=new Map(shelf.history.filter(h=>h.kind!=="music").map(h=>[h.cid,h]));
+  const watched=new Map(shelf.history.filter(h=>h.kind!=="music").map((h,i)=>[h.cid,{...h,rank:i}]));
   const later=new Set(shelf.later?.map(c=>c.cid));
-  const saved=new Set(shelf.saved.map(c=>c.cid));
-  const genres=new Map<string,number>(),seen=new Set<string>(),next=new Set<VideoRow>();
+  const saved=new Set(shelf.saved.filter(c=>c.kind!=="music").map(c=>c.cid));
+  const hidden=new Set(shelf.interests?.hidden);
+  const owners=new Map<string,Set<string>>();
   for(const r of rows){
-    if(!r.genre||seen.has(r.item.cid))continue;
-    const h=watched.get(r.item.cid);
-    const weight=(saved.has(r.item.cid)?3:0)+(later.has(r.item.cid)?2:0)+(h&&h.at>=Math.min(30,h.duration*.25)?1:0);
+    const ids=owners.get(r.item.cid)??new Set<string>();
+    ids.add(r.source);owners.set(r.item.cid,ids);
+  }
+  const genres=new Map<string,number>(),channels=new Map<string,number>(),next=new Set<VideoRow>();
+  const historyGenres=new Set<string>();
+  const signals=new Set<string>();
+  for(const r of rows){
+    const cid=r.item.cid;
+    if(hidden.has(cid)||signals.has(cid)||owners.get(cid)!.size>1)continue;
+    signals.add(cid);
+    const h=watched.get(cid);
+    const viewed=h&&h.at>=Math.min(30,h.duration*.25)
+      ? (1+3*Math.min(1,h.at/h.duration))/(1+h.rank/8):0;
+    const weight=(saved.has(cid)?2:0)+(later.has(cid)?1.5:0)+viewed;
     if(!weight)continue;
-    seen.add(r.item.cid);
-    genres.set(r.genre,Math.min(6,(genres.get(r.genre)??0)+weight));
+    if(viewed&&r.genre)historyGenres.add(r.genre);
+    if(r.genre)genres.set(r.genre,Math.min(8,(genres.get(r.genre)??0)+weight));
+    if(viewed)channels.set(r.source,Math.min(4,(channels.get(r.source)??0)+viewed/2));
   }
   for(const list of seriesGroups(rows)){
     for(let i=1;i<list.length;i++){
-      const prior=watched.get(list[i-1].item.cid);
-      if(prior&&prior.at>=prior.duration*.9&&!watched.has(list[i].item.cid))next.add(list[i]);
+      const before=list[i-1],after=list[i],prior=watched.get(before.item.cid);
+      if(hidden.has(before.item.cid)||hidden.has(after.item.cid)||sameNumber(before,list[i-2])||!prior||prior.at<prior.duration*.9||owners.get(before.item.cid)!.size!==1||watched.has(after.item.cid))continue;
+      if(adjacent(before,after)&&!sameNumber(after,list[i+1]))next.add(after);
     }
   }
   return rows.map(r=>{
     const h=watched.get(r.item.cid);
     const affinity=r.genre?genres.get(r.genre)??0:0;
-    const boost=next.has(r)?14:!h&&affinity?affinity:h&&h.at>=h.duration*.9?-10:0;
-    const reason=next.has(r)?"Следующая серия":boost>0?"Похожий жанр":r.reason;
-    return {...r,score:r.score+boost,reason};
-  }).sort((a,b)=>b.score-a.score);
+    const channel=channels.get(r.source)??0;
+    const completed=h&&h.at>=h.duration*.9;
+    const boost=next.has(r)?26:completed?-32:!h?affinity+channel:0;
+    const similar=!!r.genre&&historyGenres.has(r.genre);
+    const fromHistory=boost>0&&(next.has(r)||similar||channel>0);
+    const reason=next.has(r)?"Следующая серия":boost>0?similar||!channel?"Похожий жанр":"Знакомый канал":r.reason;
+    return {...r,score:r.score+boost,reason,fromHistory};
+  }).sort((a,b)=>b.score-a.score||releaseAt(b)-releaseAt(a));
+}
+
+function sameNumber(row:VideoRow,other?:VideoRow){
+  return !!other&&row.episode!.season===other.episode!.season&&row.episode!.number===other.episode!.number;
+}
+function adjacent(a:VideoRow,b:VideoRow){
+  const prev=a.episode!,next=b.episode!;
+  return next.season===prev.season?next.number===prev.number+1:next.season===prev.season+1&&next.number===1;
+}
+
+// В первой строке даём место нескольким каналам, сохраняя порядок внутри канала.
+export function highlights(rows:VideoRow[],shelf:Shelf){
+  const done=new Set(shelf.interests?.personal===false?[]:shelf.history
+    .filter(h=>h.kind!=="music"&&h.at>=h.duration*.9).map(h=>h.cid));
+  const candidates=rows.filter(v=>!done.has(v.item.cid));
+  const pool=candidates.length?candidates:rows;
+  const lead:VideoRow[]=[],rest:VideoRow[]=[];
+  const sources=new Set<string>(),cids=new Set<string>();
+  for(const row of pool){
+    if(cids.has(row.item.cid)||shelf.interests?.hidden.includes(row.item.cid))continue;
+    cids.add(row.item.cid);
+    (sources.has(row.source)?rest:lead).push(row);
+    sources.add(row.source);
+  }
+  return [...lead,...rest].slice(0,6);
 }
 export function seriesGroups(rows:VideoRow[]){
   // Псевдонимы не уникальны. Подписанные карточки разных издателей никогда не образуют общую очередь.
@@ -101,14 +144,13 @@ export function feedRows(rows:VideoRow[],data:Shelf,unread:boolean,channel=""){
 }
 export function episodeRun(rows:VideoRow[],start:VideoRow,now:number):QueueClip[]{
   if(releaseAt(start)>now)return [];
-  const group=seriesGroups(rows).find(list=>list.includes(start));
+  const same=(r:VideoRow)=>videoKey(r)===videoKey(start);
+  const group=seriesGroups(rows).find(list=>list.some(same));
   if(!group)return [start.item];
   const result=[start.item];
-  for(let i=group.indexOf(start)+1;i<group.length;i++){
-    const prev=group[i-1].episode!,row=group[i],next=row.episode!;
-    const duplicate=group[i+1]?.episode;
-    if(releaseAt(row)>now||duplicate&&duplicate.season===next.season&&duplicate.number===next.number)break;
-    if(next.season===prev.season?next.number!==prev.number+1:next.season!==prev.season+1||next.number!==1)break;
+  for(let i=group.findIndex(same)+1;i<group.length;i++){
+    const row=group[i];
+    if(releaseAt(row)>now||sameNumber(row,group[i+1])||!adjacent(group[i-1],row))break;
     result.push(row.item);
   }
   return result.map(item=>({...item,episodeRun:true}));

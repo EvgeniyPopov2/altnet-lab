@@ -6,6 +6,7 @@ import type {NetworkView} from "../core/communities/catalogue";
 import type {Clip,Shelf} from "../core/sites/movieShelf";
 import {parseSiteRoot} from "../core/sites/siteCid";
 import {videoGenres} from "../core/communities/waveList";
+import type {FrameChoice} from "../core/communities/videoFrames";
 import {drawArt} from "../core/communities/videoArtwork";
 import MovieCover from "./MovieCover";
 
@@ -31,7 +32,7 @@ function address(input:string){
   try{return parseSiteRoot(input.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();}
   catch{return "";}
 }
-export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
+export function PublishVideo({profile,owner,view,data,clip,frames}:{clip:Clip;frames?:FrameChoice[]}&Props){
   const form=useRef<HTMLDetailsElement>(null);
   const old=view.library?.find(v=>v.cid===clip.cid);
   const [stamp,version]=useState(old?.issued??view.withdrawn?.[clip.cid]??0);
@@ -43,7 +44,7 @@ export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
     return ms?new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16):"";
   });
   const [genre,choose]=useState(old?.video.genre??"");
-  const [cover,paint]=useState(old?.video.cover);
+  const [cover,paint]=useState(old?old.video.cover:frames?.[0]?.cover);
   const [trailer,pick]=useState(old?.video.trailer??"");
   const ep=old?.video.episode;
   const [episodic,toggle]=useState(!!ep),[series,setSeries]=useState(ep?.name??"");
@@ -105,6 +106,15 @@ export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
       </fieldset>
       <fieldset disabled={busy}>
         <div className="vc-preview"><VideoPoster cid={clip.cid} cover={cover}/><bdi>{title}</bdi></div>
+        {!!frames?.length&&<div className="vh-frames" data-auto-frames>
+          <strong>Кадры из видео</strong>
+          <div>{frames.map(({cover:frame,at},i)=><button type="button" key={frame} data-frame-choice={i}
+            aria-pressed={cover===frame} onClick={()=>paint(frame)}>
+            <VideoPoster cid={clip.cid} cover={frame}/>
+            <span>{i===0?"Выбор AltNet · ":""}{Math.floor(at/60)}:{String(Math.floor(at)%60).padStart(2,"0")}</span>
+          </button>)}</div>
+          <small>Проверьте, что в кадре нет личных данных. Только выбранное изображение попадёт в подписанный выпуск.</small>
+        </div>}
         <label><span><ImagePlus size={16}/> Обложка · 16∶9</span>
           <input type="file" accept="image/png,image/jpeg" aria-label="Обложка выпуска" onChange={e=>{
             const file=e.target.files?.[0];e.target.value="";if(file)void poster(file);

@@ -1,0 +1,86 @@
+/* Первый экран использует только подписанные миниатюры и локальную графику. */
+.vh-cinema {display:grid;gap:12px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.vh-marquee {position:relative;isolation:isolate;display:grid;align-items:center;overflow:hidden;
+  color:#fff;background:#101522;border-radius:22px;border:1px solid var(--an-line);min-height:clamp(340px,38cqw,466px)}
+.vh-backdrop {position:absolute;inset:0 0 0 22%;z-index:-2;animation:poster-arrive .36s ease-out}
+.vh-backdrop :is(canvas,svg) {width:100%;height:100%;display:block;object-fit:cover}
+.vh-marquee::before {content:"";position:absolute;inset:0;z-index:-1;
+  background:linear-gradient(90deg,#0b101b 0%,#0b101b 22%,#0b101be0 33%,#0b101b9e 50%,transparent 84%),
+    linear-gradient(0deg,#070d19c7,transparent 58%)}
+@keyframes poster-arrive {from{opacity:.5;transform:scale(1.035)}to{opacity:1;transform:none}}
+.vh-bill {display:grid;gap:15px;justify-items:start;min-width:0;padding:clamp(23px,4cqw,56px);max-width:62%}
+.vh-eyebrow,.vh-credit,.vh-credit button,.vh-show-buttons,.vh-marquee-nav,.vh-marquee-nav button,.vh-show-buttons button {
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.vh-eyebrow {color:#eef2fa;font-size:12px;font-weight:700;letter-spacing:.045em}
+.vh-eyebrow span {height:1px;width:21px;background:#ffffff80}
+.vh-heading {min-width:0;max-width:100%;text-shadow:0 2px 18px #05091280}
+.vh-marquee .vh-heading h1 {font:800 clamp(32px,5.1cqw,64px)/1.04 "AltNet Manrope",system-ui;
+  letter-spacing:-.043em;text-wrap:balance;color:#fff;margin:0}
+.vh-heading bdi {display:block;margin-top:8px;font-size:clamp(16px,2.1cqw,23px)}
+.vh-marquee .vh-bill p {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+  color:#e4e9f4;font-size:clamp(14px,1.42cqw,17px);line-height:1.55;margin:0;max-width:48ch}
+.vh-credit {color:#f4f4fb;font-size:13px;gap:10px}
+.vh-credit button {font-weight:700;flex-wrap:nowrap;color:white}
+.vh-credit button:hover {text-decoration:underline}
+.vh-credit span {padding:3px 9px;border-radius:7px;background:#1f293de6;border:1px solid #fff3}
+.vh-show-buttons {margin-top:5px}
+.vh-show-buttons button,.vh-marquee-nav button {padding:0 16px;justify-content:center;min-height:42px;border-radius:12px;
+  font-weight:650;color:white;background:#131a2bd9;border:1px solid #ffffff44;transition:background .18s ease}
+.vh-show-buttons .vh-play-feature {background:var(--an-accent);color:var(--an-on-accent);border-color:transparent}
+.vh-show-buttons button:hover,.vh-marquee-nav button:hover {background:#fff;color:#161d2e}
+.vh-marquee-nav {position:absolute;bottom:22px;right:24px;font-variant-numeric:tabular-nums}
+.vh-marquee-nav button {width:40px;min-height:40px;padding:0;border-radius:50%}
+.vh-marquee-nav span {margin-inline:8px;font-weight:650;text-shadow:0 1px 5px #000}
+.vh-strip {display:grid;grid-auto-flow:column;grid-auto-columns:clamp(148px,calc((100% - 60px)/6),220px);
+  gap:12px;padding:4px 3px 9px;overflow-x:auto;scroll-snap-type:x proximity;scrollbar-width:thin}
+.vh-strip button {text-align:left;scroll-snap-align:start;align-self:start;min-width:0}
+.vh-strip button>div {position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:11px;border:2px solid transparent}
+.vh-strip button[aria-pressed=true]>div {border-color:var(--an-accent);box-shadow:0 0 0 1px var(--an-bg)}
+.vh-strip button:hover>div {border-color:var(--an-ink)}
+.vh-strip button :is(canvas,svg) {width:100%;height:100%;display:block;object-fit:cover}
+.vh-strip strong,.vh-strip small {display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;margin:5px 3px 0}
+.vh-strip progress {position:absolute;bottom:0;left:0;width:100%;height:4px;accent-color:var(--an-accent)}
+.vh-frames {display:grid;gap:8px}
+.vh-frames>div {display:flex;gap:5px;flex-wrap:wrap}
+.vh-frames button {display:grid;gap:4px;width:clamp(78px,30%,132px);font-size:12px}
+.vh-frames button .vc-poster {aspect-ratio:16/9;object-fit:cover;border-radius:8px;border:2px solid transparent}
+.vh-frames button[aria-pressed=true] canvas {border-color:var(--an-accent)}
+@container (max-width:740px){
+  .vh-marquee {min-height:0;border-radius:17px}
+  .vh-backdrop {inset:0 0 auto;aspect-ratio:16/9}
+  .vh-marquee::before {background:linear-gradient(0deg,#0b101b 0%,#0b101b 18%,#0b101bdf 34%,transparent 87%);
+    height:58cqw;box-shadow:0 160px 0 160px #0b101b}
+  .vh-bill {padding:0 17px 18px;margin-top:35cqw;max-width:none;gap:11px}
+  .vh-show-buttons {gap:6px}
+  .vh-show-buttons button {font-size:13px;padding:0 11px;min-height:40px}
+  .vh-marquee-nav {position:relative;inset:auto;justify-content:space-between;padding:0 17px 14px}
+  .vh-marquee-nav span {margin:0 auto 0 0}
+  .vh-marquee-nav button {width:36px;min-height:36px}
+  .vh-strip {grid-auto-columns:clamp(126px,41cqw,192px)}
+}
+@media (prefers-reduced-motion:reduce){
+  .vh-backdrop {animation:none}
+  .vh-show-buttons button,.vh-marquee-nav button {transition:none}
+}
+.vh-strip .vh-because {color:var(--an-accent)}
+.vh-cinema button:focus-visible {outline:2px solid currentColor;outline-offset:-2px}
+.vh-bill,.vh-credit bdi {overflow-wrap:anywhere;min-width:0}
+.vh-credit,.vh-credit button,.vh-show-buttons {max-width:100%}
+.vh-cinema h2 {margin:8px 0 0;font-size:1.2rem}
+.vh-personal .vh-strip {margin-top:10px}
+
+/* На широком экране поле поиска делит строку с навигацией, на телефоне
+   кнопки доступны свайпом и с клавиатуры, подписи остаются целиком. */
+.vh-page[data-media-section="video"]:has(.vh-cinema) {padding-top:16px;row-gap:12px}
+@container (min-width:831px){
+  .vh-page[data-media-section="video"]>nav {display:grid;grid-template-columns:minmax(0,1fr) 210px;gap:12px}
+  .vh-page[data-media-section="video"]>nav .vh-tabs {row-gap:0}
+  .vh-page[data-media-section="video"]>nav button {padding:8px 10px}
+}
+@container (max-width:620px){
+  .vh-page[data-media-section="video"]>nav .vh-tabs {
+    width:100%;display:grid;grid-template-rows:repeat(2,auto);grid-auto-flow:column;
+    grid-auto-columns:max-content;scroll-snap-type:x proximity;overflow-x:auto;overscroll-behavior-inline:contain}
+  .vh-page[data-media-section="video"]>nav .vh-tabs button {scroll-snap-align:start;justify-content:flex-start}
+  .vh-page[data-media-section="video"]>nav .vh-tabs svg+span {display:block}
+}
