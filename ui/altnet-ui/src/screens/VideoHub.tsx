@@ -46,7 +46,7 @@ import {useDiscovery} from "../core/communities/useDiscovery";
 import type {TravelControls} from "./Travel";
 type Props={music?:boolean;travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
 const musicTabs=["Музыка","Офлайн","Плейлисты","Каналы","Сохранённые","История"] as const;
-const tabs=["Для вас","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Посмотреть позже","Сохранённые","История"] as const;
+const tabs=["Для вас","Премьеры","Жанры","Фильмы","Сериалы","Клипы","Офлайн","Плейлисты","Подписки","Каналы","Мои выпуски","Посмотреть позже","Сохранённые","История"] as const;
 type Tab=typeof tabs[number]|typeof musicTabs[number];
 function time(t:number){
   const n=Math.floor(t);
@@ -403,7 +403,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
   const paused=data.history.find(c=>c.kind!=="music"&&resumeAt(c)>0&&!data.interests?.hidden.includes(c.cid)&& !marks.some(m=>m.id===c.cid && m.mark!=="trusted"));
   const seePaused=paused && !channel && !tag && !q && tab==="Для вас";
   const missing=data.following.filter(id=>!channels.some(c=>c.id===id));
-  const catalogue=!travel&&!music&&!tag&&["Для вас","Фильмы","Сериалы","Каналы","Подписки"].includes(tab)?
+  const catalogue=!travel&&!music&&!tag&&["Для вас","Премьеры","Жанры","Фильмы","Сериалы","Каналы","Подписки"].includes(tab)?
     videoCatalogue(owner,data,marks,sources):undefined;
   const social={mode:profile,owner,view:directoryState.view,data,change};
   const result=directory?cards.length:found.length;
@@ -443,7 +443,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       <AltWave download={download} key={"wave-"+tab} owner={owner} sources={sources} data={data} marks={marks} change={change} play={playList}
         kind={tab==="Музыка"?"music":tab==="Клипы"?"short":"film"}/>}
     {catalogue&&(tab!=="Для вас"||catalogue.videos.length||data.interests?.hidden.length)?
-      <SocialScope {...social}><VideoCatalogue key={tab+channel} {...catalogue} tab={tab} query={q} own={owner.id} id={channel}
+      <SocialScope {...social}><VideoCatalogue autoNext={data.autoNext??(profile==="fast")} key={tab+channel} {...catalogue} tab={tab} query={q} own={owner.id} id={channel}
         visit={id=>show("Каналы",id)} data={data} change={change} play={playList} download={download} save={save}/></SocialScope>:
     tab==="Мои выпуски"?<MyVideos profile={profile} owner={owner} view={directoryState.view} data={data} query={q}
       open={cid=>void open(cid)} download={download}/>:
@@ -504,12 +504,14 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
       nextShow={r=>void open(r.cid,undefined,r)}
       fade={fade} sound={sound} onSound={setSound} cover={playing.kind==="music"?cover(playing.cid):undefined}
       stop={stop} mini={mini} fold={fold} radio={radio} repeat={repeat} toggle={()=>loop(!repeat)}
-      count={queue&&(queue.items.length>1||active?.wave||playing.kind==="music")?((queue.index+1)+" / "+queue.items.length):undefined} upNext={queue?.items[queue.index+1]?.title}
+      count={queue&&(queue.items.length>1||active?.wave||playing.kind==="music")?((queue.index+1)+" / "+queue.items.length):undefined} upNext={active?.episodeRun?upcoming?.title.replace(/^\[#[a-z]{1,16}\] /,""):upcoming?.title}
       wave={!!active?.wave} onPulse={active?.wave?remaining=>{misses.current=[];buffer.warm(remaining);}:undefined}
       onFault={active?.wave?()=>retryWave(active):undefined}
       next={queue&&(active?.wave||repeat||queue.index+1<queue.items.length)?()=>advance(true):undefined}
       prev={queue&&queue.index>0?()=>playList(queue.items,queue.index-1,true):undefined}
+      episodeNext={!!active?.episodeRun&&!!upcoming&&eligible(upcoming)&&!playing.room&&(data.autoNext??(profile==="fast"))}
       ended={()=>{
+        if(active?.episodeRun&&(!upcoming||!eligible(upcoming)||!(data.autoNext??(profile==="fast"))))return;
         if(playing.room){if(!currentCinema(hub,playing.room)?.audience?.choices.length)stop("Показ завершён.");return;}
         advance();
       }}
@@ -520,6 +522,8 @@ function Catalog({profile,owner,servers,initialTag,initialTab:destination,music,
             <option value="0">Выкл.</option><option value="1.5">1,5 с</option><option value="3">3 с</option>
           </select></label>
         </div>}
+        {active?.episodeRun&&<label className="vh-row"><input type="checkbox" checked={data.autoNext??(profile==="fast")}
+          onChange={e=>void change({op:"autoNext",value:e.target.checked})}/>Автовоспроизведение следующей серии</label>}
         {playing.kind!=="music"&&download([{cid:playing.cid,title:playing.title,kind:playing.kind}])}
         <div className="vh-row">{save(playing)}<AddTrack data={data} change={change} clip={playing}/>
           <button className="vh-action" disabled={copied==="pending"} onClick={()=>void copyMovie(playing.cid,pending.current,copy)}><Copy size={16}/>{copied==="done"?"Скопировано":"Скопировать ссылку"}</button>

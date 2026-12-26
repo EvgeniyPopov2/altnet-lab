@@ -89,3 +89,27 @@ export function seriesGroups(rows:VideoRow[]){
     a.episode!.number-b.episode!.number||a.item.cid.localeCompare(b.item.cid));
   return [...groups.values()];
 }
+
+export const videoKey=(row:VideoRow)=>row.source+":"+row.clip.cid;
+export const releaseAt=(row:VideoRow)=>row.edition?.video.premiere??row.edition?.issued??0;
+export function feedRows(rows:VideoRow[],data:Shelf,unread:boolean,channel=""){
+  const receipts=new Map(data.news?.map(n=>[n.author+":"+n.cid,n]));
+  const following=new Set(data.following);
+  const stamp=(row:VideoRow)=>releaseAt(row)||receipts.get(videoKey(row))?.at||0;
+  return rows.filter(r=>following.has(r.source)&&(!channel||r.source===channel)&&(!unread||!receipts.get(videoKey(r))?.read))
+    .sort((a,b)=>stamp(b)-stamp(a)||videoKey(a).localeCompare(videoKey(b)));
+}
+export function episodeRun(rows:VideoRow[],start:VideoRow,now:number):QueueClip[]{
+  if(releaseAt(start)>now)return [];
+  const group=seriesGroups(rows).find(list=>list.includes(start));
+  if(!group)return [start.item];
+  const result=[start.item];
+  for(let i=group.indexOf(start)+1;i<group.length;i++){
+    const prev=group[i-1].episode!,row=group[i],next=row.episode!;
+    const duplicate=group[i+1]?.episode;
+    if(releaseAt(row)>now||duplicate&&duplicate.season===next.season&&duplicate.number===next.number)break;
+    if(next.season===prev.season?next.number!==prev.number+1:next.season!==prev.season+1||next.number!==1)break;
+    result.push(row.item);
+  }
+  return result.map(item=>({...item,episodeRun:true}));
+}

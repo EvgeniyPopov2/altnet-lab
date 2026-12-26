@@ -28,7 +28,7 @@ export function parseBatch(raw:unknown):CatalogueBatch{
   requireValue(raw.kind==="discovery"&&typeof raw.tag==="string"&&/^c[a-f0-9]{15}$/.test(raw.tag)&&raw.epoch===1&&
     typeof raw.seq==="number"&&Number.isSafeInteger(raw.seq)&&raw.seq>0&&typeof raw.hello==="boolean"&&typeof raw.end==="boolean"&&
     !(raw.hello&&raw.end)&&Array.isArray(raw.ads)&&raw.ads.length<=8&&(!raw.end||!raw.ads.length)&&
-    raw.ads.every(t=>typeof t==="string"&&t.length<=3200)&&new Set(raw.ads).size===raw.ads.length&&raw.ads.join("").length<=18000);
+    raw.ads.every(t=>typeof t==="string"&&(t.length<=3200||t.length<=11200&&videoToken(t)))&&new Set(raw.ads).size===raw.ads.length&&raw.ads.join("").length<=18000);
   if(social)requireValue(typeof raw.talk==="boolean"&&!raw.end&&Array.isArray(raw.posts)&&raw.posts.length<=4&&
     (raw.talk&&!raw.hello||!raw.posts.length)&&raw.posts.every(t=>typeof t==="string"&&t.length<=3200)&&
     raw.posts.join("").length+raw.ads.join("").length<=18000);

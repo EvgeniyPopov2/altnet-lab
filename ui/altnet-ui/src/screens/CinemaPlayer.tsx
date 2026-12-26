@@ -17,7 +17,7 @@ import "./cinema.css";
 export type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number;kind:"film"|"music"|"short";room?:Watching};
 type Sample={at:number;until?:number;height?:number;rate:number;paused:boolean;muted:boolean;volume:number;waiting:boolean;reason:string};
 type Sound={muted:boolean;volume:number};
-type Props={
+type Props={episodeNext?:boolean;
   fade?:number;cover?:string;sound:Sound;onSound:(value:Sound)=>void;
   reel?:boolean;radio?:boolean;wave?:boolean;onPulse?:(remaining:number)=>void;onFault?:()=>void;
   nextShow:(r:WatchRequest)=>void;film:Playing;hub?:Communities;visible:boolean;children:ReactNode;stop:(reason?:string)=>void;
@@ -30,10 +30,21 @@ function time(t:number){
     .map((v,i)=>String(v).padStart(i?2:1,"0")).join(":");
 }
 
-export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,wave,onPulse,onFault,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
+export default function CinemaPlayer({episodeNext,film,fade,cover,reel,radio,sound,onSound,wave,onPulse,onFault,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
   const frame=useRef<HTMLIFrameElement>(null),box=useRef<HTMLElement>(null);
   const swipe=useRef<{x:number;y:number}>(null);
   const lastStep=useRef(0);
+  const [countdown,countFrom]=useState<number|null>(null);
+  const finish=useMediaEvent(()=>{countFrom(null);ended();});
+  useEffect(()=>{
+    if(countdown===null)return;
+    const timer=window.setTimeout(()=>{
+      if(!episodeNext)countFrom(null);
+      else if(countdown<=1)finish();
+      else countFrom(countdown-1);
+    },episodeNext?1000:0);
+    return ()=>window.clearTimeout(timer);
+  },[episodeNext,countdown,finish]);
   const step=useMediaEvent((direction:number)=>{
     const at=Date.now();
     if(at-lastStep.current<240)return;
@@ -136,6 +147,7 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
       if(!Number.isFinite(volume)||volume<0||volume>1)return;
       if(!Number.isFinite(at)||at<0||at>duration+.3||![.5,.75,1,1.25,1.5,2].includes(rate)||
         [paused,muted,waiting].some(v=>typeof v!=="boolean")||typeof reason!=="string")return;
+      if(reason==="playing"||reason==="seeked")countFrom(null);
       if(reason==="playing"&&!paused)missingOutput(false);
       if(reason==="volumechange"||reason==="sound")onSound({volume,muted});
       if(!paused&&!waiting&&at>0&&reason==="timeupdate")onPulse?.(duration-at);
@@ -184,8 +196,13 @@ export default function CinemaPlayer({film,fade,cover,reel,radio,sound,onSound,w
         <button data-video-close aria-label={room&&!guest?"Завершить показ":"Закрыть плеер"} onClick={()=>stop()}><X/></button>
       </header>
       <div className={room?"cinema-stage":"cinema-standalone"}>
+      {episodeNext&&countdown!==null&&<div className="vc-upnext" data-next-episode>
+        <div><small>Следующая серия через {countdown} с</small><strong dir="auto">{upNext}</strong></div>
+        <button type="button" onClick={()=>countFrom(null)}>Отмена</button>
+        <button type="button" onClick={finish}>Смотреть сейчас</button>
+      </div>}
       <LocalSiteFrame html={stageHtml} paths={["index.html"]} fragment="" assetCount={1} loadMedia={film.loadMedia}
-        title={film.title} frameRef={frame} className="vh-frame" autoplay onEnded={ended}
+        title={film.title} frameRef={frame} className="vh-frame" autoplay onEnded={()=>episodeNext?countFrom(5):ended()}
         movie={{start:film.start,duration,progress,ready:()=>{
           // Сообщения доставляются по порядку, между установкой позиции и стартом.
           if(audio&&fade)send("fade",{seconds:fade});

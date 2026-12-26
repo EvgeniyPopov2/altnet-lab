@@ -75,3 +75,33 @@
   .vc-sections select {margin-inline-start:0}
   .vc-studio .vc-icon {width:52px;height:52px;border-radius:16px;margin-top:-28px}
 }
+
+.vc-show>button:first-child {display:grid;grid-template-columns:minmax(0,1fr);gap:9px;text-align:start;padding:0;width:100%;overflow-wrap:anywhere}
+.vc-show strong {font-size:17px;line-height:1.35}
+.vc-show .vc-preview {width:100%}
+.vc-show .vc-preview canvas {transition:transform .32s ease}
+.vc-show button:hover .vc-preview canvas {transform:scale(1.04)}
+.vc time {display:block;font-size:13px;font-variant-numeric:tabular-nums;color:var(--an-accent);margin-block:5px}
+.vc-bill {background:linear-gradient(130deg,var(--an-surface),color-mix(in srgb,var(--an-accent) 9%,var(--an-surface)));padding:clamp(12px,3cqw,30px)}
+.vc-bill h2 {margin-top:8px;font-size:clamp(22px,3cqw,34px)}
+.vc-auto {display:flex;align-items:center;gap:8px;padding-block:10px}
+.vc-auto input {accent-color:var(--an-accent)}
+.vc-list summary {cursor:pointer;font-weight:650;min-height:32px}
+.vc-list p {margin-block:0 12px}
+.vc-list .vh-channels {margin-block:10px}
+.an-theatre .cinema-standalone:has(> .vc-upnext) {display:block;position:relative;min-width:0}
+.vc-upnext {position:absolute;box-sizing:border-box;inset:auto 10px 12px auto;width:min(490px,calc(100% - 20px));display:flex;gap:8px;align-items:center;flex-wrap:wrap;z-index:5;
+  background:#10141bf5;color:white;border:1px solid #ffffff36;border-radius:14px;padding:12px;box-shadow:0 8px 26px #0005}
+.vc-upnext div {display:grid;min-width:0;flex:1 1 144px;gap:4px}
+.an-theatre .cinema-deck .vc-upnext small {color:#dae4ee;opacity:1}
+.vc-upnext strong {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vc-upnext button {padding:8px;border-radius:9px;color:white;background:#394250}
+.vc-upnext button:last-child {color:var(--an-on-accent,#192216);background:var(--signal)}
+.vc-upnext button:focus-visible {outline:2px solid white;outline-offset:2px}
+@container(max-width:440px){
+  .vc-upnext {padding:8px;gap:6px;font-size:13px}
+  .vc-upnext div {flex-basis:100%}
+}
+@media (prefers-reduced-motion:reduce){.vc-show .vc-preview canvas {transition:none}}
+.vc-date {display:grid;gap:6px;max-width:28em;margin-block:12px}
+.vc-date input {min-width:0;width:100%;padding:8px 12px;border:1px solid var(--an-line);border-radius:10px;background:var(--an-surface);color:inherit}

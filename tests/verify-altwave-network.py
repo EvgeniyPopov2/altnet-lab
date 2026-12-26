@@ -174,6 +174,13 @@ def test(stages, profile, album, soak, shared, cinema=False, channels=False):
                     assert checks[n]["channelMs"] is not None
                 log(n, "video",checks[n])
                 assert checks[n]["liveAudio"]["longestSilenceMs"]<500, n+" video audio gap"
+            if channels:
+                for n in nodes:
+                    send(n,op="episodes")
+                for n in nodes:
+                    episode=expect(n,"nextEpisode")
+                    assert episode["automatic"] and episode["height"]==180 and episode["elapsedMs"]>=4000
+                    checks[n]["nextEpisode"]=episode
             for n in nodes:
                 send(n,op="close")
             for n in nodes:

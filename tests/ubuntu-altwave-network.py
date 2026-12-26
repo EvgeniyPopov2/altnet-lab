@@ -308,7 +308,9 @@ def channel_exchange(own,cid):
     see(form+" [data-video-alias]")
     put(form+" [data-video-alias]","Канал "+node)
     put(form+" [data-video-description]","Премьера "+own[-8:])
+    put(form+" fieldset select","science")
     artwork(form)
+    assert b.panel("return win.document.querySelector(args[0]).width",form+" canvas.vc-poster")==128
     tap(form+" [data-video-submit]:enabled")
     see(form+" [role=status]")
     assert b.panel("return win.document.querySelector(args[0]).innerText.startsWith('Выпуск подписан')",form+" [role=status]")
@@ -369,6 +371,15 @@ def channel_exchange(own,cid):
     assert b.panel("return win.document.querySelector(args[0]).textContent",entry+" .vc-synopsis")=="Премьера "+cid[-8:]
     delay=round((time.monotonic()-since)*1000)
     see(entry+" canvas.vc-poster")
+    assert b.panel("return win.document.querySelector(args[0]).width",entry+" canvas.vc-poster")==128
+    tap('[data-video-tab="Премьеры"]')
+    tap('[data-premiere="'+cid+'"]')
+    detail='[data-premiere-page="'+cid+'"]'
+    see(detail+' time')
+    see(detail+' [data-video-open]')
+    assert b.panel("return win.document.querySelector(args[0]).textContent",detail+" p")=="Премьера "+cid[-8:]
+    tap('[data-video-tab="Жанры"]')
+    see('[data-genre-collection="science"] '+entry)
     tap(entry+" [data-video-later]")
     see(entry+' [data-video-later][aria-pressed=true]')
     tap(entry+" .vc-name")
@@ -377,7 +388,21 @@ def channel_exchange(own,cid):
     see("[data-channel-featured]")
     assert b.panel("return win.document.querySelector('.vc-studio p').textContent")=="Видео "+cid[-8:]
     assert b.panel("return win.document.querySelector('[data-channel-featured] p').textContent")=="Премьера "+cid[-8:]
-    emit("progress",phase="channel-received",paired=len(peers),banner=True,poster=True,featured=True,later=True)
+    assert b.panel("return win.document.querySelector('.vc-studio .vc-banner canvas').width")==200
+    tap('.vc-studio .so-author[aria-pressed=false]')
+    see('.vc-studio .so-author[aria-pressed=true]')
+    tap('[data-video-tab="Подписки"]')
+    tap('[data-feed-unread]')
+    see(entry)
+    tap(entry+" [data-feed-premiere]")
+    see(detail+' time')
+    tap(detail+" > .vc-name")
+    tap('[data-feed-read]:enabled')
+    see('[data-feed-read]:disabled')
+    tap('.vc-sections button:first-child')
+    see(entry)
+    emit("progress",phase="channel-received",paired=len(peers),banner=True,poster=True,featured=True,later=True,
+         premiere=True,genre=True,feed=True,coverWidth=128,bannerWidth=200)
     started=time.monotonic()
     tap(entry+" [data-video-open]")
     deck='[data-video-player="'+cid+'"]'
@@ -445,6 +470,61 @@ def watch_video(cid,hz,own=None):
     emit("played",channelMs=channel_ms,artMs=art_ms,consentRefreshes=retries,ms=start_ms,until=at,seen=seen,maxStepMs=round(worst*1000),height=height,
          liveAudio=silence(frames),silentWindowsMs=[i*100 for i,v in enumerate(frames) if not v][:30],
          signalMs=heard*100,incoming=incoming,outgoing=outgoing)
+
+
+def next_episode(own,received):
+    # Only the synthetic films on the isolated lab accounts. Wait for all three
+    # downloads before changing the signed edition a neighbour is watching.
+    step("episode-setup")
+    name="Экспедиция "+node
+    for i,cid in enumerate([received,own],1):
+        if shown("[data-video-close]"):
+            tap("[data-video-close]")
+        deck,_=open_link(cid)
+        form=deck+" [data-video-publish]"
+        tap(form+" summary")
+        put(form+" [data-video-alias]","Канал "+node)
+        tap(form+" fieldset .vc-check input")
+        see(form+" .vc-episode")
+        put(form+" .vc-episode input[maxlength]",name)
+        put(form+' .vc-episode input[max="999"]',str(i))
+        tap(form+" [data-video-submit]:enabled")
+        see(form+" [role=status]")
+        assert b.panel("return win.document.querySelector(args[0]).innerText.startsWith('Выпуск подписан')",form+" [role=status]")
+    tap("[data-video-close]")
+    tap('[data-video-tab="Сериалы"]')
+    put('.vh-page input[type="search"]',name)
+    entry='[data-video-series] [data-video-open="'+received+'"]'
+    see(entry)
+    see('[data-video-series] [data-video-open="'+own+'"]')
+    assert b.panel("return win.document.querySelectorAll(args[0]).length===1",entry)
+    auto=".vc-auto input"
+    see(auto)
+    assert b.panel("return win.document.querySelector(args[0]).checked",auto)==(profile=="fast")
+    if profile!="fast":
+        tap(auto)
+        see(auto+":checked")
+    tap(entry)
+    meter='[data-video-player="'+received+'"] .deck-meter input'
+    see(meter,60)
+    start_if_paused()
+    wait(lambda:b.panel("return Number(win.document.querySelector(args[0])?.max)>177",meter),"first duration",30)
+    b.panel("""
+        const el=win.document.querySelector(args[0]);
+        Object.getOwnPropertyDescriptor(content.HTMLInputElement.prototype,"value").set.call(el,"176");
+        el.dispatchEvent(new content.Event("input",Cu.cloneInto({bubbles:true},content)));
+    """,meter)
+    see("[data-next-episode]",35)
+    start=time.monotonic()
+    second='[data-video-player="'+own+'"]'
+    see(second,70)
+    wait(lambda:b.panel("""
+        const d=win.document.querySelector(args[0]);
+        return Number(d?.querySelector('.deck-meter input')?.value)>=2 &&
+          Number(d?.querySelector('[data-playing-height]')?.dataset.playingHeight)===180;
+    """,second),"second moving",35)
+    tap("[data-video-close]")
+    emit("nextEpisode",automatic=True,elapsedMs=round((time.monotonic()-start)*1000),height=180)
 
 
 def download(cid):
@@ -737,6 +817,9 @@ def main():
                 request=receive()
                 if cinema:
                     watch_video(request["cid"],request["hz"],own if request.get("channels") else None)
+                    if request.get("channels"):
+                        assert receive()=={"op":"episodes"}
+                        next_episode(own,request["cid"])
                 elif album:
                     download_album(request["cid"],request["hz"],request["shared"])
                 else:

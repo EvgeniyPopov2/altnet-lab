@@ -72,7 +72,11 @@ await testPages(async ({p,click,btn,url})=>{
   assert.ok((await welcome.boundingBox()).y<480);
   assert.ok(await welcome.locator(".vh-still").evaluate(el=>el.querySelector(".vh-art").getBoundingClientRect().width>=el.clientWidth-1));
   if(process.env.ALT_QA_OUT)await p.screenshot({path:process.env.ALT_QA_OUT+"/library-"+p.viewportSize().width+".png"});
-  await btn("К сохранённым видео").waitFor();
+  await click("К сохранённым видео");
+  await p.locator('[data-video-tab="Сохранённые"][aria-current="page"]').waitFor();
+  await click("Для вас");
+  await click("К видео");
+  await welcome.waitFor();
   assert.equal(await p.getByText("Добавьте первый ролик").count(),0);
   await welcome.click();
   const deck=p.locator("[data-video-player]");
@@ -134,9 +138,12 @@ await testPages(async ({p,click,btn,url})=>{
   assert.equal(await p.evaluate(()=>window.copied),"ipfs://"+cid);
   assert.equal(await deck.getByText("Скопируйте CID из строки ниже.").count(),0);
   await p.locator("[data-video-close]").click();
-  await click("К сохранённым видео");
+  // После «С начала» позиция может уже не требовать возобновления.
+  await click("Сохранённые");
   await p.locator("[data-video-open]").first().waitFor();
   await click("Подписки");
+  await p.locator(".vc-list summary").filter({hasText:"Управление подписками"}).click();
+  await p.locator(".vc-list[open]").waitFor();
   const missing=p.getByRole("button",{name:/^Убрать недоступный канал/});
   await missing.click();await missing.waitFor({state:"detached"});
   await click("Сохранённые");

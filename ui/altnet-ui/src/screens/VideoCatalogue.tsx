@@ -1,6 +1,6 @@
-import {useState,type ReactNode} from "react";
+import {useEffect,useState,type ReactNode} from "react";
 import {ArrowLeft,Clapperboard,EyeOff,Play,Radio,Settings2,X} from "lucide-react";
-import {forViewer,seriesGroups,type VideoRow,type videoCatalogue} from "../core/communities/videoCatalogue";
+import {episodeRun,feedRows,releaseAt,videoKey,forViewer,seriesGroups,type VideoRow,type videoCatalogue} from "../core/communities/videoCatalogue";
 import type {QueueClip} from "../core/communities/travel";
 import {videoGenres} from "../core/communities/waveList";
 import type {Change,Clip,Shelf} from "../core/sites/movieShelf";
@@ -8,16 +8,25 @@ import {AuthorButton,Discussion,Permissions} from "./Social";
 import {VideoPoster} from "./VideoPublisher";
 import "./videoCatalogue.css";
 
-type Props=ReturnType<typeof videoCatalogue>&{tab:string;query:string;id:string;own:string;data:Shelf;
+type Props=ReturnType<typeof videoCatalogue>&{autoNext:boolean;tab:string;query:string;id:string;own:string;data:Shelf;
   change:(action:Change)=>void;visit:(id:string)=>void;play:(items:QueueClip[],index:number)=>void;
   download:(items:QueueClip[])=>ReactNode;save:(clip:Clip)=>ReactNode};
 const genres:Record<string,string>=videoGenres;
-export function VideoCatalogue({authors,videos,tab,query,id,own,data,change,visit,play,download,save}:Props){
+export function VideoCatalogue({autoNext,authors,videos,tab,query,id,own,data,change,visit,play,download,save}:Props){
   const [seasons,pick]=useState<Record<string,number>>({});
   const [genre,choose]=useState(""),[limit,more]=useState(24);
   const [section,switchTo]=useState("Все");
   const [order,sortBy]=useState("recent");
   const channel=authors.get(id),series=tab==="Сериалы",directory=tab==="Каналы"&&!id,subs=tab==="Подписки";
+  const premieres=tab==="Премьеры",collections=tab==="Жанры";
+  const [detail,show]=useState(""),[unread,onlyNew]=useState(false),[source,focus]=useState("");
+  const [now,tick]=useState(()=>Date.now());
+  const nextDate=Math.min(...videos.map(releaseAt).filter(at=>at>now));
+  useEffect(()=>{
+    if(!Number.isFinite(nextDate))return;
+    const timer=setTimeout(()=>tick(Date.now()),Math.max(1,Math.min(nextDate-Date.now(),86400000)));
+    return ()=>clearTimeout(timer);
+  },[nextDate,now]);
   const personal=data.interests?.personal!==false,hidden=data.interests?.hidden??[];
   const byId=new Map<string,number>(),seen=new Set<string>();
   for(const row of videos)byId.set(row.source,1+(byId.get(row.source)??0));
@@ -25,28 +34,57 @@ export function VideoCatalogue({authors,videos,tab,query,id,own,data,change,visi
   const cards=[...authors].filter(([key,a])=>(subs?data.following.includes(key):!a.network||byId.has(key))&&
     matches(a.name,a.bio,key)).sort(([a],[b])=>(byId.get(b)??0)-(byId.get(a)??0));
   const ranked=tab==="Для вас"?forViewer(videos,data):videos;
-  const eligible=ranked.filter(v=>(!id||section==="Все"||(section==="Сериалы"?!!v.episode:!v.episode&&v.kind===(section==="Фильмы"?"film":"short")))&&(!id||id===v.source)&&(!subs||data.following.includes(v.source))&&
+  const eligible=ranked.filter(v=>(premieres?!!v.edition:subs||releaseAt(v)<=now)&&(!id||section==="Все"||(section==="Сериалы"?!!v.episode:!v.episode&&v.kind===(section==="Фильмы"?"film":"short")))&&(!id||id===v.source)&&(!subs||data.following.includes(v.source))&&
     (tab!=="Фильмы"||!v.episode&&v.kind==="film")&&(!series||v.episode));
   const filter=(v:VideoRow)=>(!genre||v.genre===genre)&&matches(v.label,v.edition?.video.description,v.tag,v.clip.cid,v.author,authors.get(v.source)?.name,genres[v.genre??""]);
-  const rows=eligible.filter(v=>{
-    if(!filter(v)||seen.has(v.clip.cid))return false;
-    seen.add(v.clip.cid);return true;
+  const unique=eligible.filter(v=>{
+    const key=subs||premieres?videoKey(v):v.clip.cid;
+    if(!filter(v)||seen.has(key))return false;
+    seen.add(key);return true;
   });
+  const rows=subs?feedRows(unique,data,unread,source):unique;
+  if(premieres)rows.sort((a,b)=>releaseAt(b)-releaseAt(a));
+  const selectedPremiere=premieres||subs?rows.find(r=>r.edition&&videoKey(r)===detail):undefined;
+  const releases=rows.filter(v=>releaseAt(v)<=now),soon=rows.filter(v=>releaseAt(v)>now).reverse();
+  const genreRows=new Map<string,VideoRow[]>();
+  if(collections)for(const row of rows){
+    const key=row.genre&&genres[row.genre]?row.genre:"";
+    if(!genreRows.has(key))genreRows.set(key,[]);
+    genreRows.get(key)!.push(row);
+  }
   if(id&&order!=="recommended")rows.sort((a,b)=>((b.edition?.issued??0)-(a.edition?.issued??0))*(order==="recent"?1:-1));
   if(id&&order==="recommended")rows.splice(0,rows.length,...forViewer(rows,data));
   const spotlight=id&&!query&&!genre&&section==="Все"?rows.find(r=>r.item.cid===channel?.art?.featured):undefined;
   const groups=series?seriesGroups(eligible).filter(group=>group.some(filter)):[];
   const count=directory?cards.length:series?groups.length:rows.length;
-  const fresh=new Set(data.news?.filter(n=>!n.read).map(n=>n.author+":"+n.cid));
+  const receipts=new Map(data.news?.map(n=>[n.author+":"+n.cid,n]));
+  const fresh=new Set(rows.filter(r=>data.following.includes(r.source)&&!receipts.get(videoKey(r))?.read).map(videoKey));
+  const resultSize=premieres?Math.max(soon.length,releases.length):collections
+    ?Math.max(0,...[...genreRows].map(([key,list])=>key&&!genre?0:list.length))
+    :Math.max(count,subs?cards.length:0);
   function author(row:VideoRow){
     return <button className="vc-name" onClick={()=>visit(row.source)}><Radio size={16}/><bdi>{authors.get(row.source)?.name}</bdi></button>;
   }
-  function card(row:VideoRow,items=[row],index=0){
+  function playOne(row:VideoRow){
+    const items=episodeRun(videos,row,Date.now());
+    if(items.length)play(items,0);
+  }
+  function when(row:VideoRow){
+    const ms=releaseAt(row)||receipts.get(videoKey(row))?.at;
+    return ms?<time dateTime={new Date(ms).toISOString()}>{ms>now?"Скоро · ":""}{new Date(ms).toLocaleString("ru-RU",{day:"numeric",month:"long",year:"numeric",hour:"2-digit",minute:"2-digit"})}</time>:null;
+  }
+  function openPremiere(key:string){
+    show(key);
+    requestAnimationFrame(()=>document.querySelector<HTMLElement>("[data-premiere-page], [data-premiere-catalogue]")?.focus());
+  }
+  function card(row:VideoRow){
     const c=row.clip,v=row.edition?.video;
     const preview=v?.trailer&&!hidden.includes(v.trailer)?v.trailer:undefined;
-    return <article key={row.source+":"+c.cid} data-video-entry={c.cid}>
-      <button className="vh-open" data-video-open={c.cid} onClick={()=>play(items.map(m=>m.item),index)}>
-        <span className="vh-cover"><VideoPoster cid={c.cid} cover={v?.cover}/><span><Play size={14} fill="currentColor"/>
+    const upcoming=releaseAt(row)>now;
+    return <article key={videoKey(row)} data-video-entry={c.cid}>
+      {(subs||premieres)&&when(row)}
+      <button className="vh-open" data-video-open={upcoming?undefined:c.cid} onClick={()=>upcoming?openPremiere(videoKey(row)):playOne(row)}>
+        <span className="vh-cover"><VideoPoster cid={c.cid} cover={v?.cover}/><span>{upcoming?"Скоро · ":<Play size={14} fill="currentColor"/>}
           {row.episode?"Сезон "+row.episode.season+" · Серия "+row.episode.number:genres[row.genre??""]??(row.kind==="short"?"Клип":"Фильм")}</span>
           {!!row.progress&&<progress value={row.progress} max={1} aria-label="Просмотрено"/>}</span>
         <b dir="auto">{series?row.episode?.title:row.label}</b>
@@ -55,13 +93,46 @@ export function VideoCatalogue({authors,videos,tab,query,id,own,data,change,visi
       {preview&&<button className="vc-trailer" onClick={()=>play([{cid:preview,title:"Трейлер · "+v?.title,kind:"short",
         network:true,sourceId:row.source,previewOf:c.cid,edition:row.edition?.issued}],0)}><Play size={14} fill="currentColor"/>Трейлер</button>}
       <div className="vh-row">{!id&&!series&&author(row)}{fresh.has(row.source+":"+c.cid)&&<strong className="vc-new">Новое</strong>}
+        {subs&&v&&<button className="vc-name" data-feed-premiere onClick={()=>openPremiere(videoKey(row))}>О выпуске</button>}
         {row.tag&&<small>#{row.tag}</small>}<small>{row.reason}</small></div>
-      <div className="vh-row">{save(c)}{download([row.item])}
+      <div className="vh-row">{save(c)}{!upcoming&&download([row.item])}
         <button className="vh-action" title="Скрыть из рекомендаций" aria-label={"Скрыть "+row.label} onClick={()=>change({op:"hide",id:c.cid})}><EyeOff size={16}/></button></div>
       <Discussion cid={c.cid}/>
     </article>;
   }
-  return <section className="vc" aria-label="Видеокаталог">
+  function poster(row:VideoRow){
+    return <article key={videoKey(row)} className="vc-show">
+      <button data-premiere={row.clip.cid} onClick={()=>openPremiere(videoKey(row))}>
+        <div className="vc-preview"><VideoPoster cid={row.clip.cid} cover={row.edition?.video.cover}/>
+          <bdi>{genres[row.genre??""]??"Премьера"}</bdi></div>
+        {when(row)}<strong dir="auto">{row.label}</strong>
+      </button>{author(row)}
+    </article>;
+  }
+  const autoplay=<label className="vc-auto"><input type="checkbox" checked={autoNext} onChange={e=>change({op:"autoNext",value:e.target.checked})}/>
+    Автовоспроизведение следующей серии</label>;
+  if(selectedPremiere){
+    const row=selectedPremiere,v=row.edition!.video,upcoming=releaseAt(row)>now;
+    return <section className="vc" data-premiere-page={row.clip.cid} tabIndex={-1}>
+      <button className="vc-name" onClick={()=>openPremiere("")}><ArrowLeft size={16}/>{subs?"К подпискам":"К премьерам"}</button>
+      <div className="vc-focus vc-bill">
+        <div className="vc-preview"><VideoPoster cid={row.clip.cid} cover={v.cover}/></div>
+        <div><small>{upcoming?"СКОРО":"ВЫШЛО"} · {genres[row.genre??""]??"Видео"}</small>
+          <h2 dir="auto">{row.label}</h2>{when(row)}{author(row)}
+          <p dir="auto">{v.description}</p>
+          <div className="vh-row">
+            {!upcoming&&<button className="vh-action vh-primary" data-video-open={row.clip.cid} onClick={()=>playOne(row)}><Play size={16}/>Смотреть</button>}
+            {v.trailer&&!hidden.includes(v.trailer)&&<button className="vh-action" onClick={()=>play([{cid:v.trailer!,title:"Трейлер · "+v.title,
+              kind:"short",network:true,sourceId:row.source,previewOf:row.clip.cid,edition:row.edition!.issued}],0)}>Трейлер</button>}
+            {save(row.clip)}{!upcoming&&download([row.item])}
+          </div>{row.episode&&autoplay}
+        </div>
+      </div>
+      <Discussion cid={row.clip.cid}/>
+      {rows.some(r=>r!==row&&r.edition)&&<><h2>{subs?"Ещё из подписок":"Ещё в афише"}</h2><div className="vh-grid">{rows.filter(r=>r!==row&&r.edition).slice(0,4).map(poster)}</div></>}
+    </section>;
+  }
+  return <section className="vc" aria-label="Видеокаталог" data-premiere-catalogue={premieres||subs||undefined} tabIndex={premieres||subs?-1:undefined}>
     {id&&<button className="vc-name" onClick={()=>visit("")}><ArrowLeft size={16}/>К каналам</button>}
     {channel?<><div className="vc-studio">
       <div className="vc-banner">{channel.art?.banner&&<VideoPoster cid="" cover={channel.art.banner} wide/>}</div>
@@ -78,36 +149,58 @@ export function VideoCatalogue({authors,videos,tab,query,id,own,data,change,visi
         </select>
       </div>
       {spotlight&&<div className="vc-focus" data-channel-featured>
-        <button type="button" className="vc-preview" onClick={()=>play([spotlight.item],0)} aria-label="Смотреть закреплённый выпуск">
+        <button type="button" className="vc-preview" onClick={()=>playOne(spotlight)} aria-label="Смотреть закреплённый выпуск">
           <VideoPoster cid={spotlight.item.cid} cover={spotlight.edition?.video.cover}/>
           <span><Play size={24} fill="currentColor"/></span></button>
         <div><small>ВЫБОР АВТОРА</small><h2 dir="auto">{spotlight.edition?.video.title??spotlight.label}</h2>
           <p dir="auto">{spotlight.edition?.video.description}</p>
-          <button className="vh-action vh-primary" onClick={()=>play([spotlight.item],0)}><Play size={16}/>Смотреть</button></div>
+          <button className="vh-action vh-primary" onClick={()=>playOne(spotlight)}><Play size={16}/>Смотреть</button></div>
       </div>}</>:
       <div className="vh-row"><h2>{id?"Канал недоступен":tab}</h2>
       {!directory&&<select aria-label="Жанр видео" value={genre} onChange={e=>{choose(e.target.value);more(24);}}>
         <option value="">Все жанры</option>{Object.entries(genres).map(([k,g])=><option key={k} value={k}>{g}</option>)}</select>}</div>}
     <details className="vc-options"><summary><Settings2 size={16}/>Настроить ленту и обсуждения</summary>
+      {!series&&autoplay}
       <label><input type="checkbox" checked={personal} onChange={()=>change({op:"personal",value:!personal})}/> Персональные рекомендации на устройстве</label>
       {hidden.filter(k=>!k.includes(":")).map(k=><button className="vh-action" key={k} title={k} onClick={()=>change({op:"hide",id:k,undo:true})}>Вернуть · {data.history.find(c=>c.cid===k)?.title??k.slice(-12)}</button>)}
       <Permissions/></details>
-    {(directory||subs)&&<>
+    {series&&autoplay}
+    {subs&&<div className="vh-row vc-sections">
+      <button className="vh-action" aria-pressed={!unread} onClick={()=>onlyNew(false)}>Все выпуски</button>
+      <button className="vh-action" data-feed-unread aria-pressed={unread} onClick={()=>onlyNew(true)}>Только новые</button>
+      <select value={source} aria-label="Канал подписки" onChange={e=>{focus(e.target.value);more(24);}}>
+        <option value="">Все подписки</option>
+        {data.following.map(key=><option key={key} value={key}>{authors.get(key)?.name??key.slice(0,12)}</option>)}
+      </select>
+      <button className="vh-action" data-feed-read disabled={!rows.slice(0,limit).some(row=>fresh.has(videoKey(row)))} onClick={()=>change({op:"readNews",
+        items:rows.slice(0,limit).map(r=>({author:r.source,cid:r.clip.cid}))})}>Отметить видимые как прочитанные</button>
+    </div>}
+    {(directory||subs)&&<details className="vc-list" open={directory||!data.following.length}>
+      <summary>{subs?"Управление подписками":"Все каналы"} · {cards.length}</summary>
       <p>Подписки доступны только вам. В ленте появляются обновления подписанных карточек и открытого каталога.</p>
       <div className="vh-channels">{cards.slice(0,limit).map(([key,a])=><article key={key}>
         {a.art?.banner&&<button className="vc-banner" aria-label={"Перейти на канал "+a.name} onClick={()=>visit(key)}><VideoPoster cid="" cover={a.art.banner} wide/></button>}
         <button className="vh-channel" data-video-channel={key} onClick={()=>visit(key)}><Radio size={24}/><span><b dir="auto">{a.name}</b>
           <small>{key===own?"Мой канал":a.network?"Каталог":"Контакт"} · {key.slice(0,10)} · Видео {byId.get(key)??0}</small></span></button>
         <AuthorButton id={key} name={a.name}/></article>)}</div>
-      {data.following.filter(key=>!authors.has(key)).map(key=><button key={key} className="vh-action" onClick={()=>change({op:"follow",id:key,value:false})}>Убрать недоступный канал {key.slice(0,8)} <X size={15}/></button>)}</>}
+      {data.following.filter(key=>!authors.has(key)).map(key=><button key={key} className="vh-action" onClick={()=>change({op:"follow",id:key,value:false})}>Убрать недоступный канал {key.slice(0,8)} <X size={15}/></button>)}</details>}
     {id&&count>1&&<div className="vh-row"><h2>Выпуски</h2>
       <button className="vh-action" onClick={()=>play(rows.map(r=>r.item),0)}><Play size={16}/>Смотреть все · {rows.length}</button></div>}
-    {series?groups.slice(0,limit).map(list=>{
+    {premieres?<>{soon.length>0&&<><h2>Скоро</h2><div className="vh-grid">{soon.slice(0,limit).map(poster)}</div></>}
+      {releases.length>0&&<><h2>Уже вышли</h2><div className="vh-grid">{releases.slice(0,limit).map(poster)}</div></>}</>:
+      collections?[...genreRows].map(([key,list])=><section className="vc" key={key} data-genre-collection={key}>
+        <div className="vh-row"><h2>{genres[key]??"Другие видео"} · {list.length}</h2>
+          {list.length>1&&<button className="vh-action" onClick={()=>play(list.map(v=>v.item),0)}><Play size={15}/>Смотреть подряд</button>}
+          {!genre&&key&&list.length>4&&<button className="vc-name" onClick={()=>choose(key)}>Все выпуски</button>}
+        </div>
+        <div className="vh-grid">{list.slice(0,!genre&&key?4:limit).map(v=>card(v))}</div>
+      </section>):
+      series?groups.slice(0,limit).map(list=>{
       const first=list[0],key=first.source+":"+first.episode!.name;
       const options=[...new Set(list.map(r=>r.episode!.season))];
       const current=options.includes(seasons[key])&&list.some(r=>r.episode!.season===seasons[key]&&filter(r))?seasons[key]:0;
       const selected=current?list.filter(r=>r.episode!.season===current):list;
-      const items=selected.map(v=>v.item);
+      const items=selected.map(v=>({...v.item,episodeRun:true}));
       return <section key={first.source+":"+first.clip.cid} className="vc" data-video-series>
         <div className="vc-head"><Clapperboard size={28}/><div><h2 dir="auto">{first.episode!.name}</h2>{author(first)}</div>
           {options.length>1&&<select aria-label={"Сезон · "+first.episode!.name} value={current} onChange={e=>pick({...seasons,[key]:Number(e.target.value)})}>
@@ -116,9 +209,9 @@ export function VideoCatalogue({authors,videos,tab,query,id,own,data,change,visi
           </select>}
           <button className="vh-action vh-primary" onClick={()=>play(items,0)}><Play size={15}/>По порядку · {items.length}</button>
           {items.length>1&&download(items)}</div>
-        <div className="vh-grid">{selected.map((row,i)=>card(row,selected,i))}</div></section>;
+        <div className="vh-grid">{selected.map(row=>card(row))}</div></section>;
     }):!directory&&<div className="vh-grid">{rows.slice(0,limit).map(v=>card(v))}</div>}
-    {!count&&<p>{query||genre?"Ничего не найдено. Измените поиск или жанр.":series?"Серии появятся здесь, когда автор добавит эпизоды в видеоканал.":subs?"Откройте «Каналы» и выберите, за кем следить.":id?"Сейчас нет доступных видео этого канала.":"Здесь появятся видео из доступных публикаций."}</p>}
-    {Math.max(count,subs?cards.length:0)>limit&&<button className="vh-action" onClick={()=>more(limit+24)}>Показать ещё</button>}
+    {!count&&<p>{query||genre?"Ничего не найдено. Измените поиск или жанр.":series?"Серии появятся здесь, когда автор добавит эпизоды в видеоканал.":subs&&unread?"Все новые выпуски просмотрены.":premieres?"Здесь появятся подписанные премьеры видеоканалов.":subs?"Откройте «Каналы» и выберите, за кем следить.":id?"Сейчас нет доступных видео этого канала.":"Здесь появятся видео из доступных публикаций."}</p>}
+    {resultSize>limit&&<button className="vh-action" onClick={()=>more(limit+24)}>Показать ещё</button>}
   </section>;
 }

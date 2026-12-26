@@ -22,8 +22,9 @@ function interests(raw:Interests):Interests{
   return {personal,topics:[...choices],hidden:[...hidden]};
 }
 export type Arrival={author:string;cid:string;at:number;read:boolean};
-export type Shelf = {later?:Clip[];news?:Arrival[];interests?:Interests;following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
+export type Shelf = {autoNext?:boolean;later?:Clip[];news?:Arrival[];interests?:Interests;following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
 export type Change =
+  | {op:"autoNext";value:boolean}
   | {op:"arrival";items:{author:string;cid:string}[]}
   | {op:"readNews";items:{author:string;cid:string}[]}
   | ({op:"mix"} & Playlist)
@@ -82,13 +83,16 @@ export function readShelf(value:unknown):Shelf {
     return {author,cid,at,read};
   });
   const prefs=(value as Shelf).interests;
-  return {...(later.length?{later:later.map(clean)}:{}),...(receipts.length?{news:receipts}:{}),...(prefs===undefined?{}:{interests:interests(prefs)}),following:[...following],saved:saved.map(clean),history:history.map(viewed),
+  const autoNext=(value as Shelf).autoNext;
+  if(autoNext!==undefined&&typeof autoNext!=="boolean")throw Error();
+  return {...(autoNext===undefined?{}:{autoNext}),...(later.length?{later:later.map(clean)}:{}),...(receipts.length?{news:receipts}:{}),...(prefs===undefined?{}:{interests:interests(prefs)}),following:[...following],saved:saved.map(clean),history:history.map(viewed),
     ...(lists.length?{playlists:lists}:{}),...(links.length?{links:bookmarks}:{})};
 }
 export function editShelf(previous:Shelf, change:Change):Shelf {
   const next={...previous};
   const prefs=previous.interests??initialInterests();
   switch(change.op){
+    case "autoNext":next.autoNext=change.value;break;
     case "personal":next.interests={...prefs,personal:change.value};break;
     case "topic":next.interests={...prefs,topics:prefs.topics.includes(change.topic)?
       prefs.topics.filter(t=>t!==change.topic):[...prefs.topics,change.topic]};break;

@@ -24,7 +24,7 @@ await testPages(async({p,url,click,btn,width})=>{
     if(location.pathname==="/tests/linked.webm")return route.fulfill({contentType:"video/webm",body:Buffer.from(long,"base64")});
     if(location.pathname==="/tests/controlled.webm")return route.fulfill({contentType:"video/webm",body:film});
     if(!["/src/screens/VideoHub.tsx","/src/screens/OfflineMusic.tsx","/src/screens/OfflineVideo.tsx","/src/core/sites/movieLibrary.ts","/src/components/DownloadCenter.tsx","/src/core/sites/downloadQueue.ts"].includes(location.pathname))return route.continue();
-    const response=await route.fetch();
+    const response=await route.fetch({maxRetries:2});
     return route.fulfill({response,body:(await response.text()).replaceAll("workspaceRecords()","window.testRecords")});
   });
   if(width===390)await p.addInitScript(()=>{if(window===window.top)localStorage.setItem("altnet.appearance.v1","folio");});
@@ -51,15 +51,18 @@ await testPages(async({p,url,click,btn,width})=>{
       const plan=await makeMovie("Путь к морю",[file],()=>{},new AbortController().signal);
       const store=new Map();
       for(const [key,read] of plan.parts)store.set(key,(await read()).slice().buffer);
+      const second=await makeMovie("Ветер · S01E02 · Море",[file],()=>{},new AbortController().signal);
+      for(const [key,read] of second.parts)store.set(key,(await read()).slice().buffer);
+      window.second=second.root;
       const firstPart=[...store.keys()][0];
       window.preview=false;
       window.stats={start:0,other:0,roots:0,invalid:0};
       window.testRecords.batch=async(bucket,[{cid,volume,profile,select,op,key}])=>{
         if(bucket==="site-transport"&&op==="cancel"&&key)return [true];
         if(bucket==="media-storage")return [window.queueStatus()];
-        if(bucket!=="site-transport"||profile!=="anon"||cid!==plan.root||
+        if(bucket!=="site-transport"||profile!=="anon"||(cid!==plan.root&&cid!==second.root)||
           (volume&&(!store.has(volume)||!(select?.length===1||window.preview&&select?.length===2)))){window.stats.invalid++;window.stats.problem={bucket,profile,op,correct:cid===plan.root,stored:store.has(volume),length:select?.length};throw Error("Некорректный запрос");}
-        if(!volume){window.stats.roots++;return [plan.car.slice().buffer];}
+        if(!volume){window.stats.roots++;return [(cid===plan.root?plan:second).car.slice().buffer];}
         if(volume===firstPart)window.stats.start++;
         else if(++window.stats.other&&first&&!window.preview)throw Error("Разрыв после первого тома");
         return [await mergeVolumes([store.get(volume)],volume,select)];
@@ -80,7 +83,7 @@ await testPages(async({p,url,click,btn,width})=>{
         if(!await receiveIndex(dest,"anon",src,send.packet))throw Error("Нет обновления");
         send.accept();
         const {publishVideo}=await import("/src/core/communities/videoEditions.ts");
-        const {compressPalette}=await import("/src/core/communities/album.ts");
+        const {encodeArt}=await import("/src/core/communities/videoArtwork.ts");
         // Two separate aspect ratios and off-centre subjects expose cropping and transposition.
         const dusk=(width,height,sun)=>{
           const pixels=new Uint8ClampedArray(width*height*4);
@@ -92,28 +95,49 @@ await testPages(async({p,url,click,btn,width})=>{
             if(t>.63+.14*Math.sin(x*.17)+.055*Math.cos(x*.65))rgb=[99,55,120];
             if(t>.73+.09*Math.sin(x*.32)+.06*Math.cos(x*.7))rgb=[42,38,86];
             if(t>.81+.08*Math.cos(x*.15))rgb=[17,22,50];
+            if(sun<.3)rgb=[rgb[2],rgb[1]*1.3,rgb[0]];
+            else if(sun<.4)rgb=[rgb[1],rgb[0],rgb[2]];
+            else if(sun<.6)rgb=[rgb[0],rgb[1]*1.5,rgb[2]*.7];
             pixels.set([...rgb,255],4*(y*width+x));
           }
-          return compressPalette(pixels,width*height);
+          return encodeArt(pixels,width===200);
         };
-        const cover=dusk(48,27,.73);
+        const covers=[.35,.55,.24,.73].map(sun=>dusk(128,72,sun));
+        const planned=await makeMovie("Новая орбита",[file],()=>{},new AbortController().signal);
+        window.planned=planned.root;
+        await publishVideo(publisher,"anon",{op:"video",alias:"Орбита",cid:planned.root,issued:0,video:{
+          title:"Новая орбита",description:"Скоро на канале",genre:"science",short:false,
+          cover:covers[0],premiere:Date.now()+3600000,trailer:plan.root}},[]);
         for(const [i,title] of ["Старт","Эхо","Сигнал","Отклик"].entries()){
           const cid=(await makeMovie(title,[file],()=>{},new AbortController().signal)).root;
           sessionStorage.setItem("testPreview",cid);
           await publishVideo(publisher,"anon",{op:"video",alias:"Орбита",cid,issued:0,video:{
-            title,description:"Космическая экспедиция",genre:"science",short:false,cover,trailer:plan.root,
+            title,description:"Космическая экспедиция",genre:"science",short:false,cover:covers[i],trailer:plan.root,
             episode:{name:"Маяк",season:1+(i>>1),number:1+i%2}}},[]);
         }
-        const update=prepareBatch(publisher,to,"c123456789012345",[]);
-        if(!await receiveIndex(dest,"anon",src,update.packet))throw Error("Нет подписанных выпусков");
-        update.accept();
+        for(let i=0;i<5;i++){
+          if((await networkView(dest,[])).sources[0]?.films?.length===5)break;
+          const update=prepareBatch(publisher,to,"c123456789012345",[]);
+          if(!await receiveIndex(dest,"anon",src,update.packet))throw Error("Нет подписанных выпусков");
+          update.accept();
+        }
         const featured=publisher.films[0].body.cid;
         await publishVideo(publisher,"anon",{op:"branding",issued:0,alias:"Орбита",
-          art:{bio:"Кино о море и космосе",featured,banner:dusk(80,16,.33)}},[]);
+          art:{bio:"Кино о море и космосе",featured,banner:dusk(200,40,.33)}},[]);
         const art=prepareBatch(publisher,to,"c123456789012345",[]);
         if(!await receiveIndex(dest,"anon",src,art.packet))throw Error("Нет оформления");
         art.accept();
         if(!(await networkView(dest,[])).sources[0]?.items?.length)throw Error("Нет источника");
+        window.reschedule=async()=>{
+          const {issued,video}=publisher.films.find(r=>r.body.cid===planned.root).body;
+          const premiere=Date.now()+6500;
+          await publishVideo(publisher,"anon",{op:"video",alias:"Орбита",cid:planned.root,issued,video:{...video,premiere}},[]);
+          const change=prepareBatch(publisher,to,"c123456789012345",[]);
+          if(!await receiveIndex(dest,"anon",src,change.packet))throw Error("Обновление даты не доставлено");
+          change.accept();
+          dispatchEvent(new Event("altnet:directory"));
+          return premiere;
+        };
         a.discovery=async(mode,id,command)=>{
           if(mode!=="anon")throw Error("Смешение профилей");
           if(command?.op==="talk")setDiscussion(dest,command.value);
@@ -130,7 +154,7 @@ await testPages(async({p,url,click,btn,width})=>{
   const tab=t=>p.locator('[data-video-tab="'+t+'"]').click();
   const entry=p.locator('[data-video-entry="'+cid+'"]');
   const screenshot=async name=>{
-    assert.equal(await p.locator(".vh-page").evaluate(el=>el.scrollWidth>el.clientWidth+1),false);
+    assert.equal(await p.locator(".vh-page").evaluateAll(els=>!els.length||els.some(el=>el.scrollWidth>el.clientWidth+1)),false);
     if(out)await p.screenshot({path:join(out,name+"-"+width+".png"),animations:"disabled"});
   };
   await tab("Каналы");
@@ -152,6 +176,40 @@ await testPages(async({p,url,click,btn,width})=>{
   await btn("Отписаться от автора Орбита").waitFor();
   await tab("Подписки");
   await entry.waitFor();
+  await p.getByText("Скоро · Наука",{exact:true}).waitFor();
+  await screenshot("feed");
+  await p.locator("[data-feed-unread]").click();
+  await entry.waitFor();
+  await p.locator("[data-feed-premiere]").first().click();
+  await click("К подпискам",p.locator("[data-premiere-page]"));
+  await p.locator("[data-feed-read]").click();
+  await p.locator("[data-feed-read]:disabled").waitFor();
+  assert.equal(await p.locator("[data-video-entry]").count(),0);
+  await click("Все выпуски",p.locator(".vc-sections"));
+  await entry.waitFor();
+  await tab("Жанры");
+  await p.locator('[data-genre-collection="science"] canvas[width="128"]').first().waitFor();
+  await screenshot("genres");
+  await tab("Премьеры");
+  const premiere=await p.evaluate(()=>sessionStorage.getItem("testPreview"));
+  await p.locator('[data-premiere="'+premiere+'"]').click();
+  const bill=p.locator("[data-premiere-page]");
+  await bill.locator(".vc-bill time").waitFor();
+  await bill.locator("canvas[width='128']").first().waitFor();
+  await screenshot("premiere");
+  await click("К премьерам",bill);
+  assert.equal(await p.locator("[data-premiere]").count(),5);
+  const planned=await p.evaluate(()=>window.planned);
+  await p.locator('[data-premiere="'+planned+'"]').click();
+  await bill.locator(".vc-bill").getByText("Трейлер").waitFor();
+  assert.equal(await bill.locator("[data-video-open]").count(),0);
+  assert.equal(await bill.locator(".aw-download").count(),0);
+  await bill.locator("[data-video-later]").waitFor();
+  const due=await p.evaluate(()=>window.reschedule());
+  await bill.locator('.vc-bill time[datetime="'+new Date(due).toISOString()+'"]').waitFor();
+  assert.equal(await bill.locator("[data-video-open]").count(),0);
+  await bill.locator("[data-video-open]").waitFor();
+  assert.ok(await p.evaluate(()=>Date.now())>=due);
   await tab("Фильмы");
   await p.getByLabel("Жанр видео").selectOption("drama");
   assert.equal(await p.locator("[data-video-entry]").count(),1);
@@ -176,6 +234,34 @@ await testPages(async({p,url,click,btn,width})=>{
   }));
   await p.locator("[data-video-close]").click();
   await tab("Сериалы");
+  const autoplay=p.locator(".vc-auto input");
+  assert.equal(await autoplay.isChecked(),false);
+  await autoplay.click();
+  await p.locator(".vc-auto input:checked").waitFor();
+  await entry.locator("[data-video-open]").click();
+  const finishEpisode=async()=>{
+    await p.locator('.deck-main[aria-label="Пауза"]').waitFor();
+    await p.frameLocator(".cinema-deck iframe").locator("video").evaluate(v=>{v.currentTime=v.duration-.6;});
+    await p.locator("[data-next-episode]").waitFor({timeout:20000});
+  };
+  await finishEpisode();
+  assert.ok(await p.locator("[data-next-episode]").evaluate(el=>{
+    const deck=el.closest(".cinema-deck").getBoundingClientRect(),r=el.getBoundingClientRect();
+    if(getComputedStyle(el.querySelector("small")).color!=="rgb(218, 228, 238)")return false;
+    return r.left>=deck.left&&r.right<=deck.right&&r.top>=deck.top&&r.bottom<=deck.bottom;
+  }));
+  await screenshot("countdown");
+  await click("Отмена",p.locator("[data-next-episode]"));
+  await p.locator("[data-next-episode]").waitFor({state:"detached"});
+  await p.frameLocator(".cinema-deck iframe").locator("video").evaluate(async v=>{v.currentTime=0;await v.play();});
+  await finishEpisode();
+  const nextEpisode=await p.evaluate(()=>window.second);
+  await p.locator('[data-video-player="'+nextEpisode+'"]').waitFor({timeout:22000});
+  await p.locator('.deck-main[aria-label="Пауза"]').waitFor();
+  await p.locator("[data-video-close]").click();
+  await tab("Сериалы");
+  await autoplay.click();
+  await p.locator(".vc-auto input:not(:checked)").waitFor();
   await p.evaluate(()=>{window.preview=false;window.stats.other=0;});
   await entry.scrollIntoViewIfNeeded();
   await screenshot("series");
@@ -246,6 +332,11 @@ await testPages(async({p,url,click,btn,width})=>{
   });
   await publisher.getByLabel("Обложка выпуска").setInputFiles({name:"poster.png",mimeType:"image/png",buffer:Buffer.from(poster,"base64")});
   await btn("Убрать обложку",publisher).waitFor();
+  await publisher.locator("canvas[width='128']").waitFor();
+  const schedule=publisher.locator('[type="datetime-local"]');
+  await schedule.fill("2099-12-30T12:15");
+  await publisher.locator("[data-video-submit]:disabled").waitFor();
+  await schedule.fill("2025-01-21T18:45");
   await click("Опубликовать выпуск",publisher);
   await publisher.getByText(/Выпуск подписан/).waitFor();
   await publisher.locator("summary").click();

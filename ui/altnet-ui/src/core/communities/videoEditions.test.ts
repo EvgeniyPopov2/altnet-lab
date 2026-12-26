@@ -6,7 +6,8 @@ import {announce,connectIndex,emptyIndex,maintain,networkView,prepareBatch,purge
 import {visibleRoots} from "./discussion";
 import {fixture,tag} from "./groupFixture";
 import {playable,type QueueClip} from "./travel";
-import {forViewer,seriesGroups,videoCatalogue} from "./videoCatalogue";
+import {artSize,drawArt,encodeArt} from "./videoArtwork";
+import {episodeRun,feedRows,releaseAt,forViewer,seriesGroups,videoCatalogue} from "./videoCatalogue";
 import {posterPixels,publishVideo,readVideo,type VideoAction} from "./videoEditions";
 import {editShelf,emptyShelf,readShelf,videoSelection} from "../sites/movieShelf";
 
@@ -186,5 +187,82 @@ describe("Библиотека автора",()=>{
     expect(a.films![0].body.video).toBeNull();
     purge(a,now+10*day);
     expect(a.films).toHaveLength(0);
+  });
+});
+
+describe("Киноафиша",()=>{
+  it.each([false,true])("чёткая миниатюра, без внешнего источника и байтов сверх лимита, баннер %s",wide=>{
+    const [w,h]=artSize(wide),data=new Uint8ClampedArray(w*h*4);
+    for(let i=0;i<w*h;i++)data.set([(i%w)*255/w,Math.floor(i/w)*255/h,i%w+12,255],i*4);
+    const art=encodeArt(data,wide),out=new Uint8ClampedArray(data.length);
+    drawArt(out,posterPixels(art,wide),wide);
+    expect(out.reduce((sum,c,i)=>sum+Math.abs(c-data[i]),0)/data.length).toBeLessThan(3);
+    expect(new Set(Array.from(out.filter((_,i)=>!(i%4)))).size).toBeGreaterThan(24);
+    for(const bad of [art+"A",art.slice(1),"https://example.invalid/","b2."+cover])
+      expect(()=>posterPixels(bad,wide)).toThrow();
+    expect(()=>posterPixels(art,!wide)).toThrow();
+    expect(posterPixels(cover)).toHaveLength(696);
+  });
+  it("подписывает премьеру и передаёт новые обложки по частям без увеличения пакета",async()=>{
+    const {a,b,c}=pair(),poster=encodeArt(new Uint8ClampedArray(128*72*4));
+    for(let i=0;i<3;i++){
+      const cmd=await release(i);
+      cmd.video!.cover=poster;
+      cmd.video!.premiere=now+day;
+      cmd.video!.description="Я".repeat(360);
+      await publishVideo(a,"anon",cmd,[],now+i);
+    }
+    for(let i=0;i<3;i++){
+      await transmit(a,b);
+      await transmit(b,c,2);
+    }
+    const {sources}=await networkView(c,[]);
+    const {videos}=videoCatalogue((await fixture()).view(0),emptyShelf(),[],sources);
+    expect(videos).toHaveLength(3);
+    expect(videos.every(v=>releaseAt(v)===now+day&&v.edition?.video.cover===poster)).toBe(true);
+    const group=seriesGroups(videos)[0];
+    expect(episodeRun(videos,group[0],now)).toHaveLength(0);
+    expect(episodeRun(videos,group[0],now+day)).toHaveLength(3);
+    expect(episodeRun([group[0],group[2]],group[0],now+day)).toHaveLength(1);
+    expect(episodeRun([group[0],{...group[1],source:"other"}],group[0],now+day)).toHaveLength(1);
+    expect(episodeRun([group[0],group[1],group[1]],group[0],now+day)).toHaveLength(1);
+  });
+  it("обновляет объявление будущей премьеры, не сдвигая конец разрешения автора",async()=>{
+    const {a}=pair(),cmd=await release(0);
+    const premiere=now+28*day;
+    await publishVideo(a,"anon",{...cmd,renew:true,video:{...cmd.video!,premiere}},[],now);
+    for(let i=2;i<=28;i+=2){
+      await maintain(a,"anon",true,[],[],now+i*day);
+      expect(a.films![0].body.issued).toBe(now+i*day);
+      expect(a.films![0].body.video?.premiere).toBe(premiere);
+      expect(a.films![0].renewUntil).toBe(now+30*day);
+    }
+  });
+  it("не выдаёт продление за премьеру и отклоняет недопустимые даты",async()=>{
+    const {a}=pair(),cmd=await release(0);
+    for(const premiere of [-10,null,2.4,now+4*day,"2026"]){
+      await expect(publishVideo(a,"anon",{...cmd,video:{...cmd.video!,premiere:premiere as number}},[],now)).rejects.toThrow();
+    }
+    await publishVideo(a,"anon",cmd,[],now);
+    await publishVideo(a,"anon",{...cmd,issued:now},[],now+1000);
+    expect(a.films![0].body.video?.premiere).toBe(now);
+  });
+  it("отметки не затрагивают другие каналы, автопереход сохраняется в текущем профиле",async()=>{
+    const {a,b}=pair();
+    for(let i=0;i<2;i++)await publishVideo(a,"anon",await release(i),[],now+i);
+    await transmit(a,b);
+    const {sources}=await networkView(b,[]);
+    const {videos}=videoCatalogue((await fixture()).view(0),emptyShelf(),[],sources);
+    const from=sources[0].id;
+    const shelf=editShelf(emptyShelf(),{op:"follow",id:from,value:true});
+    const rows=feedRows([...videos,{...videos[0],source:"elsewhere"}],shelf,true);
+    expect(rows).toHaveLength(2);
+    expect(releaseAt(rows[0])).toBe(now+1);
+    const read=editShelf(shelf,{op:"readNews",items:[{author:from,cid:rows[0].clip.cid}]});
+    expect(feedRows(videos,read,true)).toEqual([rows[1]]);
+    expect(feedRows(videos,read,false,from)).toEqual(rows);
+    expect(readShelf(editShelf(read,{op:"autoNext",value:false})).autoNext).toBe(false);
+    expect(emptyShelf().autoNext).toBeUndefined();
+    expect(()=>readShelf({...read,autoNext:"true"})).toThrow();
   });
 });

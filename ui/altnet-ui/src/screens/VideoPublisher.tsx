@@ -6,17 +6,19 @@ import type {NetworkView} from "../core/communities/catalogue";
 import type {Clip,Shelf} from "../core/sites/movieShelf";
 import {parseSiteRoot} from "../core/sites/siteCid";
 import {videoGenres} from "../core/communities/waveList";
+import {drawArt} from "../core/communities/videoArtwork";
 import MovieCover from "./MovieCover";
 
 type Props={profile:Profile;owner:ProfileView;view:NetworkView;data:Shelf};
 export function VideoPoster({cover,cid,wide=false}:{cover?:string;cid:string;wide?:boolean}){
-  const [posterWidth,posterHeight]=dimensions(wide);
+  const [posterWidth,posterHeight]=dimensions(wide,cover);
   const ref=useRef<HTMLCanvasElement>(null);
   useEffect(()=>{
     if(!cover||!ref.current)return;
     const raw=posterPixels(cover,wide),ctx=ref.current.getContext("2d")!;
     const img=ctx.createImageData(posterWidth,posterHeight);
-    for(let i=0;i<posterWidth*posterHeight;i++){
+    if(cover.startsWith("b2."))drawArt(img.data,raw,wide);
+    else for(let i=0;i<posterWidth*posterHeight;i++){
       const colour=(raw[48+(i>>1)]>>((i&1)*4))&15;
       img.data.set(raw.subarray(colour*3,colour*3+3),4*i);
       img.data[4*i+3]=255;
@@ -36,6 +38,10 @@ export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
   const [alias,name]=useState(old?.alias??view.channel?.alias??view.own?.alias??"");
   const [title,rename]=useState(old?.video.title??clip.title.slice(0,80));
   const [description,describe]=useState(old?.video.description??"");
+  const [date,setDate]=useState(()=>{
+    const ms=old?.video.premiere;
+    return ms?new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16):"";
+  });
   const [genre,choose]=useState(old?.video.genre??"");
   const [cover,paint]=useState(old?.video.cover);
   const [trailer,pick]=useState(old?.video.trailer??"");
@@ -46,7 +52,9 @@ export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
   const [busy,wait]=useState(false),[note,tell]=useState(""),[remove,confirm]=useState(false);
   const sample=address(trailer);
   const badTrailer=!!trailer.trim()&&(!sample||sample===clip.cid);
-  const valid=!!alias.trim()&&!!title.trim()&&!badTrailer&&(!episodic||!!series.trim()&&
+  const scheduled=date?new Date(date).getTime():0;
+  const badDate=!!date&&(!Number.isFinite(scheduled)||scheduled<=0||scheduled>Date.now()+(renew?30:3)*86400000);
+  const valid=!badDate&&!!alias.trim()&&!!title.trim()&&!badTrailer&&(!episodic||!!series.trim()&&
     Number.isInteger(+season)&&+season>0&&+season<=99&&Number.isInteger(+number)&&+number>0&&+number<=999);
   const choices=[...new Map([...data.history,...data.saved].filter(i=>i.kind!=="music"&&i.cid!==clip.cid).map(c=>[c.cid,c])).values()];
   async function poster(file:File){
@@ -61,6 +69,7 @@ export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
     wait(true);tell("");
     const video:VideoDetails|null=withdraw?null:{
       title:title.trim(),description:description.trim(),genre,short:clip.kind==="short",
+      ...(date?{premiere:scheduled}:{}),
       ...(sample?{trailer:sample}:{}),...(cover?{cover}:{}),
       ...(episodic?{episode:{name:series.trim(),season:+season,number:+number}}:{})
     };
@@ -72,7 +81,7 @@ export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
         "Выпуск подписан. Он появится у участников после обмена.":"Выпуск подписан. Для отправки настройте обмен каталогом в «Путешествиях».");
     }catch(error){
       const reason=error instanceof Error?error.message:"";
-      tell(/^(Этот номер|Выпуск уже|Сократите|Нет свободных|Проверьте поле|Проверьте отметки)/.test(reason)?reason:
+      tell(/^(Этот номер|Выпуск уже|Сократите|Нет свободных|Проверьте дату|Проверьте поле|Проверьте отметки)/.test(reason)?reason:
         "Не удалось изменить канал. Проверьте поля, доступность профиля и свободное место. Ссылки и управляющие символы в тексте запрещены.");
     }finally{wait(false);}
   }
@@ -107,6 +116,9 @@ export function PublishVideo({profile,owner,view,data,clip}:{clip:Clip}&Props){
         {badTrailer&&<small role="alert">Укажите другую видеозапись AltNet. Внешние ссылки запрещены.</small>}
       </fieldset>
     </div>
+    <label className="vc-date">Премьера по местному времени<input disabled={busy} type="datetime-local" value={date} onChange={e=>setDate(e.target.value)}/></label>
+    {badDate&&<small role="alert">Выберите дату в пределах {renew?"30 дней":"трёх дней или разрешите продление до 30 дней"}.</small>}
+    <p>Без даты выпуск доступен сразу. Выберите дату в пределах {renew?"30 дней":"3 дней"}. Афиша и CID появятся сразу. До премьеры плеер предложит только трейлер, но по CID запись можно открыть раньше.</p>
     <p>Выпуск и ссылка на трейлер открыты для сети на 3 дня. Псевдоним, обложка и описание будут видны за пределами контактов. Подпись общая с каталогом и комментариями этого профиля. У участников могут остаться копии.</p>
     <label className="vc-check"><input type="checkbox" checked={renew} onChange={e=>extend(e.target.checked)}/>Разрешить продление до 30 дней при открытом профиле</label>
     <div className="vh-row">

@@ -6,7 +6,7 @@ import {topics,readAnnouncement,type Community,type Topic} from "./directory";
 import {live} from "./cinema";
 import type {Board,Store} from "./rooms";
 
-export type QueueClip=Clip & {offline?:boolean;previewOf?:string;edition?:number;sourceId?:string;tag?:string;network?:boolean;reel?:boolean;radio?:boolean;wave?:import("./subscriptions").WaveRequest};
+export type QueueClip=Clip & {episodeRun?:boolean;offline?:boolean;previewOf?:string;edition?:number;sourceId?:string;tag?:string;network?:boolean;reel?:boolean;radio?:boolean;wave?:import("./subscriptions").WaveRequest};
 export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[],shelf?:Shelf,sources:PublicSource[]=[]){
   if(!item.sourceId)return !marks.some(m=>m.id===item.cid&&(m.mark==="blocked"||!!item.wave&&m.mark==="caution"))&&
     (!item.wave||!shelf?.interests?.hidden.includes(item.cid));
